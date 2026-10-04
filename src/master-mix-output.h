@@ -1,0 +1,70 @@
+/*
+ * Master Audio Mix plugin for OBS Studio
+ *
+ * Copyright (C) 2026
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <https://www.gnu.org/licenses/>
+ */
+
+/*
+ * Device output for the master bus. The interface (and the WASAPI
+ * implementation) is modelled after exeldro's "Audio Monitor" plugin
+ * (obs-audio-monitor), which is the battle-tested reference for pushing
+ * OBS mix audio to an arbitrary audio device:
+ *
+ *  - lazy device start on the first audio block,
+ *  - resample from the OBS mix format (float planar, mix rate) to the
+ *    device format (float interleaved, device rate),
+ *  - push-mode WASAPI writes straight from the OBS audio thread
+ *    (a 100 ms device buffer absorbs the ~21 ms block cadence),
+ *  - a mutex with trylock so a busy device drops blocks instead of
+ *    stalling the audio thread.
+ *
+ * The master gain/mute are applied by the core *before* audio reaches
+ * this sink, so the device simply writes what it receives.
+ */
+
+#pragma once
+
+#include <obs.h>
+#include <media-io/audio-io.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct master_mix_output;
+
+/**
+ * Creates an output for the given device id. The device is opened lazily
+ * on the first audio block (audio-thread safe). A NULL device id or an id
+ * that resolves to nothing simply produces silence.
+ *
+ * Supported ids: "default" (system default render endpoint) or an
+ * endpoint id obtained from obs_enum_audio_monitoring_devices.
+ */
+struct master_mix_output *master_mix_output_create(const char *device_id);
+
+void master_mix_output_destroy(struct master_mix_output *output);
+
+/** Pushes one block of planar float audio at the OBS mix rate. */
+void master_mix_output_audio(struct master_mix_output *output,
+			     struct obs_audio_data *audio);
+
+const char *master_mix_output_get_device_id(
+	const struct master_mix_output *output);
+
+#ifdef __cplusplus
+}
+#endif

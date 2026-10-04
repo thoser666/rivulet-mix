@@ -1,0 +1,221 @@
+# Build the Master Audio Mix plugin for Windows with MSVC against the
+# official OBS SDK.
+#
+# This mirrors the dependency setup used by the official obs-plugintemplate
+# CI (https://github.com/obsproject/obs-plugintemplate):
+#
+#   1. Download pinned obs-studio sources, prebuilt obs-deps and Qt6
+#      (obsproject/obs-deps releases), verifying SHA256 hashes.
+#   2. Configure + build libobs/obs-frontend-api from the obs-studio sources
+#      and install the "Development" component - this *is* the OBS SDK.
+#   3. Configure + build this plugin against that SDK via
+#      find_package(libobs CONFIG) / find_package(obs-frontend-api CONFIG).
+#   4. Run the unit tests (DSP + bus -> OBS timestamp arithmetic) and
+#      package the plugin in the OBS install layout (bin/64bit +
+#      data/locale) as a zip artifact.
+#
+# Runs on Windows in GitHub Actions (windows-2022) or locally on a machine
+# with VS 2022 Build Tools (MSVC) installed.
+
+[CmdletBinding()]
+param(
+    # Pinned obs-studio release tag (source used to build the SDK).
+    [string] $ObsStudioVersion = '31.1.1',
+    # Pinned obs-deps release date; provides prebuilt deps + Qt6 for Windows.
+    [string] $ObsDepsVersion = '2025-07-11',
+    [ValidateSet('Debug', 'RelWithDebInfo', 'Release', 'MinSizeRel')]
+    [string] $Configuration = 'Release',
+    [string] $PluginVersion = '1.0.0',
+    # Skip the SDK download/build (used when the SDK is already present,
+    # e.g. restored from the GitHub Actions cache).
+    [switch] $NoSdkBuild
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+$ScriptHome = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ProjectRoot = (Resolve-Path (Join-Path $ScriptHome '..\..')).Path
+$DepsDir = Join-Path $ProjectRoot '.ci-deps'
+$DownloadsDir = Join-Path $DepsDir 'downloads'
+$ObsSrc = Join-Path $DepsDir "obs-studio-$ObsStudioVersion"
+$ObsBuild = Join-Path $ObsSrc 'build_x64'
+$ObsDepsDir = Join-Path $DepsDir "obs-deps-$ObsDepsVersion-x64"
+$QtDir = Join-Path $DepsDir "obs-deps-qt6-$ObsDepsVersion-x64"
+$PluginBuild = Join-Path $DepsDir 'build-plugin'
+$ReleaseDir = Join-Path $ProjectRoot 'release'
+
+# SHA256 checksums for the pinned versions (the pair used by the official
+# obs-plugintemplate CI, so it is known to build together).
+$ObsStudioHash = '2c8427c10b55ac6d68008df2e9a3e82f4647aaad18f105e30d4713c2de678ccf'
+$ObsDepsHash = 'c8c642c1070dc31ce9a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7'
+$Qt6Hash = '0e76bf0555dd5382838850b748d3dcfab44a1e1058441309ab54e1a65b156d0a'
+
+$SdkReady = (Test-Path (Join-Path $DepsDir 'cmake\libobsConfig.cmake')) -and
+    (Test-Path (Join-Path $DepsDir 'cmake\obs-frontend-apiConfig.cmake')) -and
+    (Test-Path (Join-Path $DepsDir 'include\obs.h'))
+
+function Write-Group {
+    param([string] $Title)
+    Write-Host "::group::$Title"
+}
+
+function Close-Group {
+    Write-Host '::endgroup::'
+}
+
+function Invoke-Checked {
+    param([string] $FilePath, [string[]] $Arguments, [string] $WorkingDirectory)
+    Write-Host "> $FilePath $($Arguments -join ' ')"
+    if ($WorkingDirectory) {
+        Push-Location $WorkingDirectory
+    }
+    try {
+        & $FilePath @Arguments
+        if ($LASTEXITCODE -ne 0) {
+            throw "$FilePath exited with code $LASTEXITCODE"
+        }
+    }
+    finally {
+        if ($WorkingDirectory) {
+            Pop-Location
+        }
+    }
+}
+
+function Get-Archive {
+    param([string] $FileName, [string] $Url, [string] $ExpectedHash)
+    $Dest = Join-Path $DownloadsDir $FileName
+    New-Item -ItemType Directory -Force -Path $DownloadsDir | Out-Null
+
+    if (-not (Test-Path $Dest)) {
+        Write-Host "Downloading $FileName..."
+        Invoke-Checked 'curl.exe' @('-fSL', '--retry', '3', '-o', $Dest, $Url)
+    }
+
+    $ActualHash = (Get-FileHash -Path $Dest -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($ActualHash -ne $ExpectedHash.ToLowerInvariant()) {
+        throw "SHA256 mismatch for $FileName`: expected $ExpectedHash, got $ActualHash"
+    }
+    Write-Host "$FileName OK ($($ActualHash.Substring(0, 12))...)"
+    return $Dest
+}
+
+# ---------------------------------------------------------------------------
+# 1. OBS SDK setup (skipped when the SDK is already installed)
+# ---------------------------------------------------------------------------
+if (-not $SdkReady) {
+    if ($NoSdkBuild) {
+        throw 'OBS SDK not found in .ci-deps but -NoSdkBuild was passed.'
+    }
+
+    Write-Group 'Download OBS SDK dependencies'
+    $ObsDepsZip = Get-Archive -FileName "windows-deps-$ObsDepsVersion-x64.zip" `
+        -Url "https://github.com/obsproject/obs-deps/releases/download/$ObsDepsVersion/windows-deps-$ObsDepsVersion-x64.zip" `
+        -ExpectedHash $ObsDepsHash
+    $Qt6Zip = Get-Archive -FileName "windows-deps-qt6-$ObsDepsVersion-x64.zip" `
+        -Url "https://github.com/obsproject/obs-deps/releases/download/$ObsDepsVersion/windows-deps-qt6-$ObsDepsVersion-x64.zip" `
+        -ExpectedHash $Qt6Hash
+    $ObsStudioZip = Get-Archive -FileName "$ObsStudioVersion.zip" `
+        -Url "https://github.com/obsproject/obs-studio/archive/refs/tags/$ObsStudioVersion.zip" `
+        -ExpectedHash $ObsStudioHash
+    Close-Group
+
+    Write-Group 'Extract OBS SDK dependencies'
+    if (-not (Test-Path $ObsDepsDir)) {
+        Expand-Archive -Path $ObsDepsZip -DestinationPath $ObsDepsDir -Force
+    }
+    if (-not (Test-Path $QtDir)) {
+        Expand-Archive -Path $Qt6Zip -DestinationPath $QtDir -Force
+    }
+    if (-not (Test-Path $ObsSrc)) {
+        Expand-Archive -Path $ObsStudioZip -DestinationPath $DepsDir -Force
+    }
+    Close-Group
+
+    Write-Group "Configure obs-studio $ObsStudioVersion (libobs/obs-frontend-api)"
+    Invoke-Checked 'cmake' @(
+        '-S', $ObsSrc,
+        '-B', $ObsBuild,
+        '-G', 'Visual Studio 17 2022',
+        '-A', 'x64',
+        '-DENABLE_PLUGINS=OFF',
+        '-DENABLE_FRONTEND=OFF',
+        '-DENABLE_SCRIPTING=OFF',
+        "-DOBS_VERSION_OVERRIDE=$ObsStudioVersion",
+        "-DCMAKE_PREFIX_PATH=$ObsDepsDir;$QtDir"
+    )
+    Close-Group
+
+    Write-Group "Build libobs/obs-frontend-api ($Configuration)"
+    Invoke-Checked 'cmake' @(
+        '--build', $ObsBuild,
+        '--target', 'obs-frontend-api',
+        '--config', $Configuration,
+        '--parallel'
+    )
+    Close-Group
+
+    Write-Group 'Install OBS SDK (Development component)'
+    Invoke-Checked 'cmake' @(
+        '--install', $ObsBuild,
+        '--component', 'Development',
+        '--config', $Configuration,
+        '--prefix', $DepsDir
+    )
+    Close-Group
+}
+else {
+    Write-Host "OBS SDK already present in $DepsDir - skipping SDK setup."
+}
+
+# ---------------------------------------------------------------------------
+# 2. Build the plugin against the SDK
+# ---------------------------------------------------------------------------
+Write-Group 'Configure plugin (find_package libobs / obs-frontend-api)'
+Invoke-Checked 'cmake' @(
+    '-S', $ProjectRoot,
+    '-B', $PluginBuild,
+    '-G', 'Visual Studio 17 2022',
+    '-A', 'x64',
+    "-DCMAKE_PREFIX_PATH=$DepsDir;$QtDir"
+)
+Close-Group
+
+Write-Group "Build plugin ($Configuration)"
+Invoke-Checked 'cmake' @(
+    '--build', $PluginBuild,
+    '--config', $Configuration,
+    '--parallel'
+)
+Close-Group
+
+# ---------------------------------------------------------------------------
+# 3. Tests
+# ---------------------------------------------------------------------------
+Write-Group 'Run unit tests'
+Invoke-Checked 'ctest' @(
+    '--test-dir', $PluginBuild,
+    '-C', $Configuration,
+    '--output-on-failure'
+)
+Close-Group
+
+# ---------------------------------------------------------------------------
+# 4. Package (OBS install layout: bin/64bit + data/locale)
+# ---------------------------------------------------------------------------
+$PkgRoot = Join-Path $ReleaseDir 'pkg\master-audio-mix'
+Write-Group 'Package plugin'
+Invoke-Checked 'cmake' @(
+    '--install', $PluginBuild,
+    '--config', $Configuration,
+    '--prefix', $PkgRoot
+)
+$ZipPath = Join-Path $ReleaseDir "master-audio-mix-$PluginVersion-windows-x64.zip"
+if (Test-Path $ZipPath) {
+    Remove-Item $ZipPath -Force
+}
+Compress-Archive -Path $PkgRoot -DestinationPath $ZipPath -CompressionLevel Optimal
+Write-Host "Artifact: $ZipPath"
+Get-ChildItem (Join-Path $PkgRoot 'bin\64bit') | Select-Object Name, Length | Format-Table
+Close-Group
