@@ -26,6 +26,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -320,17 +321,31 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		master_mix_reset_peak_hold();
 	});
 
-	/* Initial state from the core. */
-	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
-	m_muteButton->setChecked(master_mix_get_muted());
-	m_monitorButton->setChecked(master_mix_get_monitoring());
-	m_trimCheck->setChecked(master_mix_get_trim_mode());
-	m_trimWarning->setVisible(master_mix_get_trim_mode());
-	const QString currentDevice =
-		QString::fromUtf8(master_mix_get_output_device());
-	const int deviceIndex =
-		m_deviceCombo->findData(currentDevice);
-	m_deviceCombo->setCurrentIndex(deviceIndex >= 0 ? deviceIndex : 0);
+	/* Initial state from the core.
+	 *
+	 * The handlers above must not run here: they call scheduleSave(),
+	 * and this block executes before m_saveTimer exists. Blocked, so no
+	 * handler can observe a half-constructed dock. */
+	{
+		const QSignalBlocker blockFader(m_fader);
+		const QSignalBlocker blockMute(m_muteButton);
+		const QSignalBlocker blockMonitor(m_monitorButton);
+		const QSignalBlocker blockTrim(m_trimCheck);
+		const QSignalBlocker blockDevice(m_deviceCombo);
+
+		m_fader->setValue(
+			(int)std::lround(master_mix_get_gain() * 100.0f));
+		m_muteButton->setChecked(master_mix_get_muted());
+		m_monitorButton->setChecked(master_mix_get_monitoring());
+		m_trimCheck->setChecked(master_mix_get_trim_mode());
+		m_trimWarning->setVisible(master_mix_get_trim_mode());
+		const QString currentDevice =
+			QString::fromUtf8(master_mix_get_output_device());
+		const int deviceIndex =
+			m_deviceCombo->findData(currentDevice);
+		m_deviceCombo->setCurrentIndex(deviceIndex >= 0 ? deviceIndex
+							       : 0);
+	}
 
 	/* Meter refresh loop (~30 Hz). */
 	m_timer = new QTimer(this);
@@ -365,11 +380,17 @@ void MasterMixDock::refresh()
 		m_trackMeters[i]->setPeak(levels.track_peaks[i]);
 }
 
-/* Re-reads the controls from the core after a profile switch. Setting the
- * widget values re-fires the valueChanged/toggled handlers, which are
- * idempotent (they call the same setters with the same values). */
+/* Re-reads the controls from the core after a profile switch. The core
+ * already holds the new values, so the widgets only have to catch up.
+ * Signals stay blocked: the handlers would call the same setters with the
+ * same values and then queue a save of a profile that is already
+ * correct. */
 void MasterMixDock::refreshControls()
 {
+	const QSignalBlocker blockFader(m_fader);
+	const QSignalBlocker blockMute(m_muteButton);
+	const QSignalBlocker blockDevice(m_deviceCombo);
+
 	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
 	m_muteButton->setChecked(master_mix_get_muted());
 	m_monitorButton->setChecked(master_mix_get_monitoring());
@@ -382,9 +403,9 @@ void MasterMixDock::refreshControls()
 
 void MasterMixDock::scheduleSave()
 {
-	/* The constructor's initial widget state fires the connected signals
-	 * before m_saveTimer exists; ignore those (the loaded state must not
-	 * be written back on startup). */
+	/* Defensive only: the constructor blocks signals, so no handler runs
+	 * before m_saveTimer exists. Kept so that a future early call cannot
+	 * reach a null timer. */
 	if (m_saveTimer)
 		m_saveTimer->start();
 }
