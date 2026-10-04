@@ -1,0 +1,434 @@
+/*
+ * Master Audio Mix plugin for OBS Studio
+ *
+ * Copyright (C) 2026
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <https://www.gnu.org/licenses/>
+ */
+
+#include <obs-module.h>
+#include <obs-frontend-api.h>
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPainter>
+#include <QPushButton>
+#include <QSlider>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QWidget>
+
+#include <algorithm>
+#include <cmath>
+
+#include "master-mix.h"
+
+/* ---------------------------------------------------------------------- */
+/* Meter widget                                                           */
+/* ---------------------------------------------------------------------- */
+
+namespace {
+
+constexpr float kMinDb = -60.0f;
+constexpr float kMaxDb = 10.0f;
+
+float dbOf(float level)
+{
+	if (level <= 0.000001f)
+		return kMinDb;
+	return 20.0f * std::log10(level);
+}
+
+class MasterMeterWidget : public QWidget {
+public:
+	explicit MasterMeterWidget(QWidget *parent = nullptr)
+		: QWidget(parent)
+	{
+		setMinimumSize(24, 120);
+		setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+	}
+
+	void setPeak(float peak)
+	{
+		m_peak = peak;
+		update();
+	}
+
+	void setPeakHold(float hold)
+	{
+		m_hold = hold;
+		update();
+	}
+
+	void setClipping(bool clipping)
+	{
+		m_clipping = clipping;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		const qreal w = width();
+		const qreal h = height();
+
+		p.fillRect(rect(), QColor(35, 35, 35));
+
+		QLinearGradient grad(0.0, h, 0.0, 0.0);
+		grad.setColorAt(0.00, QColor(70, 200, 80));
+		grad.setColorAt(0.55, QColor(235, 200, 40));
+		grad.setColorAt(0.85, QColor(235, 90, 60));
+		grad.setColorAt(1.00, QColor(255, 40, 40));
+		p.fillRect(rect(), grad);
+
+		/* Darken everything above the current level. */
+		const int yLevel = levelToY(m_peak);
+		if (yLevel > 0) {
+			p.fillRect(QRect(0, 0, (int)w, yLevel),
+				   QColor(0, 0, 0, 170));
+		}
+
+		/* Peak hold line. */
+		const int yHold = levelToY(m_hold);
+		p.fillRect(QRect(0, yHold, (int)w, 2), QColor(235, 235, 235));
+
+		/* Clipping indicator. */
+		if (m_clipping) {
+			p.setPen(QColor(255, 60, 60));
+			QFont font = p.font();
+			font.setBold(true);
+			p.setFont(font);
+			p.drawText(rect(), Qt::AlignCenter, "CLIP");
+		}
+	}
+
+private:
+	int levelToY(float level) const
+	{
+		const float db = std::clamp(dbOf(level), kMinDb, kMaxDb);
+		return (int)(height() * (1.0f - (db - kMinDb) / (kMaxDb - kMinDb)));
+	}
+
+	float m_peak = 0.0f;
+	float m_hold = 0.0f;
+	bool m_clipping = false;
+};
+
+/* ---------------------------------------------------------------------- */
+/* Dock widget                                                            */
+/* ---------------------------------------------------------------------- */
+
+class MasterMixDock : public QWidget {
+public:
+	explicit MasterMixDock(QWidget *parent = nullptr);
+
+	/* Re-applies the core state to the controls (profile switch). */
+	void refreshControls();
+
+private:
+	void refresh();
+	void scheduleSave();
+
+	MasterMeterWidget *m_masterMeter = nullptr;
+	MasterMeterWidget *m_trackMeters[MASTER_MIX_MAX_TRACKS] = {};
+
+	QSlider *m_fader = nullptr;
+	QLabel *m_valueLabel = nullptr;
+	QPushButton *m_muteButton = nullptr;
+	QPushButton *m_monitorButton = nullptr;
+	QComboBox *m_deviceCombo = nullptr;
+	QCheckBox *m_trimCheck = nullptr;
+	QLabel *m_trimWarning = nullptr;
+	QLabel *m_clipLabel = nullptr;
+	QPushButton *m_resetButton = nullptr;
+	QTimer *m_timer = nullptr;
+	QTimer *m_saveTimer = nullptr;
+
+	bool m_clipLatched = false;
+};
+
+struct DeviceListEntry {
+	QComboBox *combo;
+};
+
+static bool add_device_entry(void *data, const char *name, const char *id)
+{
+	auto *list = static_cast<DeviceListEntry *>(data);
+	list->combo->addItem(QString::fromUtf8(name), QString::fromUtf8(id));
+	return true;
+}
+
+MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
+{
+	/* Master column: meter + fader + buttons. */
+	auto *masterCol = new QVBoxLayout;
+	masterCol->setSpacing(4);
+
+	m_masterMeter = new MasterMeterWidget(this);
+	masterCol->addWidget(m_masterMeter, 1);
+
+	auto *masterLabel = new QLabel(
+		obs_module_text("MasterAudioMix.Meter.Master"), this);
+	masterLabel->setAlignment(Qt::AlignHCenter);
+	masterCol->addWidget(masterLabel);
+
+	auto *faderLabel = new QLabel(
+		obs_module_text("MasterAudioMix.Fader.Label"), this);
+	faderLabel->setAlignment(Qt::AlignHCenter);
+	masterCol->addWidget(faderLabel);
+
+	m_fader = new QSlider(Qt::Vertical, this);
+	m_fader->setRange(0, 150);
+	m_fader->setValue(100);
+	m_fader->setTickPosition(QSlider::TicksRight);
+	masterCol->addWidget(m_fader, 1);
+
+	m_valueLabel = new QLabel("100%", this);
+	m_valueLabel->setAlignment(Qt::AlignHCenter);
+	masterCol->addWidget(m_valueLabel);
+
+	m_muteButton = new QPushButton(
+		obs_module_text("MasterAudioMix.Mute"), this);
+	m_muteButton->setCheckable(true);
+	masterCol->addWidget(m_muteButton);
+
+	m_monitorButton = new QPushButton(
+		obs_module_text("MasterAudioMix.Monitor"), this);
+	m_monitorButton->setCheckable(true);
+	masterCol->addWidget(m_monitorButton);
+
+	/* Output device (direct playback of the master bus). */
+	auto *deviceRow = new QHBoxLayout;
+	auto *deviceLabel = new QLabel(
+		obs_module_text("MasterAudioMix.OutputDevice"), this);
+	deviceRow->addWidget(deviceLabel);
+	m_deviceCombo = new QComboBox(this);
+	m_deviceCombo->addItem(
+		obs_module_text("MasterAudioMix.OutputDeviceOff"), QString());
+	m_deviceCombo->addItem(
+		obs_module_text("MasterAudioMix.OutputDeviceDefault"),
+		QStringLiteral("default"));
+	DeviceListEntry list = {m_deviceCombo};
+	obs_enum_audio_monitoring_devices(add_device_entry, &list);
+	deviceRow->addWidget(m_deviceCombo, 1);
+
+	/* Trim All Sources mode with an explicit warning. */
+	m_trimCheck = new QCheckBox(
+		obs_module_text("MasterAudioMix.TrimMode"), this);
+	m_trimWarning = new QLabel(
+		obs_module_text("MasterAudioMix.TrimWarning"), this);
+	m_trimWarning->setWordWrap(true);
+	m_trimWarning->setStyleSheet(
+		"color: #f0a020; font-weight: bold; font-size: 10px;");
+	m_trimWarning->setVisible(false);
+
+	/* Clip + reset row. */
+	auto *clipRow = new QHBoxLayout;
+	m_clipLabel = new QLabel(
+		obs_module_text("MasterAudioMix.Clip"), this);
+	m_clipLabel->setStyleSheet("color: #ff3c3c; font-weight: bold;");
+	m_clipLabel->setVisible(false);
+	clipRow->addWidget(m_clipLabel, 1);
+
+	m_resetButton = new QPushButton(
+		obs_module_text("MasterAudioMix.ResetPeak"), this);
+	clipRow->addWidget(m_resetButton);
+
+	/* Track meters. */
+	auto *tracksRow = new QHBoxLayout;
+	tracksRow->setSpacing(4);
+	const char *feedbackTip =
+		obs_module_text("MasterAudioMix.FeedbackWarning");
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		auto *col = new QVBoxLayout;
+		col->setSpacing(2);
+		m_trackMeters[i] = new MasterMeterWidget(this);
+		m_trackMeters[i]->setToolTip(feedbackTip);
+		col->addWidget(m_trackMeters[i], 1);
+		auto *label = new QLabel(
+			QString("%1 %2")
+				.arg(obs_module_text(
+					     "MasterAudioMix.TrackLabel"),
+				     QString::number(i + 1)),
+			this);
+		label->setAlignment(Qt::AlignHCenter);
+		label->setStyleSheet("font-size: 9px;");
+		col->addWidget(label);
+		tracksRow->addLayout(col, 1);
+	}
+
+	/* Assemble. */
+	auto *root = new QVBoxLayout(this);
+	root->setSpacing(6);
+	auto *topRow = new QHBoxLayout;
+	topRow->setSpacing(8);
+	topRow->addLayout(masterCol);
+	topRow->addLayout(tracksRow, 1);
+	root->addLayout(topRow, 1);
+	root->addLayout(deviceRow);
+	root->addWidget(m_trimCheck);
+	root->addWidget(m_trimWarning);
+	root->addLayout(clipRow);
+	root->addStretch(0);
+
+	/* Signals. */
+	connect(m_fader, &QSlider::valueChanged, this, [this](int value) {
+		master_mix_set_gain(value / 100.0f);
+		m_valueLabel->setText(QString("%1%").arg(value));
+		scheduleSave();
+	});
+	connect(m_muteButton, &QPushButton::toggled, this,
+		[this](bool checked) {
+			master_mix_set_muted(checked);
+			scheduleSave();
+		});
+	connect(m_monitorButton, &QPushButton::toggled, this,
+		[this](bool checked) {
+			master_mix_set_monitoring(checked);
+			scheduleSave();
+		});
+	connect(m_deviceCombo,
+		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		[this](int index) {
+			const QString id =
+				m_deviceCombo->itemData(index).toString();
+			master_mix_set_output_device(id.toUtf8().constData());
+			scheduleSave();
+		});
+	connect(m_trimCheck, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			master_mix_set_trim_mode(checked);
+			m_trimWarning->setVisible(checked);
+		});
+	connect(m_resetButton, &QPushButton::clicked, this, [this]() {
+		m_clipLatched = false;
+		m_clipLabel->setVisible(false);
+		master_mix_reset_peak_hold();
+	});
+
+	/* Initial state from the core. */
+	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
+	m_muteButton->setChecked(master_mix_get_muted());
+	m_monitorButton->setChecked(master_mix_get_monitoring());
+	m_trimCheck->setChecked(master_mix_get_trim_mode());
+	m_trimWarning->setVisible(master_mix_get_trim_mode());
+	const QString currentDevice =
+		QString::fromUtf8(master_mix_get_output_device());
+	const int deviceIndex =
+		m_deviceCombo->findData(currentDevice);
+	m_deviceCombo->setCurrentIndex(deviceIndex >= 0 ? deviceIndex : 0);
+
+	/* Meter refresh loop (~30 Hz). */
+	m_timer = new QTimer(this);
+	m_timer->setInterval(33);
+	connect(m_timer, &QTimer::timeout, this, [this]() { refresh(); });
+	m_timer->start();
+
+	/* Debounced settings save: restart the timer on every change and
+	 * write once ~400 ms after the last one, so a fader drag does not
+	 * hit the disk on every tick. */
+	m_saveTimer = new QTimer(this);
+	m_saveTimer->setSingleShot(true);
+	m_saveTimer->setInterval(400);
+	connect(m_saveTimer, &QTimer::timeout, this,
+		[]() { master_mix_save_settings(); });
+}
+
+void MasterMixDock::refresh()
+{
+	struct master_mix_levels levels;
+	master_mix_get_levels(&levels);
+
+	m_masterMeter->setPeak(levels.peak);
+	m_masterMeter->setPeakHold(levels.peak_hold);
+	m_masterMeter->setClipping(levels.clipping);
+
+	if (levels.clipping)
+		m_clipLatched = true;
+	m_clipLabel->setVisible(m_clipLatched);
+
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
+		m_trackMeters[i]->setPeak(levels.track_peaks[i]);
+}
+
+/* Re-reads the controls from the core after a profile switch. Setting the
+ * widget values re-fires the valueChanged/toggled handlers, which are
+ * idempotent (they call the same setters with the same values). */
+void MasterMixDock::refreshControls()
+{
+	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
+	m_muteButton->setChecked(master_mix_get_muted());
+	m_monitorButton->setChecked(master_mix_get_monitoring());
+
+	const QString currentDevice =
+		QString::fromUtf8(master_mix_get_output_device());
+	const int deviceIndex = m_deviceCombo->findData(currentDevice);
+	m_deviceCombo->setCurrentIndex(deviceIndex >= 0 ? deviceIndex : 0);
+}
+
+void MasterMixDock::scheduleSave()
+{
+	/* The constructor's initial widget state fires the connected signals
+	 * before m_saveTimer exists; ignore those (the loaded state must not
+	 * be written back on startup). */
+	if (m_saveTimer)
+		m_saveTimer->start();
+}
+
+} // namespace
+
+/* ---------------------------------------------------------------------- */
+/* Dock lifecycle (extern "C", called from plugin-main.c)                 */
+/* ---------------------------------------------------------------------- */
+
+static MasterMixDock *s_dock = nullptr;
+
+extern "C" void master_mix_create_dock(void)
+{
+	if (s_dock)
+		return;
+
+	auto *dock = new MasterMixDock();
+	dock->setObjectName("masterAudioMixDock");
+
+	if (obs_frontend_add_dock_by_id(
+		    "master_audio_mix_dock",
+		    obs_module_text("MasterAudioMix.Dock.Title"), dock)) {
+		s_dock = dock;
+		blog(LOG_INFO, "[Master Audio Mix] dock created");
+	} else {
+		/* The frontend rejected the dock; it never took ownership. */
+		delete dock;
+	}
+}
+
+extern "C" void master_mix_destroy_dock(void)
+{
+	if (!s_dock)
+		return;
+
+	/* obs_frontend_remove_dock deletes the dock wrapper (and with it our
+	 * widget, which is a child of the wrapper). */
+	obs_frontend_remove_dock("master_audio_mix_dock");
+	s_dock = nullptr;
+}
+
+extern "C" void master_mix_dock_refresh(void)
+{
+	if (s_dock)
+		s_dock->refreshControls();
+}

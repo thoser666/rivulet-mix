@@ -1,0 +1,66 @@
+# MSVC build of the Master Audio Mix plugin against the official OBS SDK.
+#
+# Produces master-audio-mix-<version>-windows-x64.zip (plugin DLL + locales
+# in the OBS install layout) and uploads it as a build artifact.
+#
+# The OBS SDK is not shipped as a standalone package anymore; like the
+# official obs-plugintemplate CI, this job builds it from pinned obs-studio
+# sources + prebuilt obs-deps/Qt6 (see .github/scripts/build-windows-msvc.ps1).
+# The result is cached so re-runs skip the SDK build.
+
+name: MSVC Build (OBS SDK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master, develop]
+    paths-ignore: ['**.md']
+  pull_request:
+    branches: [main, master, develop]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: read
+
+env:
+  OBS_STUDIO_VERSION: '31.1.1'
+  OBS_DEPS_VERSION: '2025-07-11'
+
+jobs:
+  msvc-build:
+    name: Build (MSVC x64, OBS SDK)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Restore OBS SDK cache
+        uses: actions/cache@v4
+        with:
+          path: .ci-deps
+          key: obs-sdk-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
+
+      - name: Build plugin with MSVC against the OBS SDK
+        shell: pwsh
+        run: |
+          .github/scripts/build-windows-msvc.ps1 `
+            -ObsStudioVersion $env:OBS_STUDIO_VERSION `
+            -ObsDepsVersion $env:OBS_DEPS_VERSION `
+            -Configuration Release
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: master-audio-mix-windows-x64
+          path: release/*.zip
+          if-no-files-found: error
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            release/
+            .ci-deps/*.log
+          if-no-files-found: ignore

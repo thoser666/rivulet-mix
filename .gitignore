@@ -1,0 +1,28 @@
+# Build directories
+build/
+build-*/
+
+# CI: OBS SDK download/build cache + release artifacts
+.ci-deps/
+release/
+
+# Vendored reference sources used for API verification only
+deps/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+install_manifest.txt
+
+# Tooling scratch space / caches
+.freebuff/
+aqtinstall.log
+
+# Inno Setup: fetched by the installer build, not source
+inno/
+innosetup.zip
+
+# IDE
+.vscode/
+.idea/

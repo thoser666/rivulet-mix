@@ -1,0 +1,361 @@
+/*
+ * Master Audio Mix plugin for OBS Studio
+ *
+ * Copyright (C) 2026
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <https://www.gnu.org/licenses/>
+ */
+
+/*
+ * Windows (WASAPI) device output for the master bus. Adopted from
+ * exeldro/obs-audio-monitor (audio-monitor-win.c, GPL-2.0), trimmed to
+ * our needs:
+ *  - no VBAN streaming, no mono/balance processing (gain is applied by
+ *    the core before audio reaches this sink),
+ *  - added an overflow guard: when the device buffer is nearly full we
+ *    drop the block instead of tearing the device down.
+ *
+ * The device is opened lazily from the audio thread (CoCreateInstance
+ * implicitly initializes COM on that thread as MTA, as the reference
+ * implementation relies on). Writes happen in push mode with a 100 ms
+ * shared-mode buffer; blocks arrive every ~21 ms from the OBS audio
+ * thread.
+ */
+
+#include "master-mix-output.h"
+
+#include <obs-module.h>
+#include <media-io/audio-resampler.h>
+#include <util/platform.h>
+#include <util/threading.h>
+
+#include <audioclient.h>
+#include <mmdeviceapi.h>
+#include <windows.h>
+
+#include <string.h>
+
+#ifndef KSAUDIO_SPEAKER_2POINT1
+#define KSAUDIO_SPEAKER_2POINT1 (KSAUDIO_SPEAKER_STEREO | SPEAKER_LOW_FREQUENCY)
+#endif
+
+#ifndef KSAUDIO_SPEAKER_4POINT1
+#define KSAUDIO_SPEAKER_4POINT1 (KSAUDIO_SPEAKER_SURROUND | SPEAKER_LOW_FREQUENCY)
+#endif
+
+#define KSAUDIO_SPEAKER_SURROUND_AVUTIL \
+	(KSAUDIO_SPEAKER_STEREO | SPEAKER_FRONT_CENTER)
+
+#define safe_release(ptr)            \
+	do {                         \
+		if (ptr) {           \
+			(ptr)->lpVtbl->Release(ptr); \
+			(ptr) = NULL; \
+		}                    \
+	} while (false)
+
+#define do_log(level, format, ...) \
+	blog(level, "[Master Audio Mix] " format, ##__VA_ARGS__)
+
+/* CLSID/IIDs, defined with DECLSPEC_SELECTANY so they are usable on both
+ * MSVC (headers only declare them) and MinGW (headers already declare
+ * them too) without duplicate-definition errors. Same pattern as the
+ * reference implementation. */
+#define ACTUALLY_DEFINE_GUID(name, l, w1, w2, b1, b2, b3, b4, b5, b6, b7, b8) \
+	EXTERN_C const GUID DECLSPEC_SELECTANY name = {                       \
+		l, w1, w2, {b1, b2, b3, b4, b5, b6, b7, b8}}
+
+ACTUALLY_DEFINE_GUID(CLSID_MMDeviceEnumerator, 0xBCDE0395, 0xE52F, 0x467C,
+		     0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E);
+ACTUALLY_DEFINE_GUID(IID_IMMDeviceEnumerator, 0xA95664D2, 0x9614, 0x4F35,
+		     0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6);
+ACTUALLY_DEFINE_GUID(IID_IAudioClient, 0x1CB9AD4C, 0xDBFA, 0x4C32,
+		     0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2);
+ACTUALLY_DEFINE_GUID(IID_IAudioRenderClient, 0xF294ACFC, 0x3146, 0x4483,
+		     0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2);
+
+struct master_mix_output {
+	IMMDevice *device;
+	IAudioClient *client;
+	IAudioRenderClient *render;
+	uint32_t sample_rate;
+	uint32_t channels;
+	uint32_t buffer_frames;
+	audio_resampler_t *resampler;
+	pthread_mutex_t mutex;
+	char *device_id;
+};
+
+static enum speaker_layout convert_speaker_layout(DWORD layout, WORD channels)
+{
+	switch (layout) {
+	case KSAUDIO_SPEAKER_2POINT1:
+		return SPEAKERS_2POINT1;
+	case KSAUDIO_SPEAKER_SURROUND:
+		return SPEAKERS_4POINT0;
+	case KSAUDIO_SPEAKER_4POINT1:
+		return SPEAKERS_4POINT1;
+	case KSAUDIO_SPEAKER_5POINT1:
+		return SPEAKERS_5POINT1;
+	case KSAUDIO_SPEAKER_7POINT1:
+		return SPEAKERS_7POINT1;
+	}
+	return (enum speaker_layout)channels;
+}
+
+/* Releases everything and stops the client. Caller must hold the mutex. */
+static void output_stop_locked(struct master_mix_output *output)
+{
+	if (output->client)
+		output->client->lpVtbl->Stop(output->client);
+
+	safe_release(output->device);
+	safe_release(output->client);
+	safe_release(output->render);
+	output->sample_rate = 0;
+	output->channels = 0;
+	output->buffer_frames = 0;
+	audio_resampler_destroy(output->resampler);
+	output->resampler = NULL;
+}
+
+void master_mix_output_stop(struct master_mix_output *output)
+{
+	if (!output)
+		return;
+	pthread_mutex_lock(&output->mutex);
+	output_stop_locked(output);
+	pthread_mutex_unlock(&output->mutex);
+}
+
+static void output_start(struct master_mix_output *output)
+{
+	pthread_mutex_lock(&output->mutex);
+
+	const struct audio_output_info *info =
+		audio_output_get_info(obs_get_audio());
+	if (!info) {
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	struct resample_info from = {
+		info->samples_per_sec,
+		AUDIO_FORMAT_FLOAT_PLANAR,
+		info->speakers,
+	};
+	struct resample_info to;
+
+	IMMDeviceEnumerator *immde = NULL;
+	HRESULT hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL,
+				      CLSCTX_ALL, &IID_IMMDeviceEnumerator,
+				      (void **)&immde);
+	if (FAILED(hr)) {
+		do_log(LOG_WARNING,
+		       "failed to create device enumerator: 0x%08lX", hr);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	if (strcmp(output->device_id, "default") == 0) {
+		hr = immde->lpVtbl->GetDefaultAudioEndpoint(
+			immde, eRender, eConsole, &output->device);
+	} else {
+		wchar_t w_id[512];
+		os_utf8_to_wcs(output->device_id, 0, w_id, 512);
+		hr = immde->lpVtbl->GetDevice(immde, w_id, &output->device);
+	}
+	if (FAILED(hr)) {
+		do_log(LOG_WARNING, "failed to open output device: 0x%08lX",
+		       hr);
+		safe_release(immde);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	hr = output->device->lpVtbl->Activate(output->device, &IID_IAudioClient,
+					      CLSCTX_ALL, NULL,
+					      (void **)&output->client);
+	if (FAILED(hr)) {
+		do_log(LOG_WARNING,
+		       "failed to activate audio client: 0x%08lX", hr);
+		safe_release(immde);
+		output_stop_locked(output);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	WAVEFORMATEX *wfex = NULL;
+	hr = output->client->lpVtbl->GetMixFormat(output->client, &wfex);
+	if (FAILED(hr)) {
+		do_log(LOG_WARNING, "failed to get mix format: 0x%08lX", hr);
+		safe_release(immde);
+		output_stop_locked(output);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	/* Shared mode, 100 ms buffer. */
+	hr = output->client->lpVtbl->Initialize(
+		output->client, AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, wfex,
+		NULL);
+	if (FAILED(hr)) {
+		do_log(LOG_WARNING,
+		       "failed to initialize audio client: 0x%08lX", hr);
+		CoTaskMemFree(wfex);
+		safe_release(immde);
+		output_stop_locked(output);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	const WORD channels = wfex->nChannels;
+	if (wfex->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
+		WAVEFORMATEXTENSIBLE *ext = (WAVEFORMATEXTENSIBLE *)wfex;
+		to.speakers = convert_speaker_layout(ext->dwChannelMask,
+						     channels);
+	} else {
+		to.speakers = (enum speaker_layout)channels;
+	}
+	to.samples_per_sec = wfex->nSamplesPerSec;
+	to.format = AUDIO_FORMAT_FLOAT;
+	output->sample_rate = wfex->nSamplesPerSec;
+	output->channels = channels;
+	CoTaskMemFree(wfex);
+
+	hr = output->client->lpVtbl->GetBufferSize(output->client,
+						   &output->buffer_frames);
+	if (FAILED(hr)) {
+		safe_release(immde);
+		output_stop_locked(output);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	hr = output->client->lpVtbl->GetService(
+		output->client, &IID_IAudioRenderClient,
+		(void **)&output->render);
+	if (FAILED(hr)) {
+		do_log(LOG_WARNING,
+		       "failed to get render client: 0x%08lX", hr);
+		safe_release(immde);
+		output_stop_locked(output);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	output->resampler = audio_resampler_create(&to, &from);
+	if (!output->resampler) {
+		do_log(LOG_WARNING, "failed to create resampler");
+		safe_release(immde);
+		output_stop_locked(output);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	hr = output->client->lpVtbl->Start(output->client);
+	if (FAILED(hr)) {
+		do_log(LOG_WARNING, "failed to start audio client: 0x%08lX",
+		       hr);
+		safe_release(immde);
+		output_stop_locked(output);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	safe_release(immde);
+	do_log(LOG_INFO, "device output started: %u Hz, %u ch",
+	       output->sample_rate, output->channels);
+	pthread_mutex_unlock(&output->mutex);
+}
+
+void master_mix_output_audio(struct master_mix_output *output,
+			     struct obs_audio_data *audio)
+{
+	if (!output || !audio)
+		return;
+
+	/* Lazy open of the device on the first block (audio thread). */
+	if (!output->resampler && output->device_id &&
+	    strlen(output->device_id))
+		output_start(output);
+
+	if (!output->resampler || pthread_mutex_trylock(&output->mutex) != 0)
+		return;
+
+	uint8_t *resample_data[MAX_AV_PLANES];
+	uint32_t resample_frames = 0;
+	uint64_t ts_offset = 0;
+	const bool success = audio_resampler_resample(
+		output->resampler, resample_data, &resample_frames, &ts_offset,
+		(const uint8_t *const *)audio->data, (uint32_t)audio->frames);
+	if (!success) {
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	/* Overflow guard: if the device is running behind, drop this block
+	 * instead of failing and restarting the client. */
+	UINT32 pad = 0;
+	HRESULT hr = output->client->lpVtbl->GetCurrentPadding(output->client,
+							       &pad);
+	if (FAILED(hr) || pad + resample_frames > output->buffer_frames) {
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	BYTE *device_buffer = NULL;
+	hr = output->render->lpVtbl->GetBuffer(output->render, resample_frames,
+					       &device_buffer);
+	if (FAILED(hr)) {
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	memcpy(device_buffer, resample_data[0],
+	       (size_t)resample_frames * output->channels * sizeof(float));
+	output->render->lpVtbl->ReleaseBuffer(output->render, resample_frames,
+					      0);
+
+	pthread_mutex_unlock(&output->mutex);
+}
+
+struct master_mix_output *master_mix_output_create(const char *device_id)
+{
+	struct master_mix_output *output =
+		bzalloc(sizeof(struct master_mix_output));
+	output->device_id = bstrdup(device_id ? device_id : "");
+	if (pthread_mutex_init(&output->mutex, NULL) != 0) {
+		bfree(output->device_id);
+		bfree(output);
+		return NULL;
+	}
+	return output;
+}
+
+void master_mix_output_destroy(struct master_mix_output *output)
+{
+	if (!output)
+		return;
+	master_mix_output_stop(output);
+	pthread_mutex_destroy(&output->mutex);
+	bfree(output->device_id);
+	bfree(output);
+}
+
+const char *master_mix_output_get_device_id(
+	const struct master_mix_output *output)
+{
+	return output ? output->device_id : NULL;
+}

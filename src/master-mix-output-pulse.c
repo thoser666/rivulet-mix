@@ -1,0 +1,699 @@
+/*
+ * Master Audio Mix plugin for OBS Studio
+ *
+ * Copyright (C) 2026
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * PulseAudio / PipeWire (via the PulseAudio compatibility layer) device
+ * output for Linux. This is a trimmed adaptation of the battle-tested
+ * pulse backend of exeldro's "Audio Monitor" plugin (audio-monitor-pulse.c,
+ * GPL-2.0):
+ *
+ *  - a single ref-counted threaded mainloop + context shared by all
+ *    outputs,
+ *  - lazy device open on the first audio block,
+ *  - resample from the OBS mix format (float planar, mix rate) to the
+ *    device format (float interleaved, device rate) via audio_resampler,
+ *  - a byte deque drained synchronously on the OBS audio thread under the
+ *    PulseAudio mainloop lock, with the stream uncorked only once a full
+ *    buffer is queued.
+ *
+ * Removed relative to the reference: per-source volume / mono / balance
+ * (the master gain is applied by the core before the bus reaches this
+ * sink) and the network port path. The stream name is fixed to
+ * "Master Audio Mix".
+ */
+
+#include <obs.h>
+#include <util/threading.h>
+#include <util/deque.h>
+#include <media-io/audio-resampler.h>
+
+#include <inttypes.h>
+#include <string.h>
+
+#include <pulse/stream.h>
+#include <pulse/introspect.h>
+#include <pulse/thread-mainloop.h>
+
+#include "master-mix-output.h"
+
+/* ---------------------------------------------------------------------- */
+/* Shared PulseAudio context                                               */
+/* ---------------------------------------------------------------------- */
+
+static uint_fast32_t pulseaudio_refs = 0;
+static pthread_mutex_t pulseaudio_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pa_threaded_mainloop *pulseaudio_mainloop = NULL;
+static pa_context *pulseaudio_context = NULL;
+
+struct master_mix_output {
+	pa_stream *stream;
+	pa_buffer_attr attr;
+	enum speaker_layout speakers;
+	pa_sample_format_t format;
+	uint_fast32_t samples_per_sec;
+	uint_fast32_t bytes_per_frame;
+	uint_fast8_t channels;
+
+	struct deque new_data;
+
+	audio_resampler_t *resampler;
+	pthread_mutex_t mutex;
+	char *device_id;
+};
+
+struct pulseaudio_default_output {
+	char *default_sink_name;
+};
+
+static void pulseaudio_lock(void)
+{
+	pa_threaded_mainloop_lock(pulseaudio_mainloop);
+}
+
+static void pulseaudio_unlock(void)
+{
+	pa_threaded_mainloop_unlock(pulseaudio_mainloop);
+}
+
+static void pulseaudio_wait(void)
+{
+	pa_threaded_mainloop_wait(pulseaudio_mainloop);
+}
+
+static void pulseaudio_signal(int wait_for_accept)
+{
+	pa_threaded_mainloop_signal(pulseaudio_mainloop, wait_for_accept);
+}
+
+static void pulseaudio_context_state_changed(pa_context *c, void *userdata)
+{
+	UNUSED_PARAMETER(userdata);
+	UNUSED_PARAMETER(c);
+
+	pulseaudio_signal(0);
+}
+
+static pa_proplist *pulseaudio_properties(void)
+{
+	pa_proplist *p = pa_proplist_new();
+
+	pa_proplist_sets(p, PA_PROP_APPLICATION_NAME, "OBS");
+	pa_proplist_sets(p, PA_PROP_APPLICATION_ICON_NAME, "obs");
+	pa_proplist_sets(p, PA_PROP_MEDIA_ROLE, "production");
+
+	return p;
+}
+
+static void pulseaudio_init_context(void)
+{
+	pulseaudio_lock();
+
+	pa_proplist *p = pulseaudio_properties();
+	pulseaudio_context = pa_context_new_with_proplist(
+		pa_threaded_mainloop_get_api(pulseaudio_mainloop),
+		"OBS-MasterAudioMix", p);
+
+	pa_context_set_state_callback(pulseaudio_context,
+				      pulseaudio_context_state_changed, NULL);
+
+	pa_context_connect(pulseaudio_context, NULL, PA_CONTEXT_NOAUTOSPAWN,
+			   NULL);
+	pa_proplist_free(p);
+
+	pulseaudio_unlock();
+}
+
+static int_fast32_t pulseaudio_init(void)
+{
+	pthread_mutex_lock(&pulseaudio_mutex);
+
+	if (pulseaudio_refs == 0) {
+		pulseaudio_mainloop = pa_threaded_mainloop_new();
+		pa_threaded_mainloop_start(pulseaudio_mainloop);
+
+		pulseaudio_init_context();
+	}
+
+	pulseaudio_refs++;
+
+	pthread_mutex_unlock(&pulseaudio_mutex);
+
+	return 0;
+}
+
+static int_fast32_t pulseaudio_context_ready(void)
+{
+	pulseaudio_lock();
+
+	if (!PA_CONTEXT_IS_GOOD(pa_context_get_state(pulseaudio_context))) {
+		pulseaudio_unlock();
+		return -1;
+	}
+
+	while (pa_context_get_state(pulseaudio_context) != PA_CONTEXT_READY)
+		pulseaudio_wait();
+
+	pulseaudio_unlock();
+	return 0;
+}
+
+static int_fast32_t pulseaudio_get_server_info(pa_server_info_cb_t cb,
+					       void *userdata)
+{
+	if (pulseaudio_context_ready() < 0)
+		return -1;
+
+	pulseaudio_lock();
+
+	pa_operation *op =
+		pa_context_get_server_info(pulseaudio_context, cb, userdata);
+	if (!op) {
+		pulseaudio_unlock();
+		return -1;
+	}
+	while (pa_operation_get_state(op) == PA_OPERATION_RUNNING)
+		pulseaudio_wait();
+	pa_operation_unref(op);
+
+	pulseaudio_unlock();
+	return 0;
+}
+
+static pa_stream *pulseaudio_stream_new(const char *name,
+					const pa_sample_spec *ss,
+					const pa_channel_map *map)
+{
+	if (pulseaudio_context_ready() < 0)
+		return NULL;
+
+	pulseaudio_lock();
+
+	pa_proplist *p = pulseaudio_properties();
+	pa_stream *s = pa_stream_new_with_proplist(pulseaudio_context, name,
+						   ss, map, p);
+	pa_proplist_free(p);
+
+	pulseaudio_unlock();
+	return s;
+}
+
+static int_fast32_t pulseaudio_connect_playback(pa_stream *s,
+						const char *name,
+						const pa_buffer_attr *attr,
+						pa_stream_flags_t flags)
+{
+	if (pulseaudio_context_ready() < 0)
+		return -1;
+
+	size_t dev_len = strlen(name);
+	char *device = bzalloc(dev_len + 1);
+	memcpy(device, name, dev_len);
+
+	pulseaudio_lock();
+	int_fast32_t ret =
+		pa_stream_connect_playback(s, device, attr, flags, NULL, NULL);
+	pulseaudio_unlock();
+
+	bfree(device);
+	return ret;
+}
+
+static void pulseaudio_default_devices(pa_context *c,
+				       const pa_server_info *i, void *userdata)
+{
+	UNUSED_PARAMETER(c);
+	struct pulseaudio_default_output *d =
+		(struct pulseaudio_default_output *)userdata;
+	d->default_sink_name = bstrdup(i->default_sink_name);
+	pulseaudio_signal(0);
+}
+
+static void get_default_id(char **id)
+{
+	struct pulseaudio_default_output *pdo =
+		bzalloc(sizeof(struct pulseaudio_default_output));
+	pulseaudio_get_server_info((pa_server_info_cb_t)pulseaudio_default_devices,
+				   (void *)pdo);
+
+	if (!pdo->default_sink_name || !*pdo->default_sink_name) {
+		*id = NULL;
+	} else {
+		*id = pdo->default_sink_name;
+	}
+
+	bfree(pdo);
+}
+
+static void pulseaudio_server_info(pa_context *c, const pa_server_info *i,
+				   void *userdata)
+{
+	UNUSED_PARAMETER(c);
+	UNUSED_PARAMETER(userdata);
+
+	blog(LOG_INFO, "Server name: '%s %s'", i->server_name,
+	     i->server_version);
+
+	pulseaudio_signal(0);
+}
+
+static int_fast32_t pulseaudio_get_sink_info(pa_sink_info_cb_t cb,
+					     const char *name, void *userdata)
+{
+	if (pulseaudio_context_ready() < 0)
+		return -1;
+
+	pulseaudio_lock();
+
+	pa_operation *op = pa_context_get_sink_info_by_name(
+		pulseaudio_context, name, cb, userdata);
+	if (!op) {
+		pulseaudio_unlock();
+		return -1;
+	}
+	while (pa_operation_get_state(op) == PA_OPERATION_RUNNING)
+		pulseaudio_wait();
+	pa_operation_unref(op);
+
+	pulseaudio_unlock();
+
+	return 0;
+}
+
+static enum audio_format pulseaudio_to_obs_audio_format(pa_sample_format_t format)
+{
+	switch (format) {
+	case PA_SAMPLE_U8:
+		return AUDIO_FORMAT_U8BIT;
+	case PA_SAMPLE_S16LE:
+		return AUDIO_FORMAT_16BIT;
+	case PA_SAMPLE_S32LE:
+		return AUDIO_FORMAT_32BIT;
+	case PA_SAMPLE_FLOAT32LE:
+		return AUDIO_FORMAT_FLOAT;
+	default:
+		return AUDIO_FORMAT_UNKNOWN;
+	}
+}
+
+static pa_channel_map pulseaudio_channel_map(enum speaker_layout layout)
+{
+	pa_channel_map ret;
+
+	ret.map[0] = PA_CHANNEL_POSITION_FRONT_LEFT;
+	ret.map[1] = PA_CHANNEL_POSITION_FRONT_RIGHT;
+	ret.map[2] = PA_CHANNEL_POSITION_FRONT_CENTER;
+	ret.map[3] = PA_CHANNEL_POSITION_LFE;
+	ret.map[4] = PA_CHANNEL_POSITION_REAR_LEFT;
+	ret.map[5] = PA_CHANNEL_POSITION_REAR_RIGHT;
+	ret.map[6] = PA_CHANNEL_POSITION_SIDE_LEFT;
+	ret.map[7] = PA_CHANNEL_POSITION_SIDE_RIGHT;
+
+	switch (layout) {
+	case SPEAKERS_MONO:
+		ret.channels = 1;
+		ret.map[0] = PA_CHANNEL_POSITION_MONO;
+		break;
+
+	case SPEAKERS_STEREO:
+		ret.channels = 2;
+		break;
+
+	case SPEAKERS_2POINT1:
+		ret.channels = 3;
+		ret.map[2] = PA_CHANNEL_POSITION_LFE;
+		break;
+
+	case SPEAKERS_4POINT0:
+		ret.channels = 4;
+		ret.map[3] = PA_CHANNEL_POSITION_REAR_CENTER;
+		break;
+
+	case SPEAKERS_4POINT1:
+		ret.channels = 5;
+		ret.map[4] = PA_CHANNEL_POSITION_REAR_CENTER;
+		break;
+
+	case SPEAKERS_5POINT1:
+		ret.channels = 6;
+		break;
+
+	case SPEAKERS_7POINT1:
+		ret.channels = 8;
+		break;
+
+	case SPEAKERS_UNKNOWN:
+	default:
+		ret.channels = 0;
+		break;
+	}
+
+	return ret;
+}
+
+static enum speaker_layout
+pulseaudio_channels_to_obs_speakers(uint_fast32_t channels)
+{
+	switch (channels) {
+	case 0:
+		return SPEAKERS_UNKNOWN;
+	case 1:
+		return SPEAKERS_MONO;
+	case 2:
+		return SPEAKERS_STEREO;
+	case 3:
+		return SPEAKERS_2POINT1;
+	case 4:
+		return SPEAKERS_4POINT0;
+	case 5:
+		return SPEAKERS_4POINT1;
+	case 6:
+		return SPEAKERS_5POINT1;
+	case 8:
+		return SPEAKERS_7POINT1;
+	default:
+		return SPEAKERS_UNKNOWN;
+	}
+}
+
+static void pulseaudio_sink_info(pa_context *c, const pa_sink_info *i,
+				 int eol, void *userdata)
+{
+	UNUSED_PARAMETER(c);
+	struct master_mix_output *data = userdata;
+	/* An error occurred */
+	if (eol < 0) {
+		data->format = PA_SAMPLE_INVALID;
+		goto skip;
+	}
+	/* Terminating call for multi instance callbacks */
+	if (eol > 0)
+		goto skip;
+
+	blog(LOG_INFO, "Audio format: %s, %" PRIu32 " Hz, %" PRIu8
+		       " channels",
+	     pa_sample_format_to_string(i->sample_spec.format),
+	     i->sample_spec.rate, i->sample_spec.channels);
+
+	pa_sample_format_t format = i->sample_spec.format;
+	if (pulseaudio_to_obs_audio_format(format) == AUDIO_FORMAT_UNKNOWN) {
+		format = PA_SAMPLE_FLOAT32LE;
+
+		blog(LOG_INFO,
+		     "Sample format %s not supported by OBS,"
+		     "using %s instead for playback",
+		     pa_sample_format_to_string(i->sample_spec.format),
+		     pa_sample_format_to_string(format));
+	}
+
+	uint8_t channels = i->sample_spec.channels;
+	if (pulseaudio_channels_to_obs_speakers(channels) == SPEAKERS_UNKNOWN) {
+		channels = 2;
+
+		blog(LOG_INFO,
+		     "%c channels not supported by OBS,"
+		     "using %c instead for playback",
+		     i->sample_spec.channels, channels);
+	}
+
+	data->format = format;
+	data->samples_per_sec = i->sample_spec.rate;
+	data->channels = channels;
+skip:
+	pulseaudio_signal(0);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Per-output lifecycle                                                    */
+/* ---------------------------------------------------------------------- */
+
+static void output_stop(struct master_mix_output *output)
+{
+	if (!output)
+		return;
+
+	pthread_mutex_lock(&output->mutex);
+
+	if (output->stream) {
+		pulseaudio_lock();
+		pa_stream_disconnect(output->stream);
+		pa_stream_unref(output->stream);
+		pulseaudio_unlock();
+
+		output->stream = NULL;
+	}
+
+	blog(LOG_INFO, "Stopped output in '%s'", output->device_id);
+
+	deque_free(&output->new_data);
+	audio_resampler_destroy(output->resampler);
+	output->resampler = NULL;
+
+	pthread_mutex_unlock(&output->mutex);
+}
+
+static void output_start(struct master_mix_output *output)
+{
+	if (!output)
+		return;
+
+	pthread_mutex_lock(&output->mutex);
+
+	pulseaudio_init();
+	char *device = NULL;
+	if (strcmp(output->device_id, "default") == 0) {
+		get_default_id(&device);
+	} else {
+		device = bstrdup(output->device_id);
+	}
+	if (!device) {
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+	if (pulseaudio_get_server_info(pulseaudio_server_info,
+				       (void *)output) < 0) {
+		pthread_mutex_unlock(&output->mutex);
+		blog(LOG_ERROR, "Unable to get server info!");
+		bfree(device);
+		return;
+	}
+	if (pulseaudio_get_sink_info(pulseaudio_sink_info, device,
+				     (void *)output) < 0) {
+		pthread_mutex_unlock(&output->mutex);
+		blog(LOG_ERROR, "Unable to get sink info!");
+		bfree(device);
+		return;
+	}
+	bfree(device);
+
+	if (output->format == PA_SAMPLE_INVALID) {
+		pthread_mutex_unlock(&output->mutex);
+		blog(LOG_ERROR, "An error occurred while getting the sink info!");
+		return;
+	}
+
+	pa_sample_spec spec;
+	spec.format = output->format;
+	spec.rate = (uint32_t)output->samples_per_sec;
+	spec.channels = output->channels;
+
+	if (!pa_sample_spec_valid(&spec)) {
+		pthread_mutex_unlock(&output->mutex);
+		blog(LOG_ERROR, "Sample spec is not valid");
+		return;
+	}
+
+	const struct audio_output_info *info = audio_output_get_info(obs_get_audio());
+
+	struct resample_info from = {.samples_per_sec = info->samples_per_sec,
+				     .speakers = info->speakers,
+				     .format = AUDIO_FORMAT_FLOAT_PLANAR};
+	struct resample_info to = {
+		.samples_per_sec = (uint32_t)output->samples_per_sec,
+		.speakers =
+			pulseaudio_channels_to_obs_speakers(output->channels),
+		.format = pulseaudio_to_obs_audio_format(output->format)};
+
+	output->resampler = audio_resampler_create(&to, &from);
+
+	if (!output->resampler) {
+		pthread_mutex_unlock(&output->mutex);
+		blog(LOG_WARNING, "%s: %s", __FUNCTION__,
+		     "Failed to create resampler");
+		return;
+	}
+
+	output->speakers =
+		pulseaudio_channels_to_obs_speakers(spec.channels);
+	output->bytes_per_frame = pa_frame_size(&spec);
+
+	pa_channel_map channel_map =
+		pulseaudio_channel_map(output->speakers);
+
+	output->stream = pulseaudio_stream_new("Master Audio Mix", &spec,
+					       &channel_map);
+	if (!output->stream) {
+		pthread_mutex_unlock(&output->mutex);
+		blog(LOG_ERROR, "Unable to create stream");
+		return;
+	}
+
+	output->attr.fragsize = (uint32_t)-1;
+	output->attr.maxlength = (uint32_t)-1;
+	output->attr.minreq = (uint32_t)-1;
+	output->attr.prebuf = (uint32_t)-1;
+	output->attr.tlength = pa_usec_to_bytes(25000, &spec);
+
+	pa_stream_flags_t flags = PA_STREAM_INTERPOLATE_TIMING |
+				  PA_STREAM_AUTO_TIMING_UPDATE |
+				  PA_STREAM_START_CORKED;
+
+	int_fast32_t ret = pulseaudio_connect_playback(
+		output->stream, output->device_id, &output->attr, flags);
+	if (ret < 0) {
+		pthread_mutex_unlock(&output->mutex);
+		output_stop(output);
+		blog(LOG_ERROR, "Unable to connect to stream");
+		return;
+	}
+
+	blog(LOG_INFO, "Started output in '%s'", output->device_id);
+
+	deque_init(&output->new_data);
+
+	pthread_mutex_unlock(&output->mutex);
+}
+
+static void do_stream_write(void *param)
+{
+	struct master_mix_output *data = param;
+	uint8_t *buffer = NULL;
+
+	pulseaudio_lock();
+
+	/* If we have grown a large buffer internally, grow the pulse buffer
+	 * to match so we can write our data out. */
+	if (data->new_data.size > data->attr.tlength * 2) {
+		data->attr.fragsize = (uint32_t)-1;
+		data->attr.maxlength = (uint32_t)-1;
+		data->attr.prebuf = (uint32_t)-1;
+		data->attr.minreq = (uint32_t)-1;
+		data->attr.tlength = data->new_data.size;
+		pa_stream_set_buffer_attr(data->stream, &data->attr, NULL,
+					  NULL);
+	}
+
+	/* Buffer up enough data before we start playing. */
+	if (pa_stream_is_corked(data->stream)) {
+		if (data->new_data.size >= data->attr.tlength) {
+			pa_stream_cork(data->stream, 0, NULL, NULL);
+		} else {
+			goto finish;
+		}
+	}
+
+	while (data->new_data.size > 0) {
+		size_t bytesToFill = data->new_data.size;
+		if (pa_stream_begin_write(data->stream, (void **)&buffer,
+					  &bytesToFill))
+			goto finish;
+
+		/* PA may request we submit more or less data than we have.
+		 * Wait for more data if we cannot perform a full write. */
+		if (bytesToFill > data->new_data.size) {
+			pa_stream_cancel_write(data->stream);
+			goto finish;
+		}
+
+		deque_pop_front(&data->new_data, buffer, bytesToFill);
+
+		pa_stream_write(data->stream, buffer, bytesToFill, NULL, 0LL,
+				PA_SEEK_RELATIVE);
+	}
+finish:
+	pulseaudio_unlock();
+}
+
+/* ---------------------------------------------------------------------- */
+/* Interface                                                               */
+/* ---------------------------------------------------------------------- */
+
+struct master_mix_output *master_mix_output_create(const char *device_id)
+{
+	struct master_mix_output *output =
+		bzalloc(sizeof(struct master_mix_output));
+	output->device_id = bstrdup(device_id ? device_id : "");
+	pthread_mutex_init(&output->mutex, NULL);
+	return output;
+}
+
+void master_mix_output_destroy(struct master_mix_output *output)
+{
+	if (!output)
+		return;
+	output_stop(output);
+	/* The shared PulseAudio context lives for the process lifetime
+	 * (same as the reference implementation), so the refcount is not
+	 * decremented here. */
+	pthread_mutex_destroy(&output->mutex);
+	bfree(output->device_id);
+	bfree(output);
+}
+
+void master_mix_output_audio(struct master_mix_output *output,
+			     struct obs_audio_data *audio)
+{
+	if (!output)
+		return;
+
+	pthread_mutex_lock(&output->mutex);
+	if (!output->resampler && output->device_id &&
+	    strlen(output->device_id)) {
+		pthread_mutex_unlock(&output->mutex);
+		output_start(output);
+		pthread_mutex_lock(&output->mutex);
+	}
+	if (!output->resampler) {
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	uint8_t *resample_data[MAX_AV_PLANES];
+	uint32_t resample_frames;
+	uint64_t ts_offset;
+	bool success = audio_resampler_resample(
+		output->resampler, resample_data, &resample_frames,
+		&ts_offset, (const uint8_t *const *)audio->data,
+		(uint32_t)audio->frames);
+	if (!success) {
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	size_t bytes = output->bytes_per_frame * resample_frames;
+
+	deque_push_back(&output->new_data, resample_data[0], bytes);
+	do_stream_write(output);
+	pthread_mutex_unlock(&output->mutex);
+}
+
+const char *master_mix_output_get_device_id(
+	const struct master_mix_output *output)
+{
+	return output ? output->device_id : NULL;
+}
