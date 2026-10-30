@@ -80,58 +80,56 @@ Plugin mit MSVC gebaut (siehe unten).
 
 ## Installieren
 
-### Per Setup.exe (empfohlen)
+### Wohin OBS 33 Plugins lädt
 
-`release\RivuletMix-<version>-Setup.exe` (gebaut mit Inno Setup, siehe
-`installer/`) führt durch die Installation:
-
-1. Beim Start wählt man **„Für alle Benutzer"** (Admin) oder
-   **„Nur für mich"** (kein Admin nötig).
-2. Auf der Seite **Zielverzeichnis wählen** kann der Zielordner frei geändert
-   werden. Vorgabe:
-   - *Alle Benutzer*: gefundene OBS-Installation (Registry-Autodetect),
-     sonst `C:\Program Files\obs-studio`
-   - *Nur für mich*: `%APPDATA%\obs-studio\plugins\master-audio-mix`
-3. Das Setup legt DLL und Locale-Dateien im jeweils richtigen Layout ab und
-   richtet einen Uninstaller ein („Apps → Rivulet Mix").
-
-Per Kommandozeile lässt sich der Modus auch direkt vorgeben:
-`RivuletMix-1.0.0-Setup.exe /CURRENTUSER` bzw. `/ALLUSERS`.
-
-### Manuell
-
-Das gebaute Plugin wird in den **User-Plugin-Ordner** von OBS kopiert, den
-OBS 28+ automatisch scannt:
+OBS 33 hat den Plugin-Speicherort vereinheitlicht
+([Legacy Plugin Developer Info](https://obsproject.com/kb/legacy-plugin-developer-info)).
+Drittplugins liegen jetzt in **einem** Ordner pro Plugin, mit den
+Übersetzungen direkt daneben:
 
 ```
-%APPDATA%\obs-studio\plugins\master-audio-mix\
-├── bin\64bit\master-audio-mix.dll
+C:\ProgramData\obs-studio\plugins\master-audio-mix\
+├── master-audio-mix.dll
 └── data\
     └── locale\
         ├── en-US.ini
         └── de-DE.ini
 ```
 
-Konkret (PowerShell):
+Im Portable-Modus entsprechend `<Portable-Root>\plugins\master-audio-mix\`.
+Die alten Orte (`<OBS>\obs-plugins\64bit\…`, `…\plugins\<name>\bin\64bit\…`)
+liest OBS 33 noch, markiert sie aber als **Legacy** und lädt sie ab OBS 34.0
+nicht mehr.
+
+### Per Setup.exe (empfohlen)
+
+`release\RivuletMix-<version>-Setup.exe` (gebaut mit Inno Setup, siehe
+`installer/`) installiert nach
+`C:\ProgramData\obs-studio\plugins\master-audio-mix` und
+
+1. legt DLL und Locale-Dateien im OBS-33-Layout ab,
+2. **entfernt vorhandene Legacy-Kopien** in `obs-plugins\64bit`,
+   `data\obs-plugins\master-audio-mix`, dem alten
+   `…\plugins\master-audio-mix\bin\64bit` und
+   `%APPDATA%\obs-studio\plugins\master-audio-mix`, damit keine veraltete
+   Version die neue überdeckt,
+3. richtet einen Uninstaller ein („Apps → Rivulet Mix").
+
+Da ProgramData maschinenweit ist, läuft das Setup immer mit Admin-Rechten
+(UAC-Abfrage).
+
+### Manuell
+
+DLL und `data`-Ordner in den OBS-33-Pluginordner kopieren:
 
 ```powershell
-$dest = "$env:APPDATA\obs-studio\plugins\master-audio-mix"
-New-Item -ItemType Directory -Force -Path "$dest\bin\64bit", "$dest\data\locale" | Out-Null
-Copy-Item build\master-audio-mix.dll "$dest\bin\64bit\"
-Copy-Item data\locale\*.ini "$dest\data\locale\"
+$dest = "C:\ProgramData\obs-studio\plugins\master-audio-mix"
+New-Item -ItemType Directory -Force -Path "$dest\data\locale" | Out-Null
+Copy-Item build\master-audio-mix.dll $dest
+Copy-Item data\locale\*.ini "$dest\data\locale"
 ```
 
-**Alternativ** (Administrator nötig) im OBS-Installationsverzeichnis:
-
-```
-C:\Program Files (x86)\obs-studio\
-├── obs-plugins\64bit\master-audio-mix.dll
-└── data\obs-plugins\master-audio-mix\locale\en-US.ini
-    data\obs-plugins\master-audio-mix\locale\de-DE.ini
-```
-
-Der User-Plugin-Ordner wird bevorzugt: kein Admin, überlebt OBS-Updates und
-lässt sich per Ordner löschen.
+Für Portable-OBS denselben Baum unter `<Portable-Root>\plugins\` anlegen.
 
 ---
 

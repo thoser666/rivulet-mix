@@ -23,8 +23,8 @@ permissions:
   contents: read
 
 env:
-  OBS_STUDIO_VERSION: '31.1.1'
-  OBS_DEPS_VERSION: '2025-07-11'
+  OBS_STUDIO_VERSION: '33.0.0'
+  OBS_DEPS_VERSION: '2026-10-23'
 
 jobs:
   msvc-build:

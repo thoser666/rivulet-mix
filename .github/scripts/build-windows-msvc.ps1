@@ -11,8 +11,11 @@
 #   3. Configure + build this plugin against that SDK via
 #      find_package(libobs CONFIG) / find_package(obs-frontend-api CONFIG).
 #   4. Run the unit tests (DSP + bus -> OBS timestamp arithmetic) and
-#      package the plugin in the OBS install layout (bin/64bit +
-#      data/locale) as a zip artifact.
+#      package the plugin in the OBS 33 third-party layout
+#      (<name>/<name>.dll + <name>/data/*) as a zip artifact.
+#
+# The package unzips into C:\ProgramData\obs-studio\plugins\ (machine-wide)
+# or <portable root>\plugins\ (portable).
 #
 # Runs on Windows in GitHub Actions (windows-2022) or locally on a machine
 # with VS 2022 Build Tools (MSVC) installed.
@@ -20,9 +23,9 @@
 [CmdletBinding()]
 param(
     # Pinned obs-studio release tag (source used to build the SDK).
-    [string] $ObsStudioVersion = '31.1.1',
+    [string] $ObsStudioVersion = '33.0.0',
     # Pinned obs-deps release date; provides prebuilt deps + Qt6 for Windows.
-    [string] $ObsDepsVersion = '2025-07-11',
+    [string] $ObsDepsVersion = '2026-10-23',
     [ValidateSet('Debug', 'RelWithDebInfo', 'Release', 'MinSizeRel')]
     [string] $Configuration = 'Release',
     [string] $PluginVersion = '1.0.0',
@@ -38,18 +41,28 @@ $ScriptHome = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path (Join-Path $ScriptHome '..\..')).Path
 $DepsDir = Join-Path $ProjectRoot '.ci-deps'
 $DownloadsDir = Join-Path $DepsDir 'downloads'
-$ObsSrc = Join-Path $DepsDir "obs-studio-$ObsStudioVersion"
+# The release source archive extracts to obs-studio-<ver>-sources, the
+# refs/tags zip to obs-studio-<ver>; accept both.
+$ObsSrcCandidates = @(
+    (Join-Path $DepsDir "obs-studio-$ObsStudioVersion-sources"),
+    (Join-Path $DepsDir "obs-studio-$ObsStudioVersion")
+)
+$ObsSrc = $ObsSrcCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $ObsSrc) {
+    $ObsSrc = $ObsSrcCandidates[0]
+}
 $ObsBuild = Join-Path $ObsSrc 'build_x64'
 $ObsDepsDir = Join-Path $DepsDir "obs-deps-$ObsDepsVersion-x64"
 $QtDir = Join-Path $DepsDir "obs-deps-qt6-$ObsDepsVersion-x64"
 $PluginBuild = Join-Path $DepsDir 'build-plugin'
 $ReleaseDir = Join-Path $ProjectRoot 'release'
 
-# SHA256 checksums for the pinned versions (the pair used by the official
-# obs-plugintemplate CI, so it is known to build together).
-$ObsStudioHash = '2c8427c10b55ac6d68008df2e9a3e82f4647aaad18f105e30d4713c2de678ccf'
-$ObsDepsHash = 'c8c642c1070dc31ce9a0f1e4cef5bb992f4bff4882255788b5da12129e85caa7'
-$Qt6Hash = '0e76bf0555dd5382838850b748d3dcfab44a1e1058441309ab54e1a65b156d0a'
+# SHA256 checksums for the pinned versions. The hashes are the ones published
+# with the obs-deps release and the OBS Studio release assets, so the source
+# archive is byte-stable (the auto-generated refs/tags zips are not).
+$ObsStudioHash = 'c1ae3c98c1bb70ebdced33e894a526fcbbbda9bfd95806970a3fc31f74b08f6c'
+$ObsDepsHash = '7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe'
+$Qt6Hash = '78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47'
 
 $SdkReady = (Test-Path (Join-Path $DepsDir 'cmake\libobsConfig.cmake')) -and
     (Test-Path (Join-Path $DepsDir 'cmake\obs-frontend-apiConfig.cmake')) -and
@@ -116,8 +129,8 @@ if (-not $SdkReady) {
     $Qt6Zip = Get-Archive -FileName "windows-deps-qt6-$ObsDepsVersion-x64.zip" `
         -Url "https://github.com/obsproject/obs-deps/releases/download/$ObsDepsVersion/windows-deps-qt6-$ObsDepsVersion-x64.zip" `
         -ExpectedHash $Qt6Hash
-    $ObsStudioZip = Get-Archive -FileName "$ObsStudioVersion.zip" `
-        -Url "https://github.com/obsproject/obs-studio/archive/refs/tags/$ObsStudioVersion.zip" `
+    $ObsStudioZip = Get-Archive -FileName "OBS-Studio-$ObsStudioVersion-Sources.tar.gz" `
+        -Url "https://github.com/obsproject/obs-studio/releases/download/$ObsStudioVersion/OBS-Studio-$ObsStudioVersion-Sources.tar.gz" `
         -ExpectedHash $ObsStudioHash
     Close-Group
 
@@ -129,7 +142,15 @@ if (-not $SdkReady) {
         Expand-Archive -Path $Qt6Zip -DestinationPath $QtDir -Force
     }
     if (-not (Test-Path $ObsSrc)) {
-        Expand-Archive -Path $ObsStudioZip -DestinationPath $DepsDir -Force
+        # tar.exe ships with Windows 10 1803+ and handles .tar.gz.
+        Invoke-Checked 'tar.exe' @('-xf', $ObsStudioZip, '-C', $DepsDir)
+    }
+    if (-not (Test-Path $ObsSrc)) {
+        $ObsSrc = $ObsSrcCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if (-not $ObsSrc) {
+            throw "obs-studio sources not found after extracting $ObsStudioZip"
+        }
+        $ObsBuild = Join-Path $ObsSrc 'build_x64'
     }
     Close-Group
 
@@ -173,12 +194,15 @@ else {
 # 2. Build the plugin against the SDK
 # ---------------------------------------------------------------------------
 Write-Group 'Configure plugin (find_package libobs / obs-frontend-api)'
+# The OBS 33 libobs package pulls in SIMDe (header-only, shipped by obs-deps),
+# so the deps prefix has to be on the plugin's search path too - find_dependency
+# runs in this project's scope.
 Invoke-Checked 'cmake' @(
     '-S', $ProjectRoot,
     '-B', $PluginBuild,
     '-G', 'Visual Studio 17 2022',
     '-A', 'x64',
-    "-DCMAKE_PREFIX_PATH=$DepsDir;$QtDir"
+    "-DCMAKE_PREFIX_PATH=$DepsDir;$ObsDepsDir;$QtDir"
 )
 Close-Group
 
@@ -206,6 +230,9 @@ Close-Group
 # ---------------------------------------------------------------------------
 $PkgRoot = Join-Path $ReleaseDir 'pkg\master-audio-mix'
 Write-Group 'Package plugin'
+if (Test-Path $PkgRoot) {
+    Remove-Item $PkgRoot -Recurse -Force
+}
 Invoke-Checked 'cmake' @(
     '--install', $PluginBuild,
     '--config', $Configuration,
@@ -217,5 +244,5 @@ if (Test-Path $ZipPath) {
 }
 Compress-Archive -Path $PkgRoot -DestinationPath $ZipPath -CompressionLevel Optimal
 Write-Host "Artifact: $ZipPath"
-Get-ChildItem (Join-Path $PkgRoot 'bin\64bit') | Select-Object Name, Length | Format-Table
+Get-ChildItem $PkgRoot -Recurse -File | Select-Object FullName, Length | Format-Table
 Close-Group
