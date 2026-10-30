@@ -192,7 +192,13 @@ static void on_mix_audio(void *param, size_t mix_idx, struct audio_data *data)
 	const int channels = mix->channels;
 
 	mix->last_frames = frames;
-	mix->cycle++;
+	/* OBS invokes every connected mix callback once per audio cycle and
+	 * passes the very same block timestamp to all of them. Only a new
+	 * timestamp starts a new cycle - counting callbacks here would make
+	 * the stale-mix guard below fire inside one cycle and finalise (and
+	 * submit) the same block several times. */
+	if (data->timestamp != mix->last_timestamp)
+		mix->cycle++;
 	mix->seen_cycle[mix_idx] = mix->cycle;
 	mix->last_timestamp = data->timestamp;
 
@@ -580,9 +586,16 @@ void master_mix_set_monitoring(bool enabled)
 	if (!mix->active || !mix->source)
 		return;
 	mix->monitoring = enabled;
+#if LIBOBS_API_MAJOR_VER >= 33
+	/* OBS 33 replaced the monitoring_type tri-state with a plain bool;
+	 * the old setter is deprecated there. Our source never monitors and
+	 * outputs at the same time, so MONITOR_ONLY maps to enabled = true. */
+	obs_source_set_monitoring_enabled(mix->source, enabled);
+#else
 	obs_source_set_monitoring_type(
 		mix->source, enabled ? OBS_MONITORING_TYPE_MONITOR_ONLY
 				     : OBS_MONITORING_TYPE_NONE);
+#endif
 }
 
 bool master_mix_get_monitoring(void)

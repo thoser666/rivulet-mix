@@ -105,13 +105,23 @@ endif()
 # ---------------------------------------------------------------------------
 # Install
 #
-# Installs into the "portable" plugin layout that OBS scans:
-#   plugins/<name>/bin/64bit/<name>.dll(.so)
-#   plugins/<name>/data/locale/*.ini
+# OBS 33 moved third-party plugins to one machine-wide layout
+# (https://obsproject.com/kb/legacy-plugin-developer-info):
+#
+#   <obs>\plugins\<name>\<name>.dll
+#   <obs>\plugins\<name>\data\*
+#
+# which is C:\ProgramData\obs-studio\plugins\<name>\ for a normal install
+# and <portable root>\plugins\<name>\ in portable mode. The old
+# obs-plugins\64bit + data\obs-plugins\<name> split is legacy: OBS 33 still
+# loads it, but only until 34.0.
+#
+# Install with the plugin directory as prefix, e.g.
+#   cmake --install build --prefix <prefix>/master-audio-mix
 # ---------------------------------------------------------------------------
 install(TARGETS master-audio-mix
-  RUNTIME DESTINATION "bin/64bit"
-  LIBRARY DESTINATION "bin/64bit"
+  RUNTIME DESTINATION "."
+  LIBRARY DESTINATION "."
 )
 
 install(DIRECTORY data/

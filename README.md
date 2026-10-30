@@ -131,11 +131,12 @@ mixing).
 
 ## Requirements
 
-- OBS Studio 28 or newer (Qt6, `obs-frontend-api`)
+- OBS Studio 33 or newer for the current plugin layout (OBS 32 and older still
+  load the plugin from the legacy locations described in INSTALL.md, but OBS
+  will drop those in 34.0)
+- Qt6 and `obs-frontend-api` (both provided by the OBS SDK)
 - CMake ≥ 3.22
 - A C11 and C++17 compiler
-- The [OBS SDK](https://github.com/obsproject/obs-studio/wiki/Install-Instructions)
-  (provides `libobs` / `obs-frontend-api` CMake packages and Qt6)
 
 ## Build
 
@@ -169,16 +170,21 @@ The plugin binary lands in `build/` as `master-audio-mix` (`.dll` / `.so`).
 
 ## Install
 
-See **[INSTALL.md](INSTALL.md)** for the full guide. The short version: copy
-the built plugin into OBS' user plugin folder, which OBS 28+ scans
-automatically:
+See **[INSTALL.md](INSTALL.md)** for the full guide. The short version: OBS 33
+loads third-party plugins from one machine-wide location, one folder per
+plugin, with the locales next to the module
+([legacy plugin developer info](https://obsproject.com/kb/legacy-plugin-developer-info)):
 
 ```
-%APPDATA%\obs-studio\plugins\master-audio-mix\
-├── bin\64bit\master-audio-mix.dll
+C:\ProgramData\obs-studio\plugins\master-audio-mix\
+├── master-audio-mix.dll
 └── data\locale\en-US.ini
     data\locale\de-DE.ini
 ```
+
+The `RivuletMix-<version>-Setup.exe` installer writes exactly that (and removes
+any copy left in the legacy `obs-plugins\64bit` location). For a portable OBS,
+the same tree goes into `<portable root>\plugins\master-audio-mix\`.
 
 > **Windows toolchain requirement:** the official Windows OBS builds use MSVC
 > and ship MSVC-built Qt6 DLLs. A MinGW/GCC build of this plugin cannot load

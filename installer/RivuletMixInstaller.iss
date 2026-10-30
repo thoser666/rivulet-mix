@@ -7,21 +7,25 @@
 ; Result:
 ;   release\RivuletMix-<version>-Setup.exe
 ;
-; At startup the user chooses the installation mode:
-;   * "All users"   (admin):   plugin goes into the OBS program folder,
-;                              default target auto-detected from the registry
-;                              (<OBS>\obs-plugins\64bit + <OBS>\data\obs-plugins)
-;   * "Current user" (no admin): plugin goes into the per-user plugin folder
-;                              OBS 28+ scans automatically:
-;                              %APPDATA%\obs-studio\plugins\master-audio-mix
-;                              (bin\64bit + data\locale)
+; OBS 33 moved third-party plugins to a single machine-wide layout
+; (https://obsproject.com/kb/legacy-plugin-developer-info):
 ;
-; Either way the wizard shows a "Select Destination Location" page where the
-; user can pick any target directory.
+;   C:\ProgramData\obs-studio\plugins\<name>\<name>.dll
+;   C:\ProgramData\obs-studio\plugins\<name>\data\*
+;
+; Installing there is the only structure OBS 34 will load, so this installer
+; always uses it. The old locations below are still read by OBS 33 (flagged
+; "Legacy") and are removed on install/uninstall so an outdated copy cannot
+; shadow this one:
+;
+;   <OBS>\obs-plugins\64bit\<name>.dll      + <OBS>\data\obs-plugins\<name>\
+;   C:\ProgramData\obs-studio\plugins\<name>\bin\64bit\<name>.dll
+;   %APPDATA%\obs-studio\plugins\<name>\
 ; ---------------------------------------------------------------------------
 
 #define MyAppName "Rivulet Mix"
 #define MyAppVersion "1.0.0"
+#define PluginName "master-audio-mix"
 
 [Setup]
 AppId={{B4F9A2E1-3C7D-4E58-9A21-F6D0C8B5A7E3}
@@ -32,21 +36,19 @@ AppPublisher=Rivulet Mix Project
 AppSupportURL=https://github.com/obsproject/obs-studio
 UninstallDisplayName={#MyAppName} (OBS Studio Plugin)
 
-; --- Installation mode ------------------------------------------------------
-; Let the user pick "all users" (admin) vs "current user" (no admin) at
-; runtime; also selectable via /ALLUSERS resp. /CURRENTUSER on the command line.
+; ProgramData is machine-wide, so the installer is admin-only by design.
 PrivilegesRequired=admin
-PrivilegesRequiredOverridesAllowed=dialog commandline
 
-; --- Destination selection -------------------------------------------------
-; Always show the "Select Destination Location" page and use the chosen
-; directory verbatim (do not append a subfolder name).
-DisableDirPage=no
+; Install straight into the plugin folder; that *is* the destination.
+DisableDirPage=yes
 AppendDefaultDirName=no
 DirExistsWarning=no
-DefaultDirName={code:GetDefaultDir}
+DefaultDirName={commonappdata}\obs-studio\plugins\{#PluginName}
+; Earlier releases installed into the OBS program folder. Without this, an
+; upgrade would silently reuse that directory from the registry and scatter
+; the plugin into C:\Program Files\obs-studio.
+UsePreviousAppDir=no
 
-; --- General ---------------------------------------------------------------
 WizardStyle=modern
 DisableProgramGroupPage=yes
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -64,115 +66,164 @@ english.LaunchObs=Launch OBS Studio
 german.LaunchObs=OBS Studio starten
 
 [Files]
-; Plugin DLL - destination depends on the installation mode (see code below)
-Source: "..\build-msvc\Release\master-audio-mix.dll"; DestDir: "{code:PluginDestDir}"; Flags: ignoreversion
-; Locale/data files - destination depends on the installation mode (see code below)
-Source: "..\data\*"; DestDir: "{code:DataDestDir}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\build-msvc\Release\{#PluginName}.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\data\*"; DestDir: "{app}\data"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Run]
 Filename: "{code:ObsExePath}"; WorkingDir: "{code:ObsExeDir}"; Description: "{cm:LaunchObs}"; Flags: nowait postinstall skipifsilent; Check: ObsExeExists
 
 [Code]
 var
-  DefaultObsDir: String;
+  ObsDir: String;
 
-{ TRUE when installing into the OBS program folder (admin mode) }
-function IsSystemInstall(): Boolean;
+const
+  ObsUninstallKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OBS Studio';
+
+{ OBS is installed when its frontend binary is where OBS puts it; the folder
+  alone is not enough (an old install can leave one behind). }
+function LooksLikeObsDir(const Dir: String): Boolean;
 begin
-  Result := IsAdminInstallMode();
+  Result := (Dir <> '') and
+    FileExists(AddBackslash(Dir) + 'bin\64bit\obs64.exe');
 end;
 
-{ Detect an existing OBS Studio installation to preselect as default dir }
+function CleanDir(const Value: String): String;
+begin
+  Result := RemoveBackslashUnlessRoot(Trim(Value));
+end;
+
+{ Strips a trailing "\bin\64bit\obs64.exe" (DisplayIcon) off a path. }
+function DirFromObsExe(const Exe: String): String;
+var
+  Dir: String;
+begin
+  Dir := ExtractFileDir(Exe);        { ...\bin\64bit }
+  Dir := ExtractFileDir(Dir);        { ...\bin }
+  Result := CleanDir(ExtractFileDir(Dir));
+end;
+
+function DirFromUninstaller(const Uninstall: String): String;
+var
+  Exe: String;
+begin
+  Exe := Trim(Uninstall);
+  if (Length(Exe) > 1) and (Exe[1] = '"') then begin
+    Delete(Exe, 1, 1);
+    if Pos('"', Exe) > 0 then
+      Exe := Copy(Exe, 1, Pos('"', Exe) - 1);
+  end else begin
+    { unquoted: cut at the first space that precedes "-" switches }
+    if Pos(' /', Exe) > 0 then
+      Exe := Copy(Exe, 1, Pos(' /', Exe) - 1);
+  end;
+  Result := CleanDir(ExtractFileDir(Exe));
+end;
+
 function FindObsInstallDir(): String;
 var
   Value: String;
+  Candidate: String;
+  Candidates: array of String;
+  I: Integer;
 begin
   Result := '';
 
-  if RegQueryStringValue(HKLM64,
-      'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OBS Studio',
-      'InstallLocation', Value) or
-     RegQueryStringValue(HKLM32,
-      'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OBS Studio',
-      'InstallLocation', Value) or
-     RegQueryStringValue(HKCU64,
-      'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OBS Studio',
-      'InstallLocation', Value) or
-     RegQueryStringValue(HKCU32,
-      'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\OBS Studio',
-      'InstallLocation', Value) then begin
-    Value := RemoveBackslashUnlessRoot(Trim(Value));
-    if (Value <> '') and DirExists(Value) then
-      Result := Value;
+  { 1. InstallLocation - what a normal OBS install writes. OBS 33 on Windows
+       leaves it empty, so keep going if it is missing or unusable. }
+  if RegQueryStringValue(HKLM64, ObsUninstallKey, 'InstallLocation', Value) or
+     RegQueryStringValue(HKLM32, ObsUninstallKey, 'InstallLocation', Value) or
+     RegQueryStringValue(HKCU64, ObsUninstallKey, 'InstallLocation', Value) or
+     RegQueryStringValue(HKCU32, ObsUninstallKey, 'InstallLocation', Value) then
+    if LooksLikeObsDir(CleanDir(Value)) then
+      Result := CleanDir(Value);
+
+  { 2. DisplayIcon always points at ...\bin\64bit\obs64.exe. }
+  if Result = '' then
+    if RegQueryStringValue(HKLM64, ObsUninstallKey, 'DisplayIcon', Value) or
+       RegQueryStringValue(HKLM32, ObsUninstallKey, 'DisplayIcon', Value) or
+       RegQueryStringValue(HKCU64, ObsUninstallKey, 'DisplayIcon', Value) or
+       RegQueryStringValue(HKCU32, ObsUninstallKey, 'DisplayIcon', Value) then
+      if LooksLikeObsDir(DirFromObsExe(Value)) then
+        Result := DirFromObsExe(Value);
+
+  { 3. UninstallString -> ...\uninstall.exe. }
+  if Result = '' then
+    if RegQueryStringValue(HKLM64, ObsUninstallKey, 'UninstallString', Value) or
+       RegQueryStringValue(HKLM32, ObsUninstallKey, 'UninstallString', Value) or
+       RegQueryStringValue(HKCU64, ObsUninstallKey, 'UninstallString', Value) or
+       RegQueryStringValue(HKCU32, ObsUninstallKey, 'UninstallString', Value) then
+      if LooksLikeObsDir(DirFromUninstaller(Value)) then
+        Result := DirFromUninstaller(Value);
+
+  { 4. Last resort: the default folders. pf32 is "Program Files (x86)". }
+  if Result = '' then begin
+    SetArrayLength(Candidates, 4);
+    Candidates[0] := ExpandConstant('{pf32}\obs-studio');
+    Candidates[1] := ExpandConstant('{pf64}\obs-studio');
+    Candidates[2] := ExpandConstant('{pf}\obs-studio');
+    Candidates[3] := ExpandConstant('{sd}\obs-studio');
+    for I := 0 to GetArrayLength(Candidates) - 1 do begin
+      Candidate := CleanDir(Candidates[I]);
+      if (Result = '') and LooksLikeObsDir(Candidate) then
+        Result := Candidate;
+    end;
   end;
 end;
 
-{ Resolves the initial value of the directory page }
-function GetDefaultDir(Param: String): String;
+{ Removes the copies OBS 33 still accepts as "legacy", so the new one is the
+  only installation left behind. }
+procedure RemoveLegacyCopies();
 begin
-  if IsSystemInstall() then begin
-    if DefaultObsDir <> '' then
-      Result := DefaultObsDir
-    else
-      Result := ExpandConstant('{autopf}\obs-studio');
-  end else
-    Result := ExpandConstant('{userappdata}\obs-studio\plugins\master-audio-mix');
-end;
+  if ObsDir <> '' then begin
+    DeleteFile(ObsDir + '\obs-plugins\64bit\{#PluginName}.dll');
+    DelTree(ObsDir + '\data\obs-plugins\{#PluginName}', True, True, True);
+  end;
 
-{ DLL destination: OBS program layout vs per-user plugin layout }
-function PluginDestDir(Param: String): String;
-begin
-  if IsSystemInstall() then
-    Result := ExpandConstant('{app}\obs-plugins\64bit')
-  else
-    Result := ExpandConstant('{app}\bin\64bit');
-end;
-
-{ Data destination: OBS program layout vs per-user plugin layout }
-function DataDestDir(Param: String): String;
-begin
-  if IsSystemInstall() then
-    Result := ExpandConstant('{app}\data\obs-plugins\master-audio-mix')
-  else
-    Result := ExpandConstant('{app}\data');
+  DelTree(ExpandConstant('{commonappdata}\obs-studio\plugins\{#PluginName}\bin'),
+    True, True, True);
+  DelTree(ExpandConstant('{userappdata}\obs-studio\plugins\{#PluginName}'),
+    True, True, True);
 end;
 
 function ObsExePath(Param: String): String;
 begin
-  if IsSystemInstall() then
-    Result := ExpandConstant('{app}\bin\64bit\obs64.exe')
-  else
-    Result := '';
+  Result := ObsDir + '\bin\64bit\obs64.exe';
 end;
 
 function ObsExeDir(Param: String): String;
 begin
-  if IsSystemInstall() then
-    Result := ExpandConstant('{app}\bin\64bit')
-  else
-    Result := '';
+  Result := ObsDir + '\bin\64bit';
 end;
 
 function ObsExeExists(): Boolean;
 begin
-  Result := IsSystemInstall() and FileExists(ObsExePath(''));
+  Result := (ObsDir <> '') and FileExists(ObsExePath(''));
 end;
 
 function InitializeSetup(): Boolean;
 begin
-  DefaultObsDir := FindObsInstallDir();
+  ObsDir := FindObsInstallDir();
   Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    RemoveLegacyCopies();
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then begin
-    if IsSystemInstall() then begin
-      { Clean up inside the shared OBS folders (only our own subpaths!) }
-      DelTree(ExpandConstant('{app}\data\obs-plugins\master-audio-mix'), True, True, True);
-      DeleteFile(ExpandConstant('{app}\obs-plugins\64bit\master-audio-mix.dll'));
-    end else
-      { Per-user install owns its whole folder - remove it entirely }
-      DelTree(ExpandConstant('{app}'), True, True, True);
+    // Never DelTree the whole {app} folder: if the destination was ever
+    // misconfigured (an older release installed into the OBS program folder
+    // and the registry kept that path), deleting the whole tree would take
+    // OBS with it. Remove only what this plugin owns; Inno has already
+    // removed the files it installed, so this is limited to leftovers.
+    DeleteFile(ExpandConstant('{app}\{#PluginName}.dll'));
+    DelTree(ExpandConstant('{app}\data'), True, True, True);
+    RemoveDir(ExpandConstant('{app}'));
+
+    RemoveLegacyCopies();
   end;
 end;
