@@ -19,13 +19,16 @@
 
 #include <obs-module.h>
 #include <obs-frontend-api.h>
+#include <util/config-file.h>
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QTimer>
@@ -34,6 +37,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 #include "master-mix.h"
 
@@ -129,6 +133,52 @@ private:
 	bool m_clipping = false;
 };
 
+/* Track label that elides long names to the column width and keeps the
+ * full text in its tooltip. OBS' track names can be arbitrarily long, but
+ * the meter columns are narrow. */
+class TrackLabel : public QLabel {
+public:
+	explicit TrackLabel(QWidget *parent = nullptr) : QLabel(parent)
+	{
+		setAlignment(Qt::AlignHCenter);
+		setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+	}
+
+	void setFullText(const QString &text)
+	{
+		m_fullText = text;
+		applyElided();
+	}
+
+protected:
+	void resizeEvent(QResizeEvent *event) override
+	{
+		QLabel::resizeEvent(event);
+		applyElided();
+	}
+
+private:
+	void applyElided()
+	{
+		const QString text = elidedText();
+		if (text != QLabel::text())
+			QLabel::setText(text);
+	}
+
+	QString elidedText() const
+	{
+		const int available = width() - 2;
+		/* Before the first layout pass the width is unknown; show the
+		 * full text and let resizeEvent elide it later. */
+		if (available < 12)
+			return m_fullText;
+		return fontMetrics().elidedText(m_fullText, Qt::ElideRight,
+						available);
+	}
+
+	QString m_fullText;
+};
+
 /* ---------------------------------------------------------------------- */
 /* Dock widget                                                            */
 /* ---------------------------------------------------------------------- */
@@ -142,10 +192,13 @@ public:
 
 private:
 	void refresh();
+	void refreshTrackLabels();
 	void scheduleSave();
 
 	MasterMeterWidget *m_masterMeter = nullptr;
 	MasterMeterWidget *m_trackMeters[MASTER_MIX_MAX_TRACKS] = {};
+	TrackLabel *m_trackLabels[MASTER_MIX_MAX_TRACKS] = {};
+	QString m_trackNames[MASTER_MIX_MAX_TRACKS];
 
 	QSlider *m_fader = nullptr;
 	QLabel *m_valueLabel = nullptr;
@@ -160,6 +213,9 @@ private:
 	QTimer *m_saveTimer = nullptr;
 
 	bool m_clipLatched = false;
+	/* Throttles the 30 Hz refresh loop down to one track-name poll per
+	 * second (names are edited in OBS' settings, not here). */
+	int m_labelTick = 0;
 };
 
 struct DeviceListEntry {
@@ -260,15 +316,9 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		m_trackMeters[i] = new MasterMeterWidget(this);
 		m_trackMeters[i]->setToolTip(feedbackTip);
 		col->addWidget(m_trackMeters[i], 1);
-		auto *label = new QLabel(
-			QString("%1 %2")
-				.arg(obs_module_text(
-					     "MasterAudioMix.TrackLabel"),
-				     QString::number(i + 1)),
-			this);
-		label->setAlignment(Qt::AlignHCenter);
-		label->setStyleSheet("font-size: 9px;");
-		col->addWidget(label);
+		m_trackLabels[i] = new TrackLabel(this);
+		m_trackLabels[i]->setStyleSheet("font-size: 9px;");
+		col->addWidget(m_trackLabels[i]);
 		tracksRow->addLayout(col, 1);
 	}
 
@@ -347,6 +397,9 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 							       : 0);
 	}
 
+	/* Initial track names from OBS' profile (falls back to "Track N"). */
+	refreshTrackLabels();
+
 	/* Meter refresh loop (~30 Hz). */
 	m_timer = new QTimer(this);
 	m_timer->setInterval(33);
@@ -378,6 +431,55 @@ void MasterMixDock::refresh()
 
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		m_trackMeters[i]->setPeak(levels.track_peaks[i]);
+
+	if (++m_labelTick >= 30) {
+		m_labelTick = 0;
+		refreshTrackLabels();
+	}
+}
+
+/* OBS stores the per-track names in the profile config
+ * (Settings > Output > Advanced > Audio). Missing names yield an empty
+ * string so the caller can fall back to "Track N". */
+static QString obsTrackName(int index)
+{
+	config_t *config = obs_frontend_get_profile_config();
+	if (!config)
+		return QString();
+
+	char key[16];
+	snprintf(key, sizeof(key), "Track%dName", index + 1);
+
+	const char *name = config_get_string(config, "AdvOut", key);
+	return name ? QString::fromUtf8(name).trimmed() : QString();
+}
+
+void MasterMixDock::refreshTrackLabels()
+{
+	const QString fallback =
+		QString::fromUtf8(obs_module_text("MasterAudioMix.TrackLabel"));
+	const QString warning = QString::fromUtf8(
+		obs_module_text("MasterAudioMix.FeedbackWarning"));
+
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		const QString full =
+			QString("%1 %2").arg(fallback).arg(i + 1);
+		const QString custom = obsTrackName(i);
+		const QString display = custom.isEmpty() ? full : custom;
+
+		if (display == m_trackNames[i])
+			continue;
+
+		m_trackNames[i] = display;
+		m_trackLabels[i]->setFullText(display);
+		blog(LOG_DEBUG, "[Master Audio Mix] track %d label: '%s'",
+		     i + 1, display.toUtf8().constData());
+		m_trackMeters[i]->setToolTip(
+			custom.isEmpty()
+				? warning
+				: QString("%1 (%2)\n%3")
+					  .arg(custom, full, warning));
+	}
 }
 
 /* Re-reads the controls from the core after a profile switch. The core
@@ -399,6 +501,9 @@ void MasterMixDock::refreshControls()
 		QString::fromUtf8(master_mix_get_output_device());
 	const int deviceIndex = m_deviceCombo->findData(currentDevice);
 	m_deviceCombo->setCurrentIndex(deviceIndex >= 0 ? deviceIndex : 0);
+
+	/* Track names are stored per profile. */
+	refreshTrackLabels();
 }
 
 void MasterMixDock::scheduleSave()
