@@ -33,7 +33,7 @@ This plugin implements it as a plugin-side **Master Audio Mix**:
 | --- | --- |
 | Master meter | Post-fader peak of the master bus, dB-scaled, with peak hold. |
 | Clipping indicator | Lights up when the pre-fader mix exceeds 0 dBFS. |
-| Track meters | Peak level of each of the six output track mixes (1–6). Labels use the track names from OBS' advanced output settings (Settings → Output → Advanced → Audio) and update live; unnamed tracks show "Track N". |
+| Track meters | Peak level of each of the six output track mixes (1–6). Labels use the track names from OBS' advanced output settings (Settings → Output → Advanced → Audio) and update live. Without a track name, the dock uses the name of the source that is routed to exactly one track (for example "Mic" or "Game"); the tooltip lists every source on the track. Tracks with neither fall back to "Track N". |
 | Master fader | 0–150 % linear gain for the master bus. |
 | Mute | Silences the master bus. |
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). |

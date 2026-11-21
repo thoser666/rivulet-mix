@@ -31,6 +31,7 @@
 #include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QStringList>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -199,6 +200,7 @@ private:
 	MasterMeterWidget *m_trackMeters[MASTER_MIX_MAX_TRACKS] = {};
 	TrackLabel *m_trackLabels[MASTER_MIX_MAX_TRACKS] = {};
 	QString m_trackNames[MASTER_MIX_MAX_TRACKS];
+	QString m_trackTooltips[MASTER_MIX_MAX_TRACKS];
 
 	QSlider *m_fader = nullptr;
 	QLabel *m_valueLabel = nullptr;
@@ -440,7 +442,7 @@ void MasterMixDock::refresh()
 
 /* OBS stores the per-track names in the profile config
  * (Settings > Output > Advanced > Audio). Missing names yield an empty
- * string so the caller can fall back to "Track N". */
+ * string so the caller can fall back to a source name or "Track N". */
 static QString obsTrackName(int index)
 {
 	config_t *config = obs_frontend_get_profile_config();
@@ -454,31 +456,101 @@ static QString obsTrackName(int index)
 	return name ? QString::fromUtf8(name).trimmed() : QString();
 }
 
+/* Sources routed to each output track. OBS' audio mixer renames sources,
+ * not tracks, so the dock uses a source as the label for a track when it is
+ * the only source routed to that track (e.g. "Mic", "Game"). Sources that
+ * feed several tracks, or several sources on one track, stay unlabelled so
+ * the meter keeps its neutral "Track N" name. The tooltip lists them all. */
+struct TrackSources {
+	QStringList exclusive;
+	QStringList all;
+};
+
+static bool collectTrackSource(void *data, obs_source_t *source)
+{
+	auto *tracks = static_cast<TrackSources *>(data);
+
+	if (!(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO))
+		return true;
+
+	/* Ignore the high bits some plugins use; only six mixes exist. */
+	const uint32_t mixers = obs_source_get_audio_mixers(source) & 0x3Fu;
+	if (!mixers)
+		return true;
+
+	const char *name = obs_source_get_name(source);
+	if (!name || !*name)
+		return true;
+
+	const QString sourceName = QString::fromUtf8(name).trimmed();
+	if (sourceName.isEmpty())
+		return true;
+
+	int trackCount = 0;
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		if (mixers & (1u << i))
+			trackCount++;
+	}
+
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		if (!(mixers & (1u << i)))
+			continue;
+		tracks[i].all.append(sourceName);
+		if (trackCount == 1)
+			tracks[i].exclusive.append(sourceName);
+	}
+
+	return true;
+}
+
 void MasterMixDock::refreshTrackLabels()
 {
 	const QString fallback =
 		QString::fromUtf8(obs_module_text("MasterAudioMix.TrackLabel"));
+	const QString sourcesLabel =
+		QString::fromUtf8(obs_module_text("MasterAudioMix.Sources"));
 	const QString warning = QString::fromUtf8(
 		obs_module_text("MasterAudioMix.FeedbackWarning"));
+
+	TrackSources sources[MASTER_MIX_MAX_TRACKS];
+	obs_enum_sources(collectTrackSource, sources);
 
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
 		const QString full =
 			QString("%1 %2").arg(fallback).arg(i + 1);
 		const QString custom = obsTrackName(i);
-		const QString display = custom.isEmpty() ? full : custom;
+		QString display;
+		if (!custom.isEmpty())
+			display = custom;
+		else if (sources[i].exclusive.size() == 1)
+			display = sources[i].exclusive.first();
+		else
+			display = full;
 
-		if (display == m_trackNames[i])
-			continue;
+		if (display != m_trackNames[i]) {
+			m_trackNames[i] = display;
+			m_trackLabels[i]->setFullText(display);
+			blog(LOG_DEBUG,
+			     "[Master Audio Mix] track %d label: '%s'", i + 1,
+			     display.toUtf8().constData());
+		}
 
-		m_trackNames[i] = display;
-		m_trackLabels[i]->setFullText(display);
-		blog(LOG_DEBUG, "[Master Audio Mix] track %d label: '%s'",
-		     i + 1, display.toUtf8().constData());
-		m_trackMeters[i]->setToolTip(
-			custom.isEmpty()
-				? warning
-				: QString("%1 (%2)\n%3")
-					  .arg(custom, full, warning));
+		QString tip;
+		if (display == full)
+			tip = warning;
+		else
+			tip = QString("%1 (%2)").arg(display, full);
+		if (!sources[i].all.isEmpty()) {
+			tip += QString("\n%1: %2")
+				       .arg(sourcesLabel,
+					    sources[i].all.join(", "));
+		}
+		tip += QString("\n%1").arg(warning);
+
+		if (tip != m_trackTooltips[i]) {
+			m_trackTooltips[i] = tip;
+			m_trackMeters[i]->setToolTip(tip);
+		}
 	}
 }
 
