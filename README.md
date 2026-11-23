@@ -285,4 +285,6 @@ tests/                   Standalone CTest suites (no OBS dependency)
 
 ## License
 
-GPL-2.0-or-later (same as OBS Studio).
+Copyright (C) 2026 Steffen Brumm.
+
+GPL-2.0-or-later (same as OBS Studio), see [LICENSE](LICENSE).

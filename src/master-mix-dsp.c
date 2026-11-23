@@ -4,7 +4,7 @@
  * Pure signal-processing helpers, kept free of OBS dependencies so they
  * can be unit-tested standalone.
  *
- * Copyright (C) 2026
+ * Copyright (C) 2026 Steffen Brumm
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
