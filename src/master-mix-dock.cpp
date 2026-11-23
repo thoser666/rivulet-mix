@@ -42,9 +42,7 @@
 
 #include "master-mix.h"
 
-/* ---------------------------------------------------------------------- */
-/* Meter widget                                                           */
-/* ---------------------------------------------------------------------- */
+/* Meter widget */
 
 namespace {
 
@@ -180,9 +178,7 @@ private:
 	QString m_fullText;
 };
 
-/* ---------------------------------------------------------------------- */
-/* Dock widget                                                            */
-/* ---------------------------------------------------------------------- */
+/* Dock widget */
 
 class MasterMixDock : public QWidget {
 public:
@@ -589,9 +585,7 @@ void MasterMixDock::scheduleSave()
 
 } // namespace
 
-/* ---------------------------------------------------------------------- */
-/* Dock lifecycle (extern "C", called from plugin-main.c)                 */
-/* ---------------------------------------------------------------------- */
+/* Dock lifecycle (extern "C", called from plugin-main.c) */
 
 static MasterMixDock *s_dock = nullptr;
 

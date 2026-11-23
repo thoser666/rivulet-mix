@@ -52,9 +52,7 @@
 
 #include "master-mix-output.h"
 
-/* ---------------------------------------------------------------------- */
-/* Shared PulseAudio context                                               */
-/* ---------------------------------------------------------------------- */
+/* Shared PulseAudio context */
 
 static uint_fast32_t pulseaudio_refs = 0;
 static pthread_mutex_t pulseaudio_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -438,9 +436,7 @@ skip:
 	pulseaudio_signal(0);
 }
 
-/* ---------------------------------------------------------------------- */
-/* Per-output lifecycle                                                    */
-/* ---------------------------------------------------------------------- */
+/* Per-output lifecycle */
 
 static void output_stop(struct master_mix_output *output)
 {
@@ -629,9 +625,7 @@ finish:
 	pulseaudio_unlock();
 }
 
-/* ---------------------------------------------------------------------- */
-/* Interface                                                               */
-/* ---------------------------------------------------------------------- */
+/* Interface */
 
 struct master_mix_output *master_mix_output_create(const char *device_id)
 {
