@@ -32,9 +32,7 @@
 #include "master-mix-output.h"
 #include "master-mix-ts.h"
 
-/* ---------------------------------------------------------------------- */
-/* Internal state                                                          */
-/* ---------------------------------------------------------------------- */
+/* Internal state */
 
 struct master_mix {
 	bool active;
@@ -100,9 +98,7 @@ static char *g_profile_path = NULL;
 
 #define MASTER_MIX_SETTINGS_FILE "master-audio-mix.json"
 
-/* ---------------------------------------------------------------------- */
-/* Audio thread                                                            */
-/* ---------------------------------------------------------------------- */
+/* Audio thread */
 
 static void finalise_master(struct master_mix *mix)
 {
@@ -224,9 +220,7 @@ static void on_mix_audio(void *param, size_t mix_idx, struct audio_data *data)
 		finalise_master(mix);
 }
 
-/* ---------------------------------------------------------------------- */
-/* Trim All Sources                                                        */
-/* ---------------------------------------------------------------------- */
+/* Trim All Sources */
 
 struct trim_entry {
 	obs_source_t *source;
@@ -396,9 +390,7 @@ static void trim_clear(struct master_mix *mix)
 	mix->last_trim_sync = 0;
 }
 
-/* ---------------------------------------------------------------------- */
-/* Public API                                                              */
-/* ---------------------------------------------------------------------- */
+/* Public API */
 
 bool master_mix_init(void)
 {
@@ -701,9 +693,7 @@ void master_mix_get_levels(struct master_mix_levels *out)
 	pthread_mutex_unlock(&mix->levels_mutex);
 }
 
-/* ---------------------------------------------------------------------- */
-/* Settings persistence (per OBS profile)                                  */
-/* ---------------------------------------------------------------------- */
+/* Settings persistence (per OBS profile) */
 
 /* Builds "<dir>/master-audio-mix.json" (dir has no trailing slash). */
 static char *settings_file_path(const char *dir)
