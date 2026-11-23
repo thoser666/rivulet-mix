@@ -33,7 +33,9 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion} (OBS Studio Plugin)
 AppPublisher=Rivulet Mix Project
-AppSupportURL=https://github.com/obsproject/obs-studio
+AppPublisherURL=https://github.com/thoser666/rivulet-mix
+AppSupportURL=https://github.com/thoser666/rivulet-mix/issues
+AppUpdatesURL=https://github.com/thoser666/rivulet-mix/releases
 UninstallDisplayName={#MyAppName} (OBS Studio Plugin)
 
 ; ProgramData is machine-wide, so the installer is admin-only by design.
