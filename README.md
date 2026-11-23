@@ -1,5 +1,7 @@
 # Master Audio Mix — OBS Studio Plugin
 
+**Master bus, master fader and master level meter for OBS Studio 33+ on Windows.**
+
 OBS Studio lacks a native master output fader, master bus or master audio level
 meter, so users cannot directly control the total volume of the mixed audio or
 see whether the final output is clipping. That feature request has been
@@ -26,6 +28,12 @@ This plugin implements it as a plugin-side **Master Audio Mix**:
 > individual fader, which stays intact) and is restored when the mode is
 > turned off. The master meter always shows the real mix, so it tells you
 > when the actual output is clipping.
+
+## Download
+
+The latest installer (`RivuletMix-<version>-Setup.exe`) and the portable plugin
+ZIP are on the [releases page](https://github.com/thoser666/rivulet-mix/releases/latest).
+See [Install](#install) for the two-line version.
 
 ## Features
 
