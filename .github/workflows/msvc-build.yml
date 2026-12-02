@@ -38,11 +38,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Only the SDK itself is cached: the OBS install prefix (cmake/, include/,
+      # lib/, bin/) and the prebuilt obs-deps/Qt6 prefixes. The plugin build
+      # tree, the obs-studio sources and the downloaded archives stay out, so a
+      # restore never brings another commit's object files or archives along.
+      # The v2 prefix is part of the key so the old monolithic .ci-deps archive
+      # (which contained the build tree) is never restored again.
       - name: Restore OBS SDK cache
         uses: actions/cache@v4
         with:
-          path: .ci-deps
-          key: obs-sdk-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
+          path: |
+            .ci-deps/cmake
+            .ci-deps/include
+            .ci-deps/lib
+            .ci-deps/bin
+            .ci-deps/obs-deps-${{ env.OBS_DEPS_VERSION }}-x64
+            .ci-deps/obs-deps-qt6-${{ env.OBS_DEPS_VERSION }}-x64
+          key: obs-sdk-v2-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
 
       - name: Build plugin with MSVC against the OBS SDK
         shell: pwsh
