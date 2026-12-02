@@ -52,6 +52,13 @@
   the SHA-256 checksums of the built installer and zip and the version's own
   `## <version>` section from `CHANGELOG.md`. A tag whose version has no
   changelog section fails instead of publishing notes without content.
+- **Linux release download** (`.github/workflows/release.yml`): a tag now
+  builds the plugin twice and publishes one release with three files - the
+  Windows installer and portable zip as before, plus
+  `master-audio-mix-<version>-linux-x86_64.tar.gz`. The Linux file is built
+  against the current OBS in the `docker/` image and run in a headless OBS
+  (the PulseAudio test) before anything is uploaded. macOS is not built: the
+  output backend there is the null backend, so no file is published for it.
 
 ### Fixed
 
