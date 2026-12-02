@@ -430,6 +430,14 @@ creates the GitHub release with both files attached —
 published as a pre-release. Only tags publish; the branch jobs just upload a
 workflow artifact.
 
+The release text is not the commit list: `.github/release-notes-template.md`
+holds what every version shares (downloads table, requirements, install steps,
+notes), and the job fills in the version, the SHA-256 checksums of the two
+built files and the version's own section from `CHANGELOG.md`. A tag whose
+version has no `## <version>` section in the changelog fails the job, so the
+notes are written while the changes are still fresh — move `## Unreleased` to
+`## <version> — <date>` before tagging.
+
 ```bash
 git tag -a v1.1.0 -m "Rivulet Mix 1.1.0"
 git push origin v1.1.0
