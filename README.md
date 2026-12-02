@@ -416,6 +416,23 @@ in the workflow (and the matching SHA256 hashes in
 > "Development fallback" above is only for local development and testing —
 > it cannot load in the official MSVC-built Windows OBS (C++ ABI mismatch).
 
+### Releases
+
+Pushing a tag `v<major>.<minor>.<patch>` runs
+`.github/workflows/release.yml`: it builds the plugin with the same MSVC/OBS
+SDK setup as the job above, compiles `installer/RivuletMixInstaller.iss` with
+the tag's version (`/DMyAppVersion`, so no version is edited by hand) and
+creates the GitHub release with both files attached —
+`master-audio-mix-<version>-windows-x64.zip` (portable) and
+`RivuletMix-<version>-Setup.exe`. A tag with a suffix (`v1.1.0-rc1`) is
+published as a pre-release. Only tags publish; the branch jobs just upload a
+workflow artifact.
+
+```bash
+git tag -a v1.1.0 -m "Rivulet Mix 1.1.0"
+git push origin v1.1.0
+```
+
 ## Adding a locale
 
 1. Copy `data/locale/en-US.ini` to `data/locale/<lang>.ini`.
