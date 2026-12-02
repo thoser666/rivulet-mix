@@ -23,7 +23,7 @@
 [CmdletBinding()]
 param(
     # Pinned obs-studio release tag (source used to build the SDK).
-    [string] $ObsStudioVersion = '33.0.0',
+    [string] $ObsStudioVersion = '33.0.3',
     # Pinned obs-deps release date; provides prebuilt deps + Qt6 for Windows.
     [string] $ObsDepsVersion = '2026-10-23',
     [ValidateSet('Debug', 'RelWithDebInfo', 'Release', 'MinSizeRel')]
@@ -60,7 +60,7 @@ $ReleaseDir = Join-Path $ProjectRoot 'release'
 # SHA256 checksums for the pinned versions. The hashes are the ones published
 # with the obs-deps release and the OBS Studio release assets, so the source
 # archive is byte-stable (the auto-generated refs/tags zips are not).
-$ObsStudioHash = 'c1ae3c98c1bb70ebdced33e894a526fcbbbda9bfd95806970a3fc31f74b08f6c'
+$ObsStudioHash = '784879e4ce0c5cc69a34bb6ae0ed7f0a7c5fad59950ba04c3b43614f1df41a0c'
 $ObsDepsHash = '7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe'
 $Qt6Hash = '78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47'
 
