@@ -114,3 +114,15 @@ jobs:
       # audio is really being pushed). See the script header for the details.
       - name: Run the PulseAudio backend in headless OBS
         run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
+
+      # The negative case: a device the plugin cannot open must reach the dock's
+      # status line instead of producing an output object that silently plays
+      # nothing - that is what master_mix_output_create() used to do, and it is
+      # invisible to a build and to the positive test above. The same script
+      # runs again with a sink name that does not exist, and asserts the core's
+      # failure line, the dock's status line and the absence of a stream.
+      - name: Run the device-open failure case in headless OBS
+        env:
+          MM_TEST_DEVICE: mm_no_such_sink
+          MM_TEST_EXPECT_FAILURE: '1'
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale

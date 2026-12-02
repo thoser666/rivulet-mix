@@ -58,20 +58,54 @@ enum master_mix_status_kind {
 	MASTER_MIX_STATUS_ERROR,
 };
 
-/** Size of master_mix_status::text, including the terminating NUL. */
+/**
+ * Which message is being reported.
+ *
+ * The core reports the message, not the sentence: wording is UI, and the
+ * status line has to follow the dock's language like every other label. The
+ * dock turns this id plus the arguments in master_mix_status into text via
+ * the module's locale (data/locale), so a new message needs an entry there
+ * and nothing else.
+ */
+enum master_mix_status_message {
+	MASTER_MIX_STATUS_MESSAGE_NONE = 0,
+	/** Trim journal applied only in part: source missing or retired. */
+	MASTER_MIX_STATUS_MESSAGE_TRIM_JOURNAL_PARTIAL,
+	/** Trim journal applied completely - faders were moved on startup. */
+	MASTER_MIX_STATUS_MESSAGE_TRIM_JOURNAL_RESTORED,
+	/** Trim mode enabled, but no source is routed to an output track. */
+	MASTER_MIX_STATUS_MESSAGE_TRIM_NO_SOURCES,
+	/** The selected output device could not be opened. */
+	MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
+	/** The profile settings file could not be written. */
+	MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED,
+};
+
+/** Size of master_mix_status::detail, including the terminating NUL. */
 #define MASTER_MIX_STATUS_TEXT_MAX 256
+
+/** Number of int arguments a status message can carry. */
+#define MASTER_MIX_STATUS_VALUES_MAX 4
 
 /**
  * One current message for the dock's status line.
  *
  * The core keeps a single message: errors are otherwise only written to the
  * OBS log, which a user watching the dock never opens. The dock polls this
- * snapshot with the other telemetry and shows the text until the user
- * dismisses it or a newer message replaces it.
+ * snapshot with the other telemetry, formats it in the active UI language and
+ * shows it until the user dismisses it or a newer message replaces it.
+ *
+ * The arguments are message-specific; the dock documents what each message
+ * puts where (see statusMessageText() in master-mix-dock.cpp). Keeping them
+ * out of a formatted string is what keeps the wording translatable.
  */
 struct master_mix_status {
 	enum master_mix_status_kind kind;
-	char text[MASTER_MIX_STATUS_TEXT_MAX];
+	enum master_mix_status_message message;
+	/** Message-specific text argument (device id, settings path). */
+	char detail[MASTER_MIX_STATUS_TEXT_MAX];
+	/** Message-specific numbers, unused slots are 0. */
+	int values[MASTER_MIX_STATUS_VALUES_MAX];
 };
 
 /** Initialises the master bus. Must be called after the plugin's source
@@ -138,21 +172,12 @@ bool master_mix_has_source(void);
 /** Telemetry (call from the UI thread). */
 void master_mix_get_levels(struct master_mix_levels *out);
 
-/**
- * Publishes a one-line message for the dock (UI thread only; the message is
- * truncated to fit). A later report replaces the current one, so the dock
- * always shows the newest problem. Long/free-form text is not meant here -
- * the log still carries the details.
- */
-void master_mix_report_status(enum master_mix_status_kind kind,
-			      const char *message);
-
 /** Drops the current message (the dock's dismiss button). */
 void master_mix_clear_status(void);
 
 /**
- * Copies the current message into @p out. Returns false when there is none
- * (then @p out is zeroed). Call from the UI thread.
+ * Copies the current status snapshot into @p out. Returns false when there is
+ * no message (then @p out is zeroed). Call from the UI thread.
  */
 bool master_mix_get_status(struct master_mix_status *out);
 

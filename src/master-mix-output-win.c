@@ -420,8 +420,17 @@ struct master_mix_output *master_mix_output_create(const char *device_id)
 	}
 
 	/* Open here, on the caller's (UI) thread - never on the audio thread. */
-	if (output->device_id && *output->device_id)
+	if (output->device_id && *output->device_id) {
 		output_start(output);
+		/* Every failure path in output_start() clears the render client
+		 * (directly or through output_stop_locked()), so a NULL there is
+		 * "this device is not open". Without that check the core saw a
+		 * perfectly valid object and never reported the failure. */
+		if (!output->render) {
+			master_mix_output_destroy(output);
+			return NULL;
+		}
+	}
 
 	return output;
 }

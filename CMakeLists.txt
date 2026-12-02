@@ -151,6 +151,7 @@ add_library(master-audio-mix MODULE
   src/master-mix-dsp.h
   src/master-mix-dsp.c
   src/master-mix-output.h
+  src/obs-ring-buffer.h
   ${MASTER_MIX_OUTPUT_SRC}
   src/master-mix-source.c
   src/master-mix-dock.cpp

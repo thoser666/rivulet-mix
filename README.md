@@ -47,7 +47,7 @@ See [Install](#install) for the two-line version.
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). |
 | Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. |
 | Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. |
-| Status line | Shows the failures that would otherwise only reach the OBS log: an output device that could not be opened, settings that could not be saved, a trim journal that could only be applied in part, or *Trim All Sources* finding no routed source. Colour-coded by severity, dismissible. |
+| Status line | Shows the failures that would otherwise only reach the OBS log: an output device that could not be opened, settings that could not be saved, a trim journal that could only be applied in part, or *Trim All Sources* finding no routed source. Colour-coded by severity and dismissible. The core reports the message id plus its arguments, the dock turns that into text from `data/locale`, so the line follows the UI language like every other label. |
 | Per-profile persistence | Fader, mute, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
 | i18n | `en-US` and `de-DE` locale files; add more in `data/locale/`. |
 
@@ -286,11 +286,12 @@ packages of `libobs` and `obs-frontend-api` resolve, and the job builds the real
 `master-audio-mix` target, linked with `-Wl,--no-undefined` so a libobs or
 libpulse symbol the plugin cannot resolve fails the build instead of the plugin
 load in OBS. It is the only job that compiles
-`src/master-mix-output-pulse.c`. That file originally included `util/deque.h`,
-an internal OBS header that neither the official SDK nor `libobs-dev` installs
-(the Windows build only saw it because it compiles against the OBS source
-tree); it now uses the installed `util/circlebuf.h`, which offers the same
-append/drain operations.
+`src/master-mix-output-pulse.c`. That file needs a byte FIFO, which OBS keeps
+in an internal header whose name changed: `util/circlebuf.h` up to OBS 32,
+`util/deque.h` from 33 on (`circlebuf.h` was removed upstream).
+`src/obs-ring-buffer.h` includes whichever header the installed OBS ships and
+exposes one type and four calls for both, so the backend builds against every
+version from 30 through the current release.
 
 ### Headless PulseAudio test
 
@@ -308,7 +309,14 @@ test of the Linux backend (no GPU, no desktop session needed):
    "Master Audio Mix" to appear, then asserts that it is uncorked - the
    backend only uncorks once a full target buffer of real audio blocks was
    pushed;
-4. fails the job if OBS logged a module load error or an `undefined symbol`.
+4. fails the job if OBS logged a module load error or an `undefined symbol`;
+5. runs a second time with `MM_TEST_DEVICE=mm_no_such_sink` and
+   `MM_TEST_EXPECT_FAILURE=1`: the device must fail to open, the failure must
+   show up as the dock's status line (the dock logs the text it displays,
+   because a headless run cannot look at it) with the device id substituted,
+   and no stream may appear on the server. That is the regression test for
+   `master_mix_output_create()` returning an object for a device it could not
+   open - the dock then had nothing to report.
 
 The check is deliberately end-to-end instead of a unit test: the PulseAudio
 backend cannot be exercised without a server, and the interesting mistakes are
@@ -316,11 +324,62 @@ API misuse that compiles cleanly. It found the first one: `output_start()`
 passed the combo box id `"default"` to `pa_stream_connect_playback()` instead
 of the sink name it had just resolved, so PulseAudio failed the connection
 asynchronously while the log still claimed "Started output". Run it locally on
-any Linux box with `obs`, `pulseaudio` and `xvfb` installed:
+any Linux box with `obs`, `pulseaudio` and `xvfb` installed, or through the
+Docker setup below:
 
 ```bash
 bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
 ```
+
+### Docker: the same checks without a Linux install
+
+`docker/` runs the three Linux checks against the **current OBS release** in
+one container, so a Windows or macOS checkout needs only a running Docker
+engine - no WSL distribution with OBS, Qt and PulseAudio installed, and no host
+toolchain.
+
+The image is Arch Linux because its `obs-studio` package is the current
+upstream release (33.0.3 when this was written) and, unlike Ubuntu's
+`libobs-dev` (still OBS 30) or the official OBS .deb/PPA (no headers), it
+contains the headers, the `libobs`/`obs-frontend-api` CMake packages and the
+`obs` binary in one package. The plugin is therefore compiled and linked
+against exactly the OBS that then loads it in the headless test, and the
+`LIBOBS_API_MAJOR_VER >= 33` code paths (monitoring API, plugin layout) are
+compiled on Linux too instead of only by the Windows job. The hosted CI keeps
+using Ubuntu's OBS 30 on purpose - that is the oldest version the plugin
+supports - so the two together cover the whole range. The base image rolls, so
+the entrypoint prints the SDK version it found.
+
+| Step | What runs |
+| --- | --- |
+| `plugin` | configure + build `master-audio-mix` against that OBS with `-Werror` and `-Wl,--no-undefined`; asserts that the PulseAudio backend was compiled |
+| `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the five suites through `ctest` (no SDK needed) |
+| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, once with a working device and once with a device that cannot be opened |
+| `all` (default) | all three, in that order |
+
+Only the toolchain lives in the image; the checkout is bind-mounted at `/src`,
+so editing code needs no rebuild. Build output goes to `build/docker/`, which
+is git-ignored and does not disturb a host build in `build/`.
+
+```bash
+bash docker/run.sh            # builds the image on first use, then runs everything
+bash docker/run.sh pulse      # only the headless PulseAudio test
+REBUILD=1 bash docker/run.sh  # rebuild the image after editing docker/Dockerfile
+```
+
+The wrapper works from Git Bash as well: it sets `MSYS_NO_PATHCONV` and converts
+the mount path with `cygpath`, so the container path `/src` is not rewritten
+into a Windows path. From a POSIX shell the two commands are equivalent to
+running the steps listed above:
+
+```bash
+docker build -t rivulet-mix-linux -f docker/Dockerfile .
+docker run --rm -v "$PWD:/src" rivulet-mix-linux all
+```
+
+OBS runs as an unprivileged user (uid 1000) inside the container, and the
+PulseAudio test keeps its private daemon, configuration and logs in a temporary
+directory, so nothing leaks into or out of the image.
 
 ## Continuous Integration (Windows/MSVC)
 
@@ -353,7 +412,11 @@ in the workflow (and the matching SHA256 hashes in
 ## Adding a locale
 
 1. Copy `data/locale/en-US.ini` to `data/locale/<lang>.ini`.
-2. Translate the values (keep the keys and the `en-US` fallback).
+2. Translate the values (keep the keys, the `en-US` fallback and the `%1`…`%4`
+   placeholders of the status messages). Put double quotes around every value
+   that contains a space: OBS' text lookup ends an unquoted value at the first
+   whitespace, so `Master Audio Mix` would be read as `Master`
+   (`.github/scripts/quote-locale.pl` does it for you).
 3. Reinstall the plugin's `data` folder.
 
 ## Project layout
@@ -370,6 +433,7 @@ src/master-mix-trim.h/.c  Trim bookkeeping and the persisted journal - unit-test
 src/master-mix-output.h   Device output interface (Audio Monitor architecture)
 src/master-mix-output-win.c / -pulse.c / -null.c
                           WASAPI / PulseAudio (Linux) backend / fallback
+src/obs-ring-buffer.h     OBS byte FIFO: util/circlebuf.h (≤32) or util/deque.h (33+)
 .github/scripts/         CI helper scripts (headless PulseAudio runtime test)
 src/master-mix-source.c   The "Master Audio Mix" OBS source type
 src/master-mix-dock.cpp   Qt dock: meter, fader, mute, device, monitoring
