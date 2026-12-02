@@ -172,15 +172,28 @@ jobs:
       # the OBS version that will load it. "pulse" runs a real headless OBS
       # with the built module and asserts the playback stream appears - the
       # artifact below is therefore a tested build, not just a compiled one.
+      # The image build is chatty (a full pacman transaction), so the run writes
+      # to a log and only the interesting part of it is printed: the tail on
+      # success, and the last lines plus a hard error on failure - otherwise a
+      # broken run is a wall of package names with the cause somewhere unseen.
       - name: Build and test the plugin against the current OBS
+        shell: bash
         run: |
-          bash docker/run.sh plugin
-          bash docker/run.sh pulse
+          log="$RUNNER_TEMP/linux-build.log"
+          if bash docker/run.sh plugin > "$log" 2>&1 &&
+             bash docker/run.sh pulse >> "$log" 2>&1; then
+            tail -n 30 "$log"
+          else
+            tail -n 120 "$log"
+            echo "::error::Linux build or PulseAudio test failed (see above)"
+            exit 1
+          fi
 
       # Same layout OBS 33 loads on Linux:
       #   ~/.local/share/obs-studio/plugins/master-audio-mix/master-audio-mix.so
       #   ~/.local/share/obs-studio/plugins/master-audio-mix/data/...
       - name: Package the plugin
+        shell: bash
         run: |
           version="${{ needs.version.outputs.version }}"
           pkg="dist/master-audio-mix"
