@@ -24,7 +24,11 @@
 ; ---------------------------------------------------------------------------
 
 #define MyAppName "Rivulet Mix"
-#define MyAppVersion "1.0.0"
+; The release workflow passes the tag's version as /DMyAppVersion=..., so the
+; default below is only what a local build without that switch gets.
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
 #define PluginName "master-audio-mix"
 
 [Setup]

@@ -1,0 +1,147 @@
+# Windows release: build, package and publish from a version tag.
+#
+# Pushing a tag v<major>.<minor>.<patch>[-suffix] runs this workflow:
+#
+#   1. builds the plugin with MSVC against the pinned OBS SDK - the same
+#      script and cache as msvc-build.yml, so the release is byte-for-byte
+#      the build the branch jobs test;
+#   2. compiles the Inno Setup installer (installer/RivuletMixInstaller.iss)
+#      with the tag's version injected via /D, so MyAppVersion is never
+#      edited by hand;
+#   3. creates the GitHub release with the portable zip and the installer
+#      attached. A tag with a suffix (v1.1.0-rc1) becomes a pre-release.
+#
+# Nothing else publishes: the branch workflows only upload a workflow
+# artifact, which expires and is only visible to repository members.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+# One release per tag; a re-push of the same tag after a failed run must not
+# race the previous attempt.
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  # Keep in sync with msvc-build.yml (and the SHA256 hashes in
+  # .github/scripts/build-windows-msvc.ps1). The cache key includes the
+  # version and the script hash, so both workflows share the SDK build.
+  OBS_STUDIO_VERSION: '33.0.3'
+  OBS_DEPS_VERSION: '2026-10-23'
+
+jobs:
+  windows-release:
+    name: Release (Windows x64, OBS SDK)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The tag is the single source of truth for the version: it reaches the
+      # plugin (zip name), the installer (/DMyAppVersion) and the release title.
+      - name: Derive the version from the tag
+        id: version
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$') {
+            throw "Tag '$tag' is not v<major>.<minor>.<patch>[-suffix]"
+          }
+          $version = $Matches[1]
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing version $version from tag $tag"
+
+      - name: Restore OBS SDK cache
+        uses: actions/cache@v4
+        with:
+          path: .ci-deps
+          key: obs-sdk-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
+
+      # Also runs the unit tests and writes
+      # release/master-audio-mix-<version>-windows-x64.zip.
+      - name: Build plugin with MSVC against the OBS SDK
+        shell: pwsh
+        run: |
+          .github/scripts/build-windows-msvc.ps1 `
+            -ObsStudioVersion $env:OBS_STUDIO_VERSION `
+            -ObsDepsVersion $env:OBS_DEPS_VERSION `
+            -Configuration Release `
+            -PluginVersion ${{ steps.version.outputs.version }}
+
+      # The installer compiles the DLL from build-msvc\Release (its local-build
+      # layout) and the locales from data\, so put the built module there.
+      - name: Stage the plugin DLL for the installer
+        shell: pwsh
+        run: |
+          $dll = ".ci-deps\build-plugin\Release\master-audio-mix.dll"
+          if (-not (Test-Path $dll)) {
+            $found = Get-ChildItem -Path .ci-deps\build-plugin -Recurse `
+              -Filter master-audio-mix.dll |
+              Where-Object { $_.FullName -match '\\Release\\' } |
+              Select-Object -First 1
+            if (-not $found) {
+              throw "master-audio-mix.dll not found under .ci-deps\build-plugin"
+            }
+            $dll = $found.FullName
+          }
+          New-Item -ItemType Directory -Force build-msvc\Release | Out-Null
+          Copy-Item $dll build-msvc\Release\master-audio-mix.dll -Force
+          Get-Item build-msvc\Release\master-audio-mix.dll | Select-Object FullName, Length
+
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            Write-Host "ISCC.exe not on the image - installing it"
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
+
+          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" `
+            "installer\RivuletMixInstaller.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe exited with $LASTEXITCODE" }
+
+      # Fail before publishing instead of attaching a missing or empty file.
+      - name: Verify the release files
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $files = @(
+            "release\master-audio-mix-$version-windows-x64.zip"
+            "release\RivuletMix-$version-Setup.exe"
+          )
+          Get-ChildItem release
+          foreach ($file in $files) {
+            if (-not (Test-Path $file)) { throw "missing release file: $file" }
+            if ((Get-Item $file).Length -le 0) { throw "empty release file: $file" }
+          }
+
+      - name: Create the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          tag="${{ github.ref_name }}"
+          zip="release/master-audio-mix-$version-windows-x64.zip"
+          setup="release/RivuletMix-$version-Setup.exe"
+
+          # Release notes come from the commits since the previous tag.
+          if [ "${version%%-*}" != "$version" ]; then
+            gh release create "$tag" "$zip" "$setup" \
+              --title "Rivulet Mix $version" \
+              --generate-notes --verify-tag --prerelease
+          else
+            gh release create "$tag" "$zip" "$setup" \
+              --title "Rivulet Mix $version" \
+              --generate-notes --verify-tag
+          fi

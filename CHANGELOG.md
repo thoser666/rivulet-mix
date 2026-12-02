@@ -38,6 +38,13 @@
   ThreadSanitizer and under AddressSanitizer + UndefinedBehaviorSanitizer - the
   two sanitizer legs of the Linux test workflow - so a race or a memory error
   can be reproduced without WSL as well.
+- **Tag-driven Windows releases** (`.github/workflows/release.yml`): a pushed
+  `v<version>` tag builds the plugin with the MSVC/OBS SDK setup above,
+  compiles `installer/RivuletMixInstaller.iss` with the tag's version
+  (`/DMyAppVersion`, so the version is no longer edited by hand) and publishes
+  the portable zip and the installer on a GitHub release. Pre-release tags
+  (`v1.1.0-rc1`) are marked as pre-releases; only tags publish, the branch jobs
+  upload a workflow artifact.
 
 ### Fixed
 
