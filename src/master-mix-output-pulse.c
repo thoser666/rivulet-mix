@@ -25,12 +25,18 @@
  *
  *  - a single ref-counted threaded mainloop + context shared by all
  *    outputs,
- *  - lazy device open on the first audio block,
+ *  - the device is opened when the output is created (UI thread), never on
+ *    the audio thread, which only writes,
  *  - resample from the OBS mix format (float planar, mix rate) to the
  *    device format (float interleaved, device rate) via audio_resampler,
- *  - a byte deque drained synchronously on the OBS audio thread under the
- *    PulseAudio mainloop lock, with the stream uncorked only once a full
- *    buffer is queued.
+ *  - a byte ring buffer drained synchronously on the OBS audio thread under
+ *    the PulseAudio mainloop lock, with the stream uncorked only once a full
+ *    buffer is queued. The reference uses util/deque.h for this; deque.h is
+ *    an internal OBS header that neither the official SDK nor the
+ *    distribution's libobs-dev installs (the Windows build only had it
+ *    because it compiles against the OBS source tree), which kept this file
+ *    from building at all. util/circlebuf.h is installed, exported by libobs
+ *    and offers the same append/drain/size operations.
  *
  * Removed relative to the reference: per-source volume / mono / balance
  * (the master gain is applied by the core before the bus reaches this
@@ -40,7 +46,8 @@
 
 #include <obs.h>
 #include <util/threading.h>
-#include <util/deque.h>
+#include <util/platform.h>
+#include <util/circlebuf.h>
 #include <media-io/audio-resampler.h>
 
 #include <inttypes.h>
@@ -68,7 +75,7 @@ struct master_mix_output {
 	uint_fast32_t bytes_per_frame;
 	uint_fast8_t channels;
 
-	struct deque new_data;
+	struct circlebuf new_data;
 
 	audio_resampler_t *resampler;
 	pthread_mutex_t mutex;
@@ -238,7 +245,11 @@ static void pulseaudio_default_devices(pa_context *c,
 	UNUSED_PARAMETER(c);
 	struct pulseaudio_default_output *d =
 		(struct pulseaudio_default_output *)userdata;
-	d->default_sink_name = bstrdup(i->default_sink_name);
+	/* An error callback (i == NULL) has no server name; leaving the field
+	 * empty makes get_default_id() report "no device" instead of
+	 * dereferencing NULL. */
+	if (i && i->default_sink_name)
+		d->default_sink_name = bstrdup(i->default_sink_name);
 	pulseaudio_signal(0);
 }
 
@@ -438,6 +449,28 @@ skip:
 
 /* Per-output lifecycle */
 
+/*
+ * Bounded wait for the output lock. The device is opened once, when the output
+ * is created, so nothing on the audio path waits for an open any more; the
+ * remaining contender is a UI thread stopping or writing the same device.
+ * Waiting a few milliseconds keeps that from stalling OBS' audio thread, and
+ * dropping a single block is inaudible.
+ */
+#define OUTPUT_LOCK_TIMEOUT_MS 5
+
+static bool output_lock_with_timeout(pthread_mutex_t *mutex)
+{
+	const uint64_t deadline =
+		os_gettime_ns() + (uint64_t)OUTPUT_LOCK_TIMEOUT_MS * 1000000ULL;
+
+	while (pthread_mutex_trylock(mutex) != 0) {
+		if (os_gettime_ns() >= deadline)
+			return false;
+		os_sleep_ms(1);
+	}
+	return true;
+}
+
 static void output_stop(struct master_mix_output *output)
 {
 	if (!output)
@@ -456,11 +489,40 @@ static void output_stop(struct master_mix_output *output)
 
 	blog(LOG_INFO, "Stopped output in '%s'", output->device_id);
 
-	deque_free(&output->new_data);
-	audio_resampler_destroy(output->resampler);
-	output->resampler = NULL;
+	circlebuf_free(&output->new_data);
+	/* A failed start() can reach this with no resampler yet. */
+	if (output->resampler) {
+		audio_resampler_destroy(output->resampler);
+		output->resampler = NULL;
+	}
 
 	pthread_mutex_unlock(&output->mutex);
+}
+
+/* Waits until the connected stream is usable. pa_stream_connect_playback()
+ * only queues the request: a wrong or vanished sink fails it asynchronously
+ * ("no such entity"), the call still returns 0, and the stream would never
+ * appear in the server. Polling the state keeps this bounded (2 s) and on the
+ * caller's thread; the audio path is not involved. */
+static bool pulseaudio_stream_ready(pa_stream *s)
+{
+	const uint64_t deadline = os_gettime_ns() + 2000000000ULL;
+
+	for (;;) {
+		pulseaudio_lock();
+		const pa_stream_state_t state = pa_stream_get_state(s);
+		pulseaudio_unlock();
+
+		if (state == PA_STREAM_READY)
+			return true;
+		/* FAILED or TERMINATED: waiting longer cannot help. */
+		if (!PA_STREAM_IS_GOOD(state))
+			return false;
+		if (os_gettime_ns() >= deadline)
+			return false;
+
+		os_sleep_ms(5);
+	}
 }
 
 static void output_start(struct master_mix_output *output)
@@ -471,6 +533,10 @@ static void output_start(struct master_mix_output *output)
 	pthread_mutex_lock(&output->mutex);
 
 	pulseaudio_init();
+
+	/* The sink name every following call has to use. "default" is a combo
+	 * box id, not a sink: PulseAudio has no sink by that name, so resolving
+	 * it to the server's default sink name first is not optional. */
 	char *device = NULL;
 	if (strcmp(output->device_id, "default") == 0) {
 		get_default_id(&device);
@@ -481,26 +547,21 @@ static void output_start(struct master_mix_output *output)
 		pthread_mutex_unlock(&output->mutex);
 		return;
 	}
+
 	if (pulseaudio_get_server_info(pulseaudio_server_info,
 				       (void *)output) < 0) {
-		pthread_mutex_unlock(&output->mutex);
 		blog(LOG_ERROR, "Unable to get server info!");
-		bfree(device);
-		return;
+		goto fail;
 	}
 	if (pulseaudio_get_sink_info(pulseaudio_sink_info, device,
 				     (void *)output) < 0) {
-		pthread_mutex_unlock(&output->mutex);
 		blog(LOG_ERROR, "Unable to get sink info!");
-		bfree(device);
-		return;
+		goto fail;
 	}
-	bfree(device);
 
 	if (output->format == PA_SAMPLE_INVALID) {
-		pthread_mutex_unlock(&output->mutex);
 		blog(LOG_ERROR, "An error occurred while getting the sink info!");
-		return;
+		goto fail;
 	}
 
 	pa_sample_spec spec;
@@ -509,9 +570,8 @@ static void output_start(struct master_mix_output *output)
 	spec.channels = output->channels;
 
 	if (!pa_sample_spec_valid(&spec)) {
-		pthread_mutex_unlock(&output->mutex);
 		blog(LOG_ERROR, "Sample spec is not valid");
-		return;
+		goto fail;
 	}
 
 	const struct audio_output_info *info = audio_output_get_info(obs_get_audio());
@@ -528,10 +588,9 @@ static void output_start(struct master_mix_output *output)
 	output->resampler = audio_resampler_create(&to, &from);
 
 	if (!output->resampler) {
-		pthread_mutex_unlock(&output->mutex);
 		blog(LOG_WARNING, "%s: %s", __FUNCTION__,
 		     "Failed to create resampler");
-		return;
+		goto fail;
 	}
 
 	output->speakers =
@@ -544,9 +603,8 @@ static void output_start(struct master_mix_output *output)
 	output->stream = pulseaudio_stream_new("Master Audio Mix", &spec,
 					       &channel_map);
 	if (!output->stream) {
-		pthread_mutex_unlock(&output->mutex);
 		blog(LOG_ERROR, "Unable to create stream");
-		return;
+		goto fail;
 	}
 
 	output->attr.fragsize = (uint32_t)-1;
@@ -559,20 +617,36 @@ static void output_start(struct master_mix_output *output)
 				  PA_STREAM_AUTO_TIMING_UPDATE |
 				  PA_STREAM_START_CORKED;
 
-	int_fast32_t ret = pulseaudio_connect_playback(
-		output->stream, output->device_id, &output->attr, flags);
-	if (ret < 0) {
-		pthread_mutex_unlock(&output->mutex);
-		output_stop(output);
+	if (pulseaudio_connect_playback(output->stream, device,
+					&output->attr, flags) < 0) {
 		blog(LOG_ERROR, "Unable to connect to stream");
-		return;
+		goto fail;
 	}
 
-	blog(LOG_INFO, "Started output in '%s'", output->device_id);
+	/* Only a READY stream really plays; "Started output" for anything else
+	 * would be a lie in the log (and in the dock). */
+	if (!pulseaudio_stream_ready(output->stream)) {
+		blog(LOG_ERROR,
+		     "Stream for '%s' did not become ready - is the sink "
+		     "still present?",
+		     device);
+		goto fail;
+	}
 
-	deque_init(&output->new_data);
+	blog(LOG_INFO, "Started output in '%s'", device);
 
+	circlebuf_init(&output->new_data);
+
+	bfree(device);
 	pthread_mutex_unlock(&output->mutex);
+	return;
+
+fail:
+	bfree(device);
+	/* output_stop() takes output->mutex itself, so release it first. It is
+	 * safe on a partially initialised output (NULL stream/resampler). */
+	pthread_mutex_unlock(&output->mutex);
+	output_stop(output);
 }
 
 static void do_stream_write(void *param)
@@ -616,7 +690,7 @@ static void do_stream_write(void *param)
 			goto finish;
 		}
 
-		deque_pop_front(&data->new_data, buffer, bytesToFill);
+		circlebuf_pop_front(&data->new_data, buffer, bytesToFill);
 
 		pa_stream_write(data->stream, buffer, bytesToFill, NULL, 0LL,
 				PA_SEEK_RELATIVE);
@@ -633,6 +707,13 @@ struct master_mix_output *master_mix_output_create(const char *device_id)
 		bzalloc(sizeof(struct master_mix_output));
 	output->device_id = bstrdup(device_id ? device_id : "");
 	pthread_mutex_init(&output->mutex, NULL);
+
+	/* Open here, on the caller's (UI) thread - never on the audio thread:
+	 * pulseaudio_init() and the sink introspection can block for a long
+	 * time. */
+	if (output->device_id && *output->device_id)
+		output_start(output);
+
 	return output;
 }
 
@@ -655,13 +736,10 @@ void master_mix_output_audio(struct master_mix_output *output,
 	if (!output)
 		return;
 
-	pthread_mutex_lock(&output->mutex);
-	if (!output->resampler && output->device_id &&
-	    strlen(output->device_id)) {
-		pthread_mutex_unlock(&output->mutex);
-		output_start(output);
-		pthread_mutex_lock(&output->mutex);
-	}
+	/* The device was opened when the output was created; without one (no
+	 * device selected, open failed) there is nothing to write. */
+	if (!output_lock_with_timeout(&output->mutex))
+		return;
 	if (!output->resampler) {
 		pthread_mutex_unlock(&output->mutex);
 		return;
@@ -681,7 +759,7 @@ void master_mix_output_audio(struct master_mix_output *output,
 
 	size_t bytes = output->bytes_per_frame * resample_frames;
 
-	deque_push_back(&output->new_data, resample_data[0], bytes);
+	circlebuf_push_back(&output->new_data, resample_data[0], bytes);
 	do_stream_write(output);
 	pthread_mutex_unlock(&output->mutex);
 }

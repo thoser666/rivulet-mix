@@ -1,0 +1,116 @@
+# Linux plugin build against the distribution OBS SDK.
+#
+# Closes a gap the Windows job cannot cover: src/master-mix-output-pulse.c is
+# only part of the Linux build (see the MASTER_MIX_OUTPUT_SRC switch in
+# CMakeLists.txt), so a syntax or API error in the PulseAudio/PipeWire backend
+# stayed invisible until somebody built the plugin on a Linux machine. This job
+# configures and builds the real plugin target, so such an error fails CI.
+#
+# Ubuntu 24.04 ships libobs-dev (OBS 30.0.2) including CMake config packages
+# for both OBS::libobs and OBS::obs-frontend-api - exactly what
+# cmake/FindObsSdk.cmake looks for - so CMAKE_PREFIX_PATH only has to point at
+# the multiarch directory holding them. No OBS source tree and no SDK build is
+# needed.
+#
+# Because these are OBS 30 headers, code guarded by LIBOBS_API_MAJOR_VER >= 33
+# (the monitoring API switch) is not compiled here; the MSVC job builds against
+# the pinned OBS 33 sources and covers that branch. Keep this job in mind when
+# touching src/master-mix-output-pulse.c or src/master-mix-output.h.
+#
+# The link runs with -Wl,--no-undefined, so an unresolved libobs/PulseAudio/Qt
+# symbol fails here rather than at load time in OBS.
+#
+# -Werror is on for C and C++ (on top of the -Wall -Wextra the targets already
+# set on GCC): the plugin builds warning-free against this SDK - Qt dock,
+# PulseAudio backend and libobs bridge included - so any new warning fails CI
+# instead of scrolling past in the log. If a newer libobs-dev header makes an
+# unavoidable warning appear, silence that one kind explicitly
+# (-Wno-error=<kind> next to the -Werror flags) instead of dropping -Werror for
+# the whole job.
+
+name: Linux Plugin Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master, develop]
+    paths-ignore: ['**.md']
+  pull_request:
+    branches: [main, master, develop]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    name: Build (GCC, libobs-dev, PulseAudio)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install OBS SDK, PulseAudio and Qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build gcc g++ pkg-config \
+            libobs-dev libpulse-dev qt6-base-dev
+
+      # -Wl,--no-undefined turns a symbol the plugin uses but cannot resolve
+      # (a libobs or libpulse entry point that is missing from the linked
+      # library, a renamed API) into a link error here, instead of OBS
+      # refusing to load the plugin with "undefined symbol: ..." on the user's
+      # machine. Shared libraries tolerate unresolved symbols by default, so
+      # without this flag such a build would look perfectly fine.
+      #
+      # The plugin is built as a MODULE library, so the flag has to go into
+      # CMAKE_MODULE_LINKER_FLAGS - CMAKE_SHARED_LINKER_FLAGS is silently
+      # ignored for it.
+      #
+      # -Werror goes into CMAKE_C_FLAGS and CMAKE_CXX_FLAGS so it applies to the
+      # whole plugin target (C sources including the PulseAudio backend, C++ Qt
+      # dock) on top of the per-target -Wall -Wextra from CMakeLists.txt.
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DMASTER_MIX_BUILD_TESTS=OFF
+          -DCMAKE_PREFIX_PATH=/usr/lib/x86_64-linux-gnu/cmake
+          -DCMAKE_C_FLAGS=-Werror
+          -DCMAKE_CXX_FLAGS=-Werror
+          -DCMAKE_MODULE_LINKER_FLAGS=-Wl,--no-undefined
+
+      - name: Build plugin
+        run: cmake --build build --target master-audio-mix
+
+      # The pulse backend is the only source that is compiled exclusively on
+      # Linux, so make sure it really was part of this build instead of being
+      # skipped by the platform switch.
+      - name: Verify the PulseAudio backend was compiled
+        run: |
+          test -f build/CMakeFiles/master-audio-mix.dir/src/master-mix-output-pulse.c.o
+          test -f build/master-audio-mix.so
+          ls -l build/master-audio-mix.so
+
+      # Compiling and linking is not the same as playing: the backend talks to
+      # a PulseAudio server at runtime, and every API mistake there (a sink
+      # name that does not exist, a stream that never becomes ready) is
+      # invisible to a build. The runtime packages are installed on top of the
+      # SDK ones already present; Ubuntu's obs-studio is the same OBS 30 the
+      # plugin was built against.
+      #
+      # libgl1-mesa-dri supplies llvmpipe, so OBS can create its OpenGL context
+      # under Xvfb on a runner without a GPU.
+      - name: Install headless OBS runtime (PulseAudio, Xvfb)
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            obs-studio pulseaudio pulseaudio-utils xvfb xauth libgl1-mesa-dri
+
+      # Starts a private PulseAudio daemon with a null sink, installs the built
+      # module into a throw-away OBS configuration, selects the default sink
+      # through the plugin's settings file, runs OBS under Xvfb and asserts
+      # that the "Master Audio Mix" sink input appears and is uncorked (i.e.
+      # audio is really being pushed). See the script header for the details.
+      - name: Run the PulseAudio backend in headless OBS
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale

@@ -1,0 +1,4 @@
+# Shell scripts run on the Linux runners. Git for Windows checks this working
+# tree out with core.autocrlf=true, which would turn the scripts into CRLF
+# files that bash cannot execute, so pin them to LF in the repository.
+*.sh text eol=lf

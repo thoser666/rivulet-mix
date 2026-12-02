@@ -23,7 +23,8 @@
  * (obs-audio-monitor), which is the battle-tested reference for pushing
  * OBS mix audio to an arbitrary audio device:
  *
- *  - lazy device start on the first audio block,
+ *  - device start when the output is created (UI thread), never inside the
+ *    OBS audio callback,
  *  - resample from the OBS mix format (float planar, mix rate) to the
  *    device format (float interleaved, device rate),
  *  - push-mode WASAPI writes straight from the OBS audio thread
@@ -47,9 +48,12 @@ extern "C" {
 struct master_mix_output;
 
 /**
- * Creates an output for the given device id. The device is opened lazily
- * on the first audio block (audio-thread safe). A NULL device id or an id
- * that resolves to nothing simply produces silence.
+ * Creates an output for the given device id and opens the device right away.
+ * Call this from the UI thread: opening a device can block for a long time
+ * (driver init, format negotiation), so it must never happen in the audio
+ * callback. A NULL device id or an id that resolves to nothing simply
+ * produces silence, as does a device whose mix format cannot be used (the
+ * reason is logged).
  *
  * Supported ids: "default" (system default render endpoint) or an
  * endpoint id obtained from obs_enum_audio_monitoring_devices.
@@ -58,7 +62,11 @@ struct master_mix_output *master_mix_output_create(const char *device_id);
 
 void master_mix_output_destroy(struct master_mix_output *output);
 
-/** Pushes one block of planar float audio at the OBS mix rate. */
+/**
+ * Pushes one block of planar float audio at the OBS mix rate. Never blocks:
+ * the block is dropped when no device is open or the output lock stays busy
+ * for more than a few milliseconds.
+ */
 void master_mix_output_audio(struct master_mix_output *output,
 			     struct obs_audio_data *audio);
 

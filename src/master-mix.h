@@ -51,6 +51,29 @@ struct master_mix_levels {
 	float track_peaks[MASTER_MIX_MAX_TRACKS];
 };
 
+/** Severity of a message the core reports to the dock. */
+enum master_mix_status_kind {
+	MASTER_MIX_STATUS_INFO = 0,
+	MASTER_MIX_STATUS_WARNING,
+	MASTER_MIX_STATUS_ERROR,
+};
+
+/** Size of master_mix_status::text, including the terminating NUL. */
+#define MASTER_MIX_STATUS_TEXT_MAX 256
+
+/**
+ * One current message for the dock's status line.
+ *
+ * The core keeps a single message: errors are otherwise only written to the
+ * OBS log, which a user watching the dock never opens. The dock polls this
+ * snapshot with the other telemetry and shows the text until the user
+ * dismisses it or a newer message replaces it.
+ */
+struct master_mix_status {
+	enum master_mix_status_kind kind;
+	char text[MASTER_MIX_STATUS_TEXT_MAX];
+};
+
 /** Initialises the master bus. Must be called after the plugin's source
  *  type has been registered. Returns false on failure. */
 bool master_mix_init(void);
@@ -88,9 +111,25 @@ const char *master_mix_get_output_device(void);
  *  (actual = base * gain), so the fader affects the real stream/record
  *  mix. Base volumes are tracked via each source's "volume" signal and
  *  restored when the mode is disabled. While active, the master bus gain
- *  is fixed at 1.0 so the meter reports the real (trimmed) mix. */
+ *  is fixed at 1.0 so the meter reports the real (trimmed) mix.
+ *
+ *  OBS saves the scene collection with the scaled volumes, so the base
+ *  volumes are also journaled in the profile and put back on the next
+ *  start (see master_mix_load_settings). The mode itself is persisted as
+ *  well: it is resumed when the whole journal could be applied, i.e. when
+ *  the previous session ended without restoring the faders, and it stays
+ *  off after a regular exit. Entries whose source is missing are kept for a
+ *  later start. */
 void master_mix_set_trim_mode(bool enabled);
 bool master_mix_get_trim_mode(void);
+
+/** Best-effort in-memory restore of the trimmed source volumes (called on
+ *  exit and on module unload; a no-op once OBS has released the sources).
+ *  It cannot change what was already saved - the scene volumes are repaired
+ *  from the persisted journal on the next start, which is why the journal is
+ *  written up to the last moment and only retired once it was applied.
+ *  No-op when the mode is off. */
+void master_mix_restore_trim_volumes(void);
 
 /** Returns true while the plugin-owned bus source exists. Used to reject
  *  user attempts to create additional instances of the source. */
@@ -100,7 +139,26 @@ bool master_mix_has_source(void);
 void master_mix_get_levels(struct master_mix_levels *out);
 
 /**
- * Persists the master fader (gain), mute, monitoring and output device
+ * Publishes a one-line message for the dock (UI thread only; the message is
+ * truncated to fit). A later report replaces the current one, so the dock
+ * always shows the newest problem. Long/free-form text is not meant here -
+ * the log still carries the details.
+ */
+void master_mix_report_status(enum master_mix_status_kind kind,
+			      const char *message);
+
+/** Drops the current message (the dock's dismiss button). */
+void master_mix_clear_status(void);
+
+/**
+ * Copies the current message into @p out. Returns false when there is none
+ * (then @p out is zeroed). Call from the UI thread.
+ */
+bool master_mix_get_status(struct master_mix_status *out);
+
+/**
+ * Persists the master fader (gain), mute, monitoring, output device and the
+ * "Trim All Sources" journal (the pre-trim volume of every trimmed source)
  * to the current OBS profile as a JSON file
  * ("<profile-path>/master-audio-mix.json"). Call from the UI thread.
  */
@@ -109,8 +167,16 @@ void master_mix_save_settings(void);
 /**
  * Restores gain, mute, monitoring and output device from the current
  * OBS profile. Missing values keep their defaults (gain 1.0, unmuted,
- * monitoring off, no device). Call from the UI thread; the bus must be
- * initialised.
+ * monitoring off, no device). On the first call of a session it also
+ * repairs source volumes that a previous session left trimmed and resumes
+ * trim mode when the whole journal was applied. A later call is a profile
+ * switch: a trim that is still live is undone first, so one profile's base
+ * volumes never end up in another profile's journal. Call from the UI thread;
+ * the bus must be initialised.
+ *
+ * The repair matches journal entries by the source UUID (journal format v2),
+ * falling back to the source name only for entries written by format v1, so a
+ * renamed source is repaired instead of being counted as missing.
  */
 void master_mix_load_settings(void);
 

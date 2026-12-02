@@ -46,14 +46,33 @@ static void frontend_event(enum obs_frontend_event event, void *private_data)
 		master_mix_load_settings();
 		master_mix_create_dock();
 		break;
-	case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
-		/* Flush the previous profile, then restore the new one and
-		 * update the dock controls. */
+	case OBS_FRONTEND_EVENT_PROFILE_CHANGING:
+		/* Fired while the *old* profile is still the current one, which
+		 * is the only moment our state can be written to the profile it
+		 * belongs to. Saving on ..._CHANGED instead would write the old
+		 * values into the newly active profile's file, and the load right
+		 * after it would read them straight back - per-profile settings
+		 * would silently turn into global ones. */
 		master_mix_save_settings();
+		break;
+	case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
+		/* The new profile is active now: restore its state and let the
+		 * dock controls catch up. */
 		master_mix_load_settings();
 		master_mix_dock_refresh();
 		break;
+	case OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN:
+		/* Last point where the scene sources still exist - OBS
+		 * releases them right after this event. Flush the trim journal
+		 * now so it holds the exact pre-trim volumes; the repair on the
+		 * next start reads it. */
+		master_mix_save_settings();
+		break;
 	case OBS_FRONTEND_EVENT_EXIT:
+		/* Best effort only: the scene collection was written *before*
+		 * this event and the sources are gone, so what actually fixes
+		 * the saved volumes is the journal repair on the next start. */
+		master_mix_restore_trim_volumes();
 		master_mix_save_settings();
 		master_mix_destroy_dock();
 		break;

@@ -46,8 +46,9 @@ See [Install](#install) for the two-line version.
 | Mute | Silences the master bus. |
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). |
 | Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. |
-| Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. |
-| Per-profile persistence | Fader, mute, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. |
+| Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. |
+| Status line | Shows the failures that would otherwise only reach the OBS log: an output device that could not be opened, settings that could not be saved, a trim journal that could only be applied in part, or *Trim All Sources* finding no routed source. Colour-coded by severity, dismissible. |
+| Per-profile persistence | Fader, mute, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
 | i18n | `en-US` and `de-DE` locale files; add more in `data/locale/`. |
 
 The bus is fed into OBS as an internal source of type
@@ -120,10 +121,25 @@ documented in [`src/master-mix-ts.h`](src/master-mix-ts.h) and covered by
 
 The direct device output is modelled after the battle-tested architecture of
 exeldro's [Audio Monitor](https://github.com/exeldro/obs-audio-monitor)
-plugin: lazy device open on the first block, `audio_resampler` from the OBS
-mix format to the device format, and push-mode WASAPI writes straight from
-the audio thread (100 ms shared-mode buffer, blocks are dropped instead of
-stalling when the device runs behind).
+plugin: `audio_resampler` from the OBS mix format to the device format and
+push-mode WASAPI writes straight from the audio thread (100 ms shared-mode
+buffer, blocks are dropped instead of stalling when the device runs behind).
+
+The device itself is opened when it is selected (UI thread), not in the audio
+callback: driver init and format negotiation can take hundreds of
+milliseconds and would stall the whole mix. The Windows backend refuses an
+endpoint whose shared-mode format is not 32-bit float (it would write
+garbage), and the audio path only takes the output lock with a 5 ms timeout.
+If a device cannot be opened (busy, unplugged), select it again to retry - the
+failure is reported in the OBS log, in the dock's status line and to the caller.
+
+On Linux two PulseAudio-specific traps are handled explicitly: the combo box id
+`default` is resolved to the server's actual default sink name before the
+stream is created (`default` is not a sink, and PulseAudio rejects it), and a
+connection only counts as started once the stream reports `READY`, because
+`pa_stream_connect_playback()` fails asynchronously and returns success for a
+sink that does not exist. Both are covered by a headless runtime test, see
+[Headless PulseAudio test](#headless-pulseaudio-test).
 
 Use **either** the *Output Device* combo (direct playback) **or** the
 *Monitor Master Bus* button (playback through OBS' monitoring device) —
@@ -207,13 +223,22 @@ After a restart you will find **Docks → Master Audio Mix** in OBS. Tick
 
 ## Tests
 
-The logic that can be tested without OBS is split into two units:
+The logic that can be tested without OBS is split into four units, none of
+which depends on OBS or Qt:
 
 - `src/master-mix-dsp.c` — the DSP core (mixdown, gain/clamp, peak hold).
 - `src/master-mix-ts.h` — the timestamp arithmetic that feeds the mixed bus
   back into OBS, extracted so the OBS clock invariants are testable too.
+- `src/master-mix-cycle.c` — audio cycle tracking: when a set of per-track
+  blocks is one complete OBS cycle, and when a mix that stopped firing counts
+  as silent.
+- `src/master-mix-trim.c` — the *Trim All Sources* bookkeeping: base volumes
+  and the journal that repairs them after a session that ended while
+  trimming.
 
-Both are covered by unit tests that build and run standalone:
+Because the suites link only against those units, they build and run without
+the OBS SDK — on any Linux/macOS machine with a C compiler, and in the
+Windows/MSVC CI job:
 
 ```bash
 cmake -S . -B build
@@ -221,17 +246,81 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` runs three suites:
+`ctest` runs five suites:
 
 | Test | Covers |
 | --- | --- |
 | `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak (real clipping detection), gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay |
 | `master-mix-dsp-edge-tests` | Zero channels, zero frames, null source pointers, zero mixes, extreme gain |
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
+| `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
+| `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, and the load policy for profile switches and resuming the mode |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
 avoid VLAs and MSVC-specific extensions so the same suite runs in the
-Windows/MSVC CI job.
+Windows/MSVC CI job. Without an OBS SDK the configure step says so and
+generates the tests only; the plugin target needs the SDK (see INSTALL.md).
+
+The suites can be built harder (GCC/Clang, still without any SDK):
+
+```bash
+cmake -S . -B build -DMASTER_MIX_TESTS_WERROR=ON                   # warnings are errors
+cmake -S . -B build -DMASTER_MIX_TESTS_SANITIZE=thread             # ThreadSanitizer
+cmake -S . -B build -DMASTER_MIX_TESTS_SANITIZE=address,undefined  # ASan + UBSan
+```
+
+## Continuous Integration (Linux)
+
+`.github/workflows/linux-tests.yml` runs the five suites on Ubuntu 24.04
+without downloading the OBS SDK, three ways: plain with `-Werror`, under
+ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) and under
+AddressSanitizer + UndefinedBehaviorSanitizer
+(`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`, with `halt_on_error=1` for all
+three runtimes). A race or memory error introduced into the extracted
+bus/trim logic then fails CI instead of only showing up in a live OBS session.
+
+`.github/workflows/linux-plugin-build.yml` builds the plugin itself on the same
+runner image, against Ubuntu's `libobs-dev` (OBS 30) plus `libpulse-dev` and
+Qt6: with `-DCMAKE_PREFIX_PATH=/usr/lib/x86_64-linux-gnu/cmake` the config
+packages of `libobs` and `obs-frontend-api` resolve, and the job builds the real
+`master-audio-mix` target, linked with `-Wl,--no-undefined` so a libobs or
+libpulse symbol the plugin cannot resolve fails the build instead of the plugin
+load in OBS. It is the only job that compiles
+`src/master-mix-output-pulse.c`. That file originally included `util/deque.h`,
+an internal OBS header that neither the official SDK nor `libobs-dev` installs
+(the Windows build only saw it because it compiles against the OBS source
+tree); it now uses the installed `util/circlebuf.h`, which offers the same
+append/drain operations.
+
+### Headless PulseAudio test
+
+The same job then runs `.github/scripts/pulse-headless-test.sh`, a real runtime
+test of the Linux backend (no GPU, no desktop session needed):
+
+1. starts a private PulseAudio daemon (own `XDG_RUNTIME_DIR`, `PULSE_SERVER`
+   unset so a session server cannot be measured by accident) with a
+   `module-null-sink` sink, which becomes the default sink;
+2. installs the freshly built `master-audio-mix.so` into a throw-away OBS
+   configuration and selects the default sink the way a user does - through
+   `master-audio-mix.json` (`"output_device": "default"`), which
+   `master_mix_load_settings()` applies on `FINISHED_LOADING`;
+3. starts OBS under Xvfb (llvmpipe) and waits for a sink input named
+   "Master Audio Mix" to appear, then asserts that it is uncorked - the
+   backend only uncorks once a full target buffer of real audio blocks was
+   pushed;
+4. fails the job if OBS logged a module load error or an `undefined symbol`.
+
+The check is deliberately end-to-end instead of a unit test: the PulseAudio
+backend cannot be exercised without a server, and the interesting mistakes are
+API misuse that compiles cleanly. It found the first one: `output_start()`
+passed the combo box id `"default"` to `pa_stream_connect_playback()` instead
+of the sink name it had just resolved, so PulseAudio failed the connection
+asynchronously while the log still claimed "Started output". Run it locally on
+any Linux box with `obs`, `pulseaudio` and `xvfb` installed:
+
+```bash
+bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
+```
 
 ## Continuous Integration (Windows/MSVC)
 
@@ -276,17 +365,19 @@ src/plugin-main.c         Module entry: source registration, frontend events
 src/master-mix.h/.c       Master bus core: capture, sum, gain, metering, trim
 src/master-mix-dsp.h/.c   Pure DSP helpers (mixdown, gain/clamp, peak hold) - unit-tested
 src/master-mix-ts.h      Bus -> OBS timestamp arithmetic and its invariants - unit-tested
+src/master-mix-cycle.h/.c Audio cycle tracking (complete cycle, silent mixes) - unit-tested
+src/master-mix-trim.h/.c  Trim bookkeeping and the persisted journal - unit-tested
 src/master-mix-output.h   Device output interface (Audio Monitor architecture)
 src/master-mix-output-win.c / -pulse.c / -null.c
                           WASAPI / PulseAudio (Linux) backend / fallback
+.github/scripts/         CI helper scripts (headless PulseAudio runtime test)
 src/master-mix-source.c   The "Master Audio Mix" OBS source type
 src/master-mix-dock.cpp   Qt dock: meter, fader, mute, device, monitoring
-tests/                   Standalone CTest suites (no OBS dependency)
+tests/                   Standalone CTest suites (no OBS dependency, build without the SDK)
 ```
 
 ## Roadmap
 
-- Persist the trim mode as well (currently only fader/mute/device/monitoring are saved per profile).
 - Record the master bus to a WAV/FLAC file (custom output) without feedback.
 - Loudness metering (LUFS) and longer peak history.
 - macOS device-output backend (CoreAudio) for the master bus.

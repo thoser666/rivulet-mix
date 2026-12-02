@@ -7,6 +7,10 @@
 # official obs-plugintemplate CI, this job builds it from pinned obs-studio
 # sources + prebuilt obs-deps/Qt6 (see .github/scripts/build-windows-msvc.ps1).
 # The result is cached so re-runs skip the SDK build.
+#
+# Warnings are build failures here: CMakeLists.txt compiles this project's
+# targets with /W4 /WX (the MSVC counterpart of the -Werror the Linux jobs use),
+# so a new Windows warning breaks the job instead of scrolling past in the log.
 
 name: MSVC Build (OBS SDK)
 
