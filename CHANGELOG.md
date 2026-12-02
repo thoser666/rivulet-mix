@@ -2,8 +2,39 @@
 
 ## Unreleased
 
+## 1.0.0 — 2026-12-02
+
+First public release: Windows x64 and Linux x86_64.
+
 ### Added
 
+- **Master bus**: sums the six output track mixes and feeds the result back into
+  OBS as a private internal source.
+- **Master meter**: post-fader peak with peak hold and a clipping indicator for
+  the pre-fader mix.
+- **Track meters**: peak level of each output track, labelled with the track
+  names from *Settings → Output → Advanced → Audio*. Tracks without a name fall
+  back to the source routed exclusively to that track, then to "Track N"; the
+  tooltip lists every source on the track.
+- **Master fader** (0–150 %) and **mute**.
+- **Limiter**: an optional soft limiter holds the master bus at -1 dBFS instead
+  of letting a hot mix hard-clip. The attack is instantaneous (per sample, no
+  look-ahead, so no added latency and no pre-ringing), the gain recovers through
+  a 100 ms one-pole release, and one gain serves all channels so the stereo
+  image stays intact. The dock shows the current gain reduction while it works.
+  Off by default and persisted per profile. It applies to what the plugin
+  outputs - monitoring, the direct device output and the master meter; the
+  stream/record mix only changes through *Trim All Sources*.
+- **Monitoring** through OBS' monitoring device, or direct playback on a
+  selectable output device (WASAPI on Windows, PulseAudio/PipeWire on Linux).
+- **Trim All Sources** mode, which applies the master fader to the actual
+  stream/record level and restores the previous source volumes when disabled.
+- **Trim journal format v2**: entries are linked by the source's OBS UUID, with
+  the name kept as the display text and as the fallback for entries written by
+  the older name-only format. A source renamed between two sessions gets its
+  pre-trim volume back; a source that reuses the name of a deleted one no
+  longer inherits that volume. Files of both formats are read, and the next save
+  writes v2.
 - **Dock status line**: failures that previously only reached the OBS log are
   now shown below the meters - an output device that could not be opened,
   settings that could not be saved, a trim journal that could only be applied in
@@ -12,12 +43,19 @@
   message id plus its arguments, the dock formats it from `data/locale`, so the
   line follows the UI language like the rest of the dock instead of showing
   English text in a German OBS.
-- **Trim journal format v2**: entries are linked by the source's OBS UUID, with
-  the name kept as the display text and as the fallback for entries written by
-  the older name-only format. A source renamed between two sessions gets its
-  pre-trim volume back; a source that reuses the name of a deleted one no
-  longer inherits that volume. Files of both formats are read, and the next save
-  writes v2.
+- **Per-profile persistence** of fader, mute, limiter, output device and
+  monitoring, plus the trim journal that repairs source volumes after a session
+  that ended while trimming.
+- English and German UI.
+- Machine-wide installer for OBS 33 and a portable ZIP in the OBS 33 plugin
+  layout, plus a Linux tarball for `~/.local/share/obs-studio/plugins/`.
+- **Linux release download** (`.github/workflows/release.yml`): a tag now
+  builds the plugin twice and publishes one release with three files - the
+  Windows installer and portable zip as before, plus
+  `master-audio-mix-<version>-linux-x86_64.tar.gz`. The Linux file is built
+  against the current OBS in the `docker/` image and run in a headless OBS
+  (the PulseAudio test) before anything is uploaded. macOS is not built: the
+  output backend there is the null backend, so no file is published for it.
 - **Headless PulseAudio test** (`.github/scripts/pulse-headless-test.sh`, wired
   into the Linux plugin build): starts a private PulseAudio daemon with a null
   sink, runs a real OBS under Xvfb with the freshly built module, and checks
@@ -38,7 +76,7 @@
   ThreadSanitizer and under AddressSanitizer + UndefinedBehaviorSanitizer - the
   two sanitizer legs of the Linux test workflow - so a race or a memory error
   can be reproduced without WSL as well.
-- **Tag-driven Windows releases** (`.github/workflows/release.yml`): a pushed
+- **Tag-driven releases** (`.github/workflows/release.yml`): a pushed
   `v<version>` tag builds the plugin with the MSVC/OBS SDK setup above,
   compiles `installer/RivuletMixInstaller.iss` with the tag's version
   (`/DMyAppVersion`, so the version is no longer edited by hand) and publishes
@@ -49,16 +87,9 @@
   `.github/workflows/release.yml`): a release body is no longer the generated
   commit list. A maintained template carries the parts every version shares
   (downloads, requirements, install, notes), and the job fills in the version,
-  the SHA-256 checksums of the built installer and zip and the version's own
+  the SHA-256 checksums of the built files and the version's own
   `## <version>` section from `CHANGELOG.md`. A tag whose version has no
   changelog section fails instead of publishing notes without content.
-- **Linux release download** (`.github/workflows/release.yml`): a tag now
-  builds the plugin twice and publishes one release with three files - the
-  Windows installer and portable zip as before, plus
-  `master-audio-mix-<version>-linux-x86_64.tar.gz`. The Linux file is built
-  against the current OBS in the `docker/` image and run in a headless OBS
-  (the PulseAudio test) before anything is uploaded. macOS is not built: the
-  output backend there is the null backend, so no file is published for it.
 
 ### Fixed
 
@@ -105,34 +136,10 @@
   no longer running. Covered by
   `test_collection_switch_restores_before_the_save()`.
 
-## 1.0.0 — 2026-11-23
-
-First public release.
-
-### Added
-
-- **Master bus**: sums the six output track mixes and feeds the result back into
-  OBS as a private internal source.
-- **Master meter**: post-fader peak with peak hold and a clipping indicator for
-  the pre-fader mix.
-- **Track meters**: peak level of each output track, labelled with the track
-  names from *Settings → Output → Advanced → Audio*. Tracks without a name fall
-  back to the source routed exclusively to that track, then to "Track N"; the
-  tooltip lists every source on the track.
-- **Master fader** (0–150 %) and **mute**.
-- **Monitoring** through OBS' monitoring device, or direct playback on a
-  selectable output device (WASAPI).
-- **Trim All Sources** mode, which applies the master fader to the actual
-  stream/record level and restores the previous source volumes when disabled.
-- **Per-profile persistence** of fader, mute, output device and monitoring.
-- English and German UI.
-- Machine-wide installer for OBS 33 and a portable ZIP in the OBS 33 plugin
-  layout.
-
 ### Known limitations
 
-- Windows x64 only. The source contains a PulseAudio/PipeWire backend, but there
-  are no Linux binaries and it is untested; macOS is not supported.
+- macOS is not supported: there is no macOS build (the output backend there is a
+  null backend) and no file is published for it.
 - OBS offers no post-mix gain stage to plugins, so the fader does not change the
   stream/record level unless *Trim All Sources* is enabled.
 - The binaries are not code-signed.
