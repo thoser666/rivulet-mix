@@ -64,6 +64,17 @@ jobs:
           path: .ci-deps
           key: obs-sdk-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
 
+      # The cache holds the OBS SDK *and* the last plugin build tree. A release
+      # has to come from the tagged sources, so throw the build tree away and
+      # recompile the plugin from scratch - the SDK (the expensive part) stays.
+      - name: Drop the cached plugin build tree
+        shell: pwsh
+        run: |
+          if (Test-Path .ci-deps\build-plugin) {
+            Remove-Item -Recurse -Force .ci-deps\build-plugin
+            Write-Host "removed .ci-deps\\build-plugin"
+          }
+
       # Also runs the unit tests and writes
       # release/master-audio-mix-<version>-windows-x64.zip.
       - name: Build plugin with MSVC against the OBS SDK
