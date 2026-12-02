@@ -72,6 +72,12 @@ struct master_mix {
 	bool muted;
 	bool monitoring;
 
+	/* Master limiter (see master_mix_set_limiter). The switch is read
+	 * under ctrl_mutex with the other control state; the gain envelope in
+	 * limiter is owned by the audio thread. */
+	bool limiter_enabled;
+	struct master_mix_limiter limiter;
+
 	/* Level snapshot (audio thread writes, UI thread reads). */
 	pthread_mutex_t levels_mutex;
 	struct master_mix_levels levels;
@@ -250,17 +256,33 @@ static void finalise_master(struct master_mix *mix)
 	 * as the gain: the UI thread only swaps it out and queues the old one
 	 * for this thread to free. */
 	float gain;
+	bool limiter_enabled;
 	struct master_mix_output *output;
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	gain = mix->muted ? 0.0f : (mix->trim_mode ? 1.0f : mix->gain);
+	limiter_enabled = mix->limiter_enabled;
 	output = mix->output;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	float pre_peak = 0.0f;
 	float post_peak = 0.0f;
-	master_mix_dsp_finalise(mix->bus, (const float *const *)mix->mix_buffers,
-				MASTER_MIX_MAX_TRACKS, channels, frames, gain,
-				&pre_peak, &post_peak);
+	master_mix_dsp_sum(mix->bus, (const float *const *)mix->mix_buffers,
+			   MASTER_MIX_MAX_TRACKS, channels, frames, gain,
+			   &pre_peak, &post_peak);
+
+	/* The limiter keeps the bus at its threshold instead of letting a hot
+	 * mix hard-clip. Off, the bus is clamped as before; switched off, the
+	 * envelope is reset so switching it back on starts from unity. */
+	float reduction = 0.0f;
+	if (limiter_enabled)
+		reduction = master_mix_limiter_process(&mix->limiter, mix->bus,
+						       channels, frames);
+	else
+		master_mix_limiter_reset(&mix->limiter);
+
+	/* Safety net for the unclamped path and for rounding in the limiter. */
+	master_mix_dsp_clamp(mix->bus, channels, frames);
+	post_peak = master_mix_dsp_peak(mix->bus, channels, frames);
 
 	/* Publish the level snapshot. */
 	pthread_mutex_lock(&mix->levels_mutex);
@@ -269,6 +291,7 @@ static void finalise_master(struct master_mix *mix)
 	lv->pre_peak = pre_peak;
 	lv->peak = post_peak;
 	lv->clipping = pre_peak > 1.0f;
+	lv->limiter_reduction = reduction;
 	lv->peak_hold = master_mix_dsp_peak_hold(post_peak, lv->peak_hold);
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		lv->track_peaks[i] = mix->track_peaks_pending[i];
@@ -795,6 +818,8 @@ bool master_mix_init(void)
 	mix->channels = (int)get_audio_channels(ai.speakers);
 	mix->mix_frames = AUDIO_OUTPUT_FRAMES;
 	mix->gain = 1.0f;
+	master_mix_limiter_init(&mix->limiter, MASTER_MIX_LIMITER_THRESHOLD,
+				MASTER_MIX_LIMITER_RELEASE_MS, mix->sample_rate);
 	master_mix_cycle_reset(&mix->cycles, MASTER_MIX_MAX_TRACKS);
 
 	if (mix->channels <= 0 || mix->channels > MAX_AUDIO_CHANNELS) {
@@ -967,6 +992,26 @@ bool master_mix_get_muted(void)
 	muted = mix->muted;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 	return muted;
+}
+
+void master_mix_set_limiter(bool enabled)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->limiter_enabled = enabled;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+bool master_mix_get_limiter(void)
+{
+	struct master_mix *mix = &g_mix;
+	bool enabled = false;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	enabled = mix->limiter_enabled;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return enabled;
 }
 
 void master_mix_set_monitoring(bool enabled)
@@ -1253,6 +1298,7 @@ void master_mix_save_settings(void)
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	obs_data_set_double(data, "gain", (double)mix->gain);
 	obs_data_set_bool(data, "muted", mix->muted);
+	obs_data_set_bool(data, "limiter", mix->limiter_enabled);
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	obs_data_set_bool(data, "monitoring", mix->monitoring);
@@ -1303,6 +1349,7 @@ void master_mix_load_settings(void)
 	obs_data_t *data = obs_data_create();
 	obs_data_set_double(data, "gain", 1.0);
 	obs_data_set_bool(data, "muted", false);
+	obs_data_set_bool(data, "limiter", false);
 	obs_data_set_bool(data, "monitoring", false);
 	obs_data_set_string(data, "output_device", "");
 
@@ -1315,6 +1362,7 @@ void master_mix_load_settings(void)
 
 	const float gain = (float)obs_data_get_double(data, "gain");
 	const bool muted = obs_data_get_bool(data, "muted");
+	const bool limiter = obs_data_get_bool(data, "limiter");
 	const bool monitoring = obs_data_get_bool(data, "monitoring");
 	const char *device = obs_data_get_string(data, "output_device");
 
@@ -1344,6 +1392,7 @@ void master_mix_load_settings(void)
 
 	master_mix_set_gain(gain);
 	master_mix_set_muted(muted);
+	master_mix_set_limiter(limiter);
 	master_mix_set_monitoring(monitoring);
 	master_mix_set_output_device(device && *device ? device : "");
 
@@ -1401,9 +1450,10 @@ void master_mix_load_settings(void)
 
 	blog(LOG_INFO,
 	     "[Master Audio Mix] settings restored for profile '%s' "
-	     "(gain %.2f, muted %s, monitoring %s, device '%s')",
+	     "(gain %.2f, muted %s, limiter %s, monitoring %s, device '%s')",
 	     g_profile_path, (double)gain, muted ? "yes" : "no",
-	     monitoring ? "yes" : "no", device ? device : "");
+	     limiter ? "yes" : "no", monitoring ? "yes" : "no",
+	     device ? device : "");
 
 	obs_data_release(data);
 }

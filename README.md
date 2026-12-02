@@ -1,6 +1,7 @@
 # Master Audio Mix — OBS Studio Plugin
 
-**Master bus, master fader and master level meter for OBS Studio 33+ on Windows.**
+**Master bus, master fader and master level meter for OBS Studio 33+ on Windows
+and Linux x86_64.**
 
 OBS Studio lacks a native master output fader, master bus or master audio level
 meter, so users cannot directly control the total volume of the mixed audio or
@@ -48,11 +49,12 @@ The latest release is on the
 | Track meters | Peak level of each of the six output track mixes (1–6). Labels use the track names from OBS' advanced output settings (Settings → Output → Advanced → Audio) and update live. Without a track name, the dock uses the name of the source that is routed to exactly one track (for example "Mic" or "Game"); the tooltip lists every source on the track. Tracks with neither fall back to "Track N". |
 | Master fader | 0–150 % linear gain for the master bus. |
 | Mute | Silences the master bus. |
+| Limiter | Optional soft limiter on the master bus: instant attack, 100 ms release, -1 dBFS threshold. It keeps a hot mix from hard-clipping, preserves the stereo image (one gain for all channels) and shows its current gain reduction in the dock. Off by default, persisted per profile. It acts on what the plugin outputs (monitoring, direct device output, the master meter); OBS' stream/record mix is unaffected unless *Trim All Sources* is on. |
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). |
 | Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. |
 | Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. Switching the scene collection while trimming is treated like a profile switch: the pre-trim volumes go back onto the sources before OBS writes the outgoing collection, so that file is saved untrimmed instead of keeping the scaled volumes with no journal entry to repair them. |
 | Status line | Shows the failures that would otherwise only reach the OBS log: an output device that could not be opened, settings that could not be saved, a trim journal that could only be applied in part, or *Trim All Sources* finding no routed source. Colour-coded by severity and dismissible. The core reports the message id plus its arguments, the dock turns that into text from `data/locale`, so the line follows the UI language like every other label. |
-| Per-profile persistence | Fader, mute, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
+| Per-profile persistence | Fader, mute, limiter, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
 | i18n | `en-US` and `de-DE` locale files; add more in `data/locale/`. |
 
 The bus is fed into OBS as an internal source of type
@@ -75,6 +77,9 @@ regardless.
   master bus (sum of all mixes)    ──►  pre-fader peak → clipping indicator
         │  master gain / mute (fader)
         ▼
+  limiter (optional, -1 dBFS)      ──►  gain reduction → dock
+        │  clamp to ±1 (safety net)
+        ▼
   post-fader peak ──► master meter + peak hold
         │
         ├──► device output (Output Device combo): resample to device
@@ -86,6 +91,15 @@ regardless.
 The audio work happens on OBS' audio thread; the UI reads a mutex-protected
 level snapshot at ~30 Hz. The "Master Audio Mix" source uses
 `obs_source_set_audio_active` so it runs even though it is not in any scene.
+
+The optional **limiter** sits between the fader and the meters. Six summed
+tracks plus the fader can easily exceed 0 dBFS, and a hard clamp turns that
+into broadband distortion. The limiter instead holds the bus at -1 dBFS: the
+attack is instantaneous (per sample, no look-ahead - so no added latency and
+no pre-ringing), the gain returns through a 100 ms one-pole release, and one
+gain serves every channel so the stereo image does not shift. The dock shows
+the current reduction ("Limiter -3.2 dB") while it is working. The bus is
+still clamped afterwards as a safety net.
 
 **Why there is no audio drift:** the raw mix callbacks deliver the block that
 has just finished mixing, and `data->timestamp` is the *exact* start of the
@@ -230,7 +244,8 @@ After a restart you will find **Docks → Master Audio Mix** in OBS. Tick
 The logic that can be tested without OBS is split into four units, none of
 which depends on OBS or Qt:
 
-- `src/master-mix-dsp.c` — the DSP core (mixdown, gain/clamp, peak hold).
+- `src/master-mix-dsp.c` — the DSP core (mixdown, gain/clamp, peak hold,
+  limiter).
 - `src/master-mix-ts.h` — the timestamp arithmetic that feeds the mixed bus
   back into OBS, extracted so the OBS clock invariants are testable too.
 - `src/master-mix-cycle.c` — audio cycle tracking: when a set of per-track
@@ -254,7 +269,7 @@ ctest --test-dir build --output-on-failure
 
 | Test | Covers |
 | --- | --- |
-| `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak (real clipping detection), gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay |
+| `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak (real clipping detection), gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay, limiter (below-threshold passthrough, instant attack per sample, stereo image, release recovery, invalid arguments) |
 | `master-mix-dsp-edge-tests` | Zero channels, zero frames, null source pointers, zero mixes, extreme gain |
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
@@ -437,7 +452,7 @@ publish; the branch jobs just upload a workflow artifact.
 
 The release text is not the commit list: `.github/release-notes-template.md`
 holds what every version shares (downloads table, requirements, install steps,
-notes), and the job fills in the version, the SHA-256 checksums of the two
+notes), and the job fills in the version, the SHA-256 checksums of the three
 built files and the version's own section from `CHANGELOG.md`. A tag whose
 version has no `## <version>` section in the changelog fails the job, so the
 notes are written while the changes are still fresh — move `## Unreleased` to
@@ -465,7 +480,7 @@ CMakeLists.txt            Build script
 data/locale/              Translation files (en-US, de-DE, …)
 src/plugin-main.c         Module entry: source registration, frontend events
 src/master-mix.h/.c       Master bus core: capture, sum, gain, metering, trim
-src/master-mix-dsp.h/.c   Pure DSP helpers (mixdown, gain/clamp, peak hold) - unit-tested
+src/master-mix-dsp.h/.c   Pure DSP helpers (mixdown, gain/clamp, peak hold, limiter) - unit-tested
 src/master-mix-ts.h      Bus -> OBS timestamp arithmetic and its invariants - unit-tested
 src/master-mix-cycle.h/.c Audio cycle tracking (complete cycle, silent mixes) - unit-tested
 src/master-mix-trim.h/.c  Trim bookkeeping and the persisted journal - unit-tested
