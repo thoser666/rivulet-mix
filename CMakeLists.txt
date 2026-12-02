@@ -7,15 +7,116 @@ project(master-audio-mix VERSION 1.0.0 LANGUAGES C CXX)
 # ---------------------------------------------------------------------------
 option(ENABLE_FRONTEND_API "Use obs-frontend-api for UI functionality" ON)
 option(ENABLE_QT "Use Qt functionality" ON)
-option(MASTER_MIX_BUILD_TESTS "Build the DSP unit tests" ON)
+option(MASTER_MIX_BUILD_TESTS "Build the standalone unit tests" ON)
+option(MASTER_MIX_TESTS_WERROR "Build the unit tests with -Werror (GCC/Clang)" OFF)
+set(MASTER_MIX_TESTS_SANITIZE "" CACHE STRING
+  "Sanitizers for the unit tests (GCC/Clang), e.g. thread or address,undefined")
+set_property(CACHE MASTER_MIX_TESTS_SANITIZE PROPERTY STRINGS "" thread address "address,undefined")
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 # ---------------------------------------------------------------------------
-# Dependencies (OBS SDK, see https://github.com/obsproject/obs-studio/wiki/Install-Instructions)
-# Point CMake at the OBS SDK via CMAKE_PREFIX_PATH, or use the development
-# fallback: -DOBS_SOURCE_DIR=... -DOBS_BIN_DIR=... (see cmake/FindLibObs.cmake).
+# Unit tests
+#
+# The tested units deliberately have no OBS dependency, so these targets build
+# and run on any machine with a C compiler - no OBS SDK, no Qt. On Linux that
+# is the fast feedback loop:
+#
+#   cmake -S . -B build -DMASTER_MIX_TESTS_WERROR=ON
+#   cmake --build build
+#   ctest --test-dir build --output-on-failure
+#
+# Add -DMASTER_MIX_TESTS_SANITIZE=thread (races) or
+# -DMASTER_MIX_TESTS_SANITIZE=address,undefined (memory/UB) for a sanitizer run;
+# both need GCC or Clang, neither needs the OBS SDK.
 # ---------------------------------------------------------------------------
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
-find_package(ObsSdk REQUIRED)
+if(MASTER_MIX_BUILD_TESTS)
+  enable_testing()
+  find_package(Threads REQUIRED)
+
+  function(master_mix_add_test name)
+    add_executable(${name} ${ARGN})
+    target_include_directories(${name} PRIVATE src)
+    set_target_properties(${name} PROPERTIES
+      C_STANDARD 11
+      C_STANDARD_REQUIRED ON
+    )
+    target_link_libraries(${name} PRIVATE Threads::Threads)
+
+    if(MSVC)
+      # /WX mirrors the -Werror the GCC builds use: a level-4 warning in test
+      # code fails the MSVC job instead of scrolling past in the log.
+      target_compile_options(${name} PRIVATE /W4 /WX)
+    else()
+      target_compile_options(${name} PRIVATE -Wall -Wextra)
+      if(MASTER_MIX_TESTS_WERROR)
+        target_compile_options(${name} PRIVATE -Werror)
+      endif()
+      # fabsf() and friends; not needed on Windows.
+      target_link_libraries(${name} PRIVATE m)
+    endif()
+
+    if(MASTER_MIX_TESTS_SANITIZE)
+      if(MSVC)
+        message(FATAL_ERROR
+          "MASTER_MIX_TESTS_SANITIZE needs GCC or Clang; MSVC has no "
+          "libasan/libtsan for these test targets.")
+      endif()
+      target_compile_options(${name} PRIVATE
+        -fsanitize=${MASTER_MIX_TESTS_SANITIZE} -fno-omit-frame-pointer)
+      target_link_options(${name} PRIVATE
+        -fsanitize=${MASTER_MIX_TESTS_SANITIZE})
+    endif()
+
+    add_test(NAME ${name} COMMAND ${name})
+  endfunction()
+
+  master_mix_add_test(master-mix-dsp-tests
+    src/master-mix-dsp.c
+    tests/test_master_mix_dsp.c
+  )
+
+  master_mix_add_test(master-mix-dsp-edge-tests
+    src/master-mix-dsp.c
+    tests/test_master_mix_dsp_edge.c
+  )
+
+  # Timestamp arithmetic for feeding the bus into OBS (header-only, no OBS
+  # dependency). Guards the invariants that keep OBS from growing its audio
+  # buffering - see src/master-mix-ts.h.
+  master_mix_add_test(master-mix-ts-tests
+    tests/test_master_mix_ts.c
+  )
+
+  # Audio cycle tracking: when is a set of per-track blocks one complete
+  # cycle, and when does a mix count as silent?
+  master_mix_add_test(master-mix-cycle-tests
+    src/master-mix-cycle.c
+    tests/test_master_mix_cycle.c
+  )
+
+  # "Trim All Sources" bookkeeping: base volumes and the persisted journal.
+  master_mix_add_test(master-mix-trim-tests
+    src/master-mix-trim.c
+    tests/test_master_mix_trim.c
+  )
+endif()
+
+# ---------------------------------------------------------------------------
+# Plugin (needs the OBS SDK, see
+# https://github.com/obsproject/obs-studio/wiki/Install-Instructions)
+#
+# Point CMake at the OBS SDK via CMAKE_PREFIX_PATH, or use the development
+# fallback: -DOBS_SOURCE_DIR=... -DOBS_BIN_DIR=... (see
+# cmake/FindObsSdk.cmake). Without an SDK only the unit tests above are built.
+# ---------------------------------------------------------------------------
+find_package(ObsSdk)
+
+if(NOT ObsSdk_FOUND)
+  message(STATUS
+    "OBS SDK not found: building the unit tests only (see INSTALL.md for the SDK setup).")
+  return()
+endif()
 
 if(ENABLE_FRONTEND_API AND NOT TARGET OBS::obs-frontend-api)
   message(FATAL_ERROR "obs-frontend-api not available (ENABLE_FRONTEND_API is ON)")
@@ -43,6 +144,10 @@ add_library(master-audio-mix MODULE
   src/plugin-main.c
   src/master-mix.h
   src/master-mix.c
+  src/master-mix-cycle.h
+  src/master-mix-cycle.c
+  src/master-mix-trim.h
+  src/master-mix-trim.c
   src/master-mix-dsp.h
   src/master-mix-dsp.c
   src/master-mix-output.h
@@ -90,7 +195,11 @@ set_target_properties(master-audio-mix PROPERTIES
 )
 
 if(MSVC)
-  target_compile_options(master-audio-mix PRIVATE /W4)
+  # /WX mirrors -Werror in the Linux build: the plugin compiles warning-free at
+  # /W4, so a new warning is a build failure rather than log noise. Headers
+  # pulled in through imported targets (libobs, obs-frontend-api, Qt) arrive as
+  # SYSTEM includes and are exempt, so this only judges this project's code.
+  target_compile_options(master-audio-mix PRIVATE /W4 /WX)
 else()
   target_compile_options(master-audio-mix PRIVATE -Wall -Wextra)
 endif()
@@ -127,53 +236,3 @@ install(TARGETS master-audio-mix
 install(DIRECTORY data/
   DESTINATION "data"
 )
-
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
-if(MASTER_MIX_BUILD_TESTS)
-  enable_testing()
-  add_executable(master-mix-dsp-tests
-    src/master-mix-dsp.c
-    tests/test_master_mix_dsp.c
-  )
-  target_include_directories(master-mix-dsp-tests PRIVATE src)
-  target_compile_features(master-mix-dsp-tests PRIVATE c_std_11)
-  if(MSVC)
-    target_compile_options(master-mix-dsp-tests PRIVATE /W4)
-  else()
-    target_compile_options(master-mix-dsp-tests PRIVATE -Wall -Wextra)
-  endif()
-  find_package(Threads REQUIRED)
-  add_test(NAME master-mix-dsp-tests COMMAND master-mix-dsp-tests)
-
-# Edge case DSP tests
-  add_executable(master-mix-dsp-edge-tests
-    src/master-mix-dsp.c
-    tests/test_master_mix_dsp_edge.c
-  )
-  target_include_directories(master-mix-dsp-edge-tests PRIVATE src)
-  target_compile_features(master-mix-dsp-edge-tests PRIVATE c_std_11)
-  if(MSVC)
-    target_compile_options(master-mix-dsp-edge-tests PRIVATE /W4)
-  else()
-    target_compile_options(master-mix-dsp-edge-tests PRIVATE -Wall -Wextra)
-  endif()
-  find_package(Threads REQUIRED)
-  add_test(NAME master-mix-dsp-edge-tests COMMAND master-mix-dsp-edge-tests)
-
-  # Timestamp arithmetic for feeding the bus into OBS (header-only, no OBS
-  # dependency). Guards the invariants that keep OBS from growing its audio
-  # buffering - see src/master-mix-ts.h.
-  add_executable(master-mix-ts-tests
-    tests/test_master_mix_ts.c
-  )
-  target_include_directories(master-mix-ts-tests PRIVATE src)
-  target_compile_features(master-mix-ts-tests PRIVATE c_std_11)
-  if(MSVC)
-    target_compile_options(master-mix-ts-tests PRIVATE /W4)
-  else()
-    target_compile_options(master-mix-ts-tests PRIVATE -Wall -Wextra)
-  endif()
-  add_test(NAME master-mix-ts-tests COMMAND master-mix-ts-tests)
-endif()

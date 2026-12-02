@@ -26,11 +26,12 @@
  *  - added an overflow guard: when the device buffer is nearly full we
  *    drop the block instead of tearing the device down.
  *
- * The device is opened lazily from the audio thread (CoCreateInstance
- * implicitly initializes COM on that thread as MTA, as the reference
- * implementation relies on). Writes happen in push mode with a 100 ms
- * shared-mode buffer; blocks arrive every ~21 ms from the OBS audio
- * thread.
+ * The device is opened when the output object is created - on the UI thread
+ * that selects it, never on the OBS audio thread: CoCreateInstance,
+ * Activate and Initialize can take hundreds of milliseconds (driver, APO,
+ * exclusive-mode arbitration) and would stall the whole mix. The audio
+ * thread only writes: push mode, 100 ms shared-mode buffer, blocks every
+ * ~21 ms, and a bounded wait for the lock instead of a blocking one.
  */
 
 #include "master-mix-output.h"
@@ -97,6 +98,64 @@ struct master_mix_output {
 	char *device_id;
 };
 
+/* KSDATAFORMAT_SUBTYPE_IEEE_FLOAT. Declared here so the format check does not
+ * depend on which SDK header happens to pull in ksmedia.h. */
+static const GUID guid_ieee_float = {
+	0x00000003, 0x0000, 0x0010,
+	{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}
+};
+
+/*
+ * Windows normally hands out a 32-bit float mix format, but not always: with
+ * a 16/24-bit PCM endpoint or a third-party APO the shared-mode format can be
+ * integer. This sink writes interleaved float32 and tells the resampler so, so
+ * writing to anything else would produce noise. Refuse such a device with a
+ * clear log message instead of playing garbage.
+ */
+static bool mix_format_is_float32(const WAVEFORMATEX *wfex)
+{
+	if (!wfex)
+		return false;
+	/* More channels than OBS' resampler can lay out (MAX_AV_PLANES). */
+	if (wfex->nChannels == 0 || wfex->nChannels > MAX_AV_PLANES)
+		return false;
+	if (wfex->nSamplesPerSec == 0)
+		return false;
+	if (wfex->wBitsPerSample != 32)
+		return false;
+	if (wfex->wFormatTag == WAVE_FORMAT_IEEE_FLOAT)
+		return true;
+
+	if (wfex->wFormatTag != WAVE_FORMAT_EXTENSIBLE ||
+	    wfex->cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))
+		return false;
+
+	const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *)wfex;
+	return memcmp(&ext->SubFormat, &guid_ieee_float, sizeof(GUID)) == 0;
+}
+
+/*
+ * Bounded wait for the output lock. With the device opened at creation time
+ * nothing on the audio path waits for an open any more; the only contender
+ * left is a UI thread stopping or writing the same device. Waiting a few
+ * milliseconds keeps that from stalling OBS' audio thread, and dropping a
+ * single block is inaudible.
+ */
+#define OUTPUT_LOCK_TIMEOUT_MS 5
+
+static bool output_lock_with_timeout(pthread_mutex_t *mutex)
+{
+	const uint64_t deadline =
+		os_gettime_ns() + (uint64_t)OUTPUT_LOCK_TIMEOUT_MS * 1000000ULL;
+
+	while (pthread_mutex_trylock(mutex) != 0) {
+		if (os_gettime_ns() >= deadline)
+			return false;
+		os_sleep_ms(1);
+	}
+	return true;
+}
+
 static enum speaker_layout convert_speaker_layout(DWORD layout, WORD channels)
 {
 	switch (layout) {
@@ -130,7 +189,9 @@ static void output_stop_locked(struct master_mix_output *output)
 	output->resampler = NULL;
 }
 
-void master_mix_output_stop(struct master_mix_output *output)
+/* Stops and releases the device. UI thread (or shutdown) only: it waits for
+ * the lock, because the caller needs the device gone. */
+static void output_stop(struct master_mix_output *output)
 {
 	if (!output)
 		return;
@@ -200,6 +261,21 @@ static void output_start(struct master_mix_output *output)
 	hr = output->client->lpVtbl->GetMixFormat(output->client, &wfex);
 	if (FAILED(hr)) {
 		do_log(LOG_WARNING, "failed to get mix format: 0x%08lX", hr);
+		safe_release(immde);
+		output_stop_locked(output);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+
+	/* The sink writes interleaved float32 (see mix_format_is_float32). */
+	if (!mix_format_is_float32(wfex)) {
+		do_log(LOG_WARNING,
+		       "device mix format is not 32-bit float (%u ch, %u bit, "
+		       "%lu Hz, tag 0x%04X); device output disabled",
+		       (unsigned)wfex->nChannels, (unsigned)wfex->wBitsPerSample,
+		       (unsigned long)wfex->nSamplesPerSec,
+		       (unsigned)wfex->wFormatTag);
+		CoTaskMemFree(wfex);
 		safe_release(immde);
 		output_stop_locked(output);
 		pthread_mutex_unlock(&output->mutex);
@@ -286,13 +362,14 @@ void master_mix_output_audio(struct master_mix_output *output,
 	if (!output || !audio)
 		return;
 
-	/* Lazy open of the device on the first block (audio thread). */
-	if (!output->resampler && output->device_id &&
-	    strlen(output->device_id))
-		output_start(output);
-
-	if (!output->resampler || pthread_mutex_trylock(&output->mutex) != 0)
+	/* The device was opened when the output was created; without one (no
+	 * device selected, open failed) there is nothing to write. */
+	if (!output_lock_with_timeout(&output->mutex))
 		return;
+	if (!output->resampler) {
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
 
 	uint8_t *resample_data[MAX_AV_PLANES];
 	uint32_t resample_frames = 0;
@@ -341,6 +418,11 @@ struct master_mix_output *master_mix_output_create(const char *device_id)
 		bfree(output);
 		return NULL;
 	}
+
+	/* Open here, on the caller's (UI) thread - never on the audio thread. */
+	if (output->device_id && *output->device_id)
+		output_start(output);
+
 	return output;
 }
 
@@ -348,7 +430,7 @@ void master_mix_output_destroy(struct master_mix_output *output)
 {
 	if (!output)
 		return;
-	master_mix_output_stop(output);
+	output_stop(output);
 	pthread_mutex_destroy(&output->mutex);
 	bfree(output->device_id);
 	bfree(output);

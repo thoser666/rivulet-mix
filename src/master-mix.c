@@ -25,12 +25,20 @@
 #include <util/threading.h>
 
 #include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "master-mix.h"
+#include "master-mix-cycle.h"
 #include "master-mix-dsp.h"
 #include "master-mix-output.h"
+#include "master-mix-trim.h"
 #include "master-mix-ts.h"
+
+/* An output the UI thread replaced and the audio thread still has to destroy
+ * (defined next to the ownership helpers below). */
+struct master_mix_retired_output;
 
 /* Internal state */
 
@@ -54,13 +62,10 @@ struct master_mix {
 
 	/* Audio-thread bookkeeping. The audio output calls every connected
 	 * mix callback once per cycle; we sum all six mixes per cycle and
-	 * finalise when the last one arrived. */
-	uint32_t received;
-	uint32_t expected_mask;
-	uint64_t cycle;
-	uint64_t seen_cycle[MASTER_MIX_MAX_TRACKS];
+	 * finalise when the last one arrived - or was declared silent,
+	 * see master-mix-cycle.h. */
+	struct master_mix_cycle cycles;
 	float track_peaks_pending[MASTER_MIX_MAX_TRACKS];
-	uint64_t last_timestamp;
 
 	/* Control state (UI thread writes, audio thread reads). */
 	pthread_mutex_t ctrl_mutex;
@@ -76,17 +81,25 @@ struct master_mix {
 	 * plugin-owned bus source (OBS monitoring / routing path). */
 	struct master_mix_output *output;
 	char *output_device_id;
+	/* Outputs the UI thread swapped out; the audio thread destroys them on
+	 * its next block (see "Direct device output ownership" below). */
+	struct master_mix_retired_output *retired;
 	obs_source_t *source;
 
 	/* "Trim All Sources" mode: scales every routed source's volume by
 	 * the master gain, tracking per-source base volumes. Only touched
 	 * from the UI thread (dock callbacks + periodic sync). */
 	bool trim_mode;
-	struct trim_entry *trim_entries;
-	size_t trim_count;
-	size_t trim_cap;
+	struct master_mix_trim trim;
 	bool trim_updating;
 	uint64_t last_trim_sync;
+
+	/* Persisted pre-trim volumes (see master-mix-trim.h). Kept
+	 * separately from the live entries because those vanish when OBS
+	 * releases the sources at shutdown, while the journal is still
+	 * needed for the repair on the next start. */
+	struct master_mix_trim_journal journal;
+	bool journal_dirty;
 };
 
 static struct master_mix g_mix;
@@ -96,23 +109,138 @@ static struct master_mix g_mix;
  * flush the previous profile before loading the new one. */
 static char *g_profile_path = NULL;
 
+/* The trim journal repair only runs on the first settings load of a session:
+ * it fixes the scene file left behind by the *previous* session, and
+ * re-applying it on a later profile switch would overwrite volumes the user
+ * has changed since. */
+static bool g_journal_repair_pending = true;
+
 #define MASTER_MIX_SETTINGS_FILE "master-audio-mix.json"
+
+/* Dock status line
+ *
+ * Failures on the UI thread (a device that cannot be opened, settings that
+ * cannot be written, a journal entry that could not be repaired) used to end
+ * up in the OBS log only. They are also published as one line here, which the
+ * dock polls with the meters. The topic remembers where the current message
+ * came from, so a later success can clear exactly that error instead of
+ * hiding an unrelated one. */
+
+enum status_topic {
+	STATUS_TOPIC_NONE = 0,
+	STATUS_TOPIC_SAVE,
+	STATUS_TOPIC_DEVICE,
+	STATUS_TOPIC_TRIM,
+};
+
+static pthread_mutex_t g_status_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct master_mix_status g_status;
+static enum status_topic g_status_topic = STATUS_TOPIC_NONE;
+
+/* Drops the current message when it belongs to @p topic. */
+static void status_clear_topic(enum status_topic topic)
+{
+	pthread_mutex_lock(&g_status_mutex);
+	if (g_status_topic == topic) {
+		g_status.text[0] = '\0';
+		g_status_topic = STATUS_TOPIC_NONE;
+	}
+	pthread_mutex_unlock(&g_status_mutex);
+}
+
+/* Publishes a formatted message. The status buffer is fixed size on purpose:
+ * this runs on the UI thread at arbitrary points (including inside OBS' own
+ * signal emission), where an allocation could fail at the worst moment. */
+static void report_status(enum master_mix_status_kind kind,
+			  enum status_topic topic, const char *format, ...)
+{
+	va_list args;
+	va_start(args, format);
+
+	pthread_mutex_lock(&g_status_mutex);
+	g_status.kind = kind;
+	vsnprintf(g_status.text, sizeof(g_status.text), format, args);
+	g_status_topic = topic;
+	pthread_mutex_unlock(&g_status_mutex);
+
+	va_end(args);
+}
+
+/* Direct device output ownership
+ *
+ * The UI thread selects (and therefore replaces) the output, the audio
+ * thread is the only one that writes to it. Tearing an output down while
+ * the audio thread is inside master_mix_output_audio() would be a
+ * use-after-free - and, worse, would stop a WASAPI client or disconnect a
+ * PulseAudio stream under an active write.
+ *
+ * So the UI thread never destroys an output: it swaps the pointer under
+ * ctrl_mutex and hands the previous one to this list. The audio thread
+ * drains the list at the start of its next block, at which point nothing
+ * can be using those outputs any more. */
+
+struct master_mix_retired_output {
+	struct master_mix_output *output;
+	struct master_mix_retired_output *next;
+};
+
+/* Hand an output to the audio thread for disposal. UI thread only. */
+static void output_retire(struct master_mix *mix,
+			  struct master_mix_output *output)
+{
+	if (!output)
+		return;
+
+	struct master_mix_retired_output *node = bzalloc(sizeof(*node));
+	node->output = output;
+
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	node->next = mix->retired;
+	mix->retired = node;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+/* Destroys every retired output. Audio thread (or shutdown, after the raw
+ * audio callbacks have been detached). */
+static void take_retired_outputs(struct master_mix *mix)
+{
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	struct master_mix_retired_output *node = mix->retired;
+	mix->retired = NULL;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+
+	while (node) {
+		struct master_mix_retired_output *next = node->next;
+		master_mix_output_destroy(node->output);
+		bfree(node);
+		node = next;
+	}
+}
 
 /* Audio thread */
 
 static void finalise_master(struct master_mix *mix)
 {
 	const int channels = mix->channels;
-	const size_t frames = mix->last_frames ? mix->last_frames
-					       : mix->mix_frames;
+	const size_t frames = mix->cycles.frames ? mix->cycles.frames
+						: mix->mix_frames;
+
+	/* Dispose of outputs the UI thread replaced since the last block,
+	 * before taking the current one (see "Direct device output
+	 * ownership" above). */
+	take_retired_outputs(mix);
 
 	/* Read control state once per block. In Trim All Sources mode the
 	 * fader already acts on every source (the real mix), so the bus
 	 * itself must not apply the gain again - the meter then shows the
-	 * actual trimmed mix. */
+	 * actual trimmed mix. The output pointer is read under the same lock
+	 * as the gain: the UI thread only swaps it out and queues the old one
+	 * for this thread to free. */
 	float gain;
+	struct master_mix_output *output;
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	gain = mix->muted ? 0.0f : (mix->trim_mode ? 1.0f : mix->gain);
+	output = mix->output;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	float pre_peak = 0.0f;
@@ -137,15 +265,15 @@ static void finalise_master(struct master_mix *mix)
 	 * resampling happens inside the output; the gain above is already
 	 * applied. This runs on the OBS audio thread, like the reference
 	 * implementation. */
-	if (mix->output) {
+	if (output) {
 		struct obs_audio_data ad;
 		memset(&ad, 0, sizeof(ad));
 		for (int c = 0; c < channels; c++)
 			ad.data[c] =
 				(uint8_t *)(mix->bus + (size_t)c * frames);
 		ad.frames = (uint32_t)frames;
-		ad.timestamp = mix->last_timestamp;
-		master_mix_output_audio(mix->output, &ad);
+		ad.timestamp = mix->cycles.last_timestamp;
+		master_mix_output_audio(output, &ad);
 	}
 
 	/* Feed the mastered bus into OBS as an internal (private) source.
@@ -168,11 +296,10 @@ static void finalise_master(struct master_mix *mix)
 		 * OBS call add_audio_buffering() on every cycle ("adding 0
 		 * milliseconds of audio buffering (source: Master)"). */
 		oa.timestamp = master_mix_ts_source_timestamp(
-			mix->last_timestamp, frames, mix->sample_rate);
+			mix->cycles.last_timestamp, frames, mix->sample_rate);
 		obs_source_output_audio(mix->source, &oa);
 	}
 
-	mix->received = 0;
 }
 
 static void on_mix_audio(void *param, size_t mix_idx, struct audio_data *data)
@@ -183,63 +310,72 @@ static void on_mix_audio(void *param, size_t mix_idx, struct audio_data *data)
 		return;
 
 	const size_t frames = data->frames < mix->mix_frames
-				      ? data->frames
-				      : mix->mix_frames;
+			      ? data->frames
+			      : mix->mix_frames;
 	const int channels = mix->channels;
-
-	mix->last_frames = frames;
-	/* OBS invokes every connected mix callback once per audio cycle and
-	 * passes the very same block timestamp to all of them. Only a new
-	 * timestamp starts a new cycle - counting callbacks here would make
-	 * the stale-mix guard below fire inside one cycle and finalise (and
-	 * submit) the same block several times. */
-	if (data->timestamp != mix->last_timestamp)
-		mix->cycle++;
-	mix->seen_cycle[mix_idx] = mix->cycle;
-	mix->last_timestamp = data->timestamp;
 
 	float *dst = mix->mix_buffers[mix_idx];
 	const float peak = master_mix_dsp_capture(
 		dst, (const float *const *)data->data, channels, frames);
 	mix->track_peaks_pending[mix_idx] = peak;
 
-	mix->received |= (1u << mix_idx);
+	/* The tracker decides which cycle a block belongs to, when a cycle is
+	 * complete and which mixes count as silent (see master-mix-cycle.h). */
+	uint32_t silent = 0;
+	const bool complete = master_mix_cycle_add(
+		&mix->cycles, (unsigned)mix_idx, data->timestamp, frames, &silent);
 
-	/* Guard: if a mix callback stops firing (should not happen), do not
-	 * stall the bus forever - treat stale mixes as silent. */
-	if (mix->received != mix->expected_mask) {
-		for (size_t i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
-			if (mix->received & (1u << i))
-				continue;
-			if (mix->cycle - mix->seen_cycle[i] >= 2)
-				mix->received |= (1u << i);
-		}
+	/* A mix that missed two cycles in a row has no audio for this one:
+	 * clear its capture buffer, otherwise the last block it ever delivered
+	 * would stay in the sum (and in the track meter) forever. This runs
+	 * right when the silence is declared, so a block that still shows up
+	 * later in the same cycle simply captures over the cleared buffer. */
+	for (size_t i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		if (!(silent & (1u << i)))
+			continue;
+		memset(mix->mix_buffers[i], 0,
+		       (size_t)mix->channels * mix->mix_frames * sizeof(float));
+		mix->track_peaks_pending[i] = 0.0f;
 	}
 
-	if (mix->received == mix->expected_mask)
+	if (complete)
 		finalise_master(mix);
 }
 
-/* Trim All Sources */
+/* Trim All Sources
+ *
+ * The bookkeeping - which sources are scaled, their own fader values (the
+ * "base volumes") and the journal that carries those volumes across sessions
+ * - lives in master-mix-trim.c, which has no OBS dependency and is unit
+ * tested. What stays here is the OBS glue: enumerating sources, hooking their
+ * volume/destroy signals and applying the volumes. */
 
-struct trim_entry {
-	obs_source_t *source;
-	float base_volume;
-};
-
-static struct trim_entry *trim_find(struct master_mix *mix,
-				    obs_source_t *source)
+/* Resolves a tracked source to the name the journal stores. */
+static const char *trim_source_name(const void *source, void *context)
 {
-	for (size_t i = 0; i < mix->trim_count; i++)
-		if (mix->trim_entries[i].source == source)
-			return &mix->trim_entries[i];
-	return NULL;
+	UNUSED_PARAMETER(context);
+	return obs_source_get_name((const obs_source_t *)source);
 }
 
-/* Fired whenever a source's volume changes (synchronously, also from our
- * own obs_source_set_volume calls - which are guarded by trim_updating).
- * Keeps the base volume in sync so the user's individual faders stay the
- * source of truth. */
+/* Resolves a tracked source to the UUID that links it across sessions and
+ * renames (journal format v2). */
+static const char *trim_source_uuid(const void *source, void *context)
+{
+	UNUSED_PARAMETER(context);
+	return obs_source_get_uuid((const obs_source_t *)source);
+}
+
+/* Replaces the journal with a snapshot of the live trim entries. */
+static void trim_journal_capture(struct master_mix *mix)
+{
+	master_mix_journal_capture(&mix->journal, &mix->trim, trim_source_name,
+				   trim_source_uuid, NULL, mix->gain);
+}
+
+/* Fired whenever a source's volume changes (synchronously, also from our own
+ * obs_source_set_volume calls - which are guarded by trim_updating). Keeps the
+ * base volume in sync so the user's individual faders stay the source of
+ * truth. */
 static void trim_on_volume(void *param, calldata_t *cd)
 {
 	struct master_mix *mix = param;
@@ -247,31 +383,30 @@ static void trim_on_volume(void *param, calldata_t *cd)
 		return;
 
 	obs_source_t *source = calldata_ptr(cd, "source");
-	struct trim_entry *entry = trim_find(mix, source);
-	if (!entry)
+	const float volume = (float)calldata_float(cd, "volume");
+
+	/* ctrl_mutex is a leaf lock (never held across an OBS call), so taking
+	 * it inside OBS' own signal emission is safe. */
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const float gain = mix->gain;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+
+	if (!master_mix_trim_rebase(&mix->trim, source, volume, gain))
 		return;
 
-	const float volume = (float)calldata_float(cd, "volume");
-	if (mix->gain > 0.0f)
-		entry->base_volume = volume / mix->gain;
-	else
-		entry->base_volume = volume;
+	/* The journal on disk still carries the previous base volume. It is
+	 * refreshed by the next periodic sync (this runs inside OBS' own signal
+	 * emission, where writing files would be risky). */
+	mix->journal_dirty = true;
 }
 
-/* Fired right before a source is freed; drop the entry (the source's
- * signal handlers die with it). Never touch the source here. */
+/* Fired right before a source is freed; drop the entry (the source's signal
+ * handlers die with it). Never touch the source here. */
 static void trim_on_destroy(void *param, calldata_t *cd)
 {
 	struct master_mix *mix = param;
 	obs_source_t *source = calldata_ptr(cd, "source");
-	for (size_t i = 0; i < mix->trim_count; i++) {
-		if (mix->trim_entries[i].source != source)
-			continue;
-		memmove(&mix->trim_entries[i], &mix->trim_entries[i + 1],
-			(mix->trim_count - i - 1) * sizeof(struct trim_entry));
-		mix->trim_count--;
-		break;
-	}
+	master_mix_trim_remove(&mix->trim, source);
 }
 
 static bool trim_source_eligible(obs_source_t *source)
@@ -280,47 +415,51 @@ static bool trim_source_eligible(obs_source_t *source)
 		return false;
 	if ((obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) == 0)
 		return false;
-	/* Only sources that actually reach an output track belong to the
-	 * real mix (this also excludes our own bus source, which has
-	 * mixers = 0). */
+	/* Only sources that actually reach an output track belong to the real
+	 * mix (this also excludes our own bus source, which has mixers = 0). */
 	return obs_source_get_audio_mixers(source) != 0;
 }
 
 static void trim_apply_volume(struct master_mix *mix,
-			      struct trim_entry *entry)
+			      const struct master_mix_trim_entry *entry)
 {
-	const float volume = entry->base_volume * mix->gain;
+	const float volume = master_mix_trim_target(entry, mix->gain);
 	mix->trim_updating = true;
-	obs_source_set_volume(entry->source, volume);
+	obs_source_set_volume((obs_source_t *)entry->source, volume);
 	mix->trim_updating = false;
 }
 
-static void trim_ensure_cap(struct master_mix *mix, size_t need)
+/* Re-applies the current master gain to every source that is already tracked.
+ *
+ * trim_enum_cb scales a source exactly once, when it is discovered, so without
+ * this a gain change would leave every previously captured source at the
+ * volume the fader had back then - only sources found after the change would
+ * follow the fader.
+ *
+ * Every obs_source_set_volume() emits the synchronous "volume" signal, which
+ * trim_on_volume ignores while trim_updating is raised; the base volumes are
+ * therefore not rebased from our own writes. UI thread only (the entry array
+ * is not synchronised). */
+static void trim_apply_all(struct master_mix *mix)
 {
-	if (mix->trim_cap >= need)
-		return;
-	size_t cap = mix->trim_cap ? mix->trim_cap : 8;
-	while (cap < need)
-		cap *= 2;
-	mix->trim_entries =
-		brealloc(mix->trim_entries, cap * sizeof(struct trim_entry));
-	mix->trim_cap = cap;
+	const size_t count = master_mix_trim_count(&mix->trim);
+	for (size_t i = 0; i < count; i++)
+		trim_apply_volume(mix, master_mix_trim_at(&mix->trim, i));
 }
 
 static bool trim_enum_cb(void *param, obs_source_t *source)
 {
 	struct master_mix *mix = param;
-	if (trim_find(mix, source))
+	if (master_mix_trim_find(&mix->trim, source) >= 0)
 		return true;
 
 	if (!trim_source_eligible(source))
 		return true;
 
-	trim_ensure_cap(mix, mix->trim_count + 1);
-	struct trim_entry *entry = &mix->trim_entries[mix->trim_count++];
-	memset(entry, 0, sizeof(*entry));
-	entry->source = source;
-	entry->base_volume = obs_source_get_volume(source);
+	struct master_mix_trim_entry *entry = master_mix_trim_add(
+		&mix->trim, source, obs_source_get_volume(source));
+	if (!entry)
+		return true;
 
 	signal_handler_t *sh = obs_source_get_signal_handler(source);
 	if (sh) {
@@ -328,34 +467,44 @@ static bool trim_enum_cb(void *param, obs_source_t *source)
 		signal_handler_connect(sh, "destroy", trim_on_destroy, mix);
 	}
 
-	/* Bring a newly discovered source in line with the current trim.
-	 * (At enable time base_volume was captured before this, so the
-	 * first application is the trim taking effect.) */
+	/* Bring a newly discovered source in line with the current trim. (At
+	 * enable time base_volume was captured before this, so the first
+	 * application is the trim taking effect.) */
 	if (!close_float(mix->gain, 1.0f, 0.0001f))
 		trim_apply_volume(mix, entry);
+
+	mix->journal_dirty = true;
 	return true;
 }
 
-/* Adds new sources and drops entries whose source vanished or lost its
- * track routing. Called at most once per second from the UI thread. */
+/* Adds new sources and drops entries whose source vanished or lost its track
+ * routing. Called at most once per second from the UI thread. */
 static void trim_sync_sources(struct master_mix *mix)
 {
-	for (size_t i = mix->trim_count; i > 0; i--) {
-		struct trim_entry *entry = &mix->trim_entries[i - 1];
-		if (trim_source_eligible(entry->source))
+	size_t i = 0;
+	while (i < master_mix_trim_count(&mix->trim)) {
+		const struct master_mix_trim_entry *entry =
+			master_mix_trim_at(&mix->trim, i);
+		obs_source_t *source = (obs_source_t *)entry->source;
+
+		if (trim_source_eligible(source)) {
+			i++;
 			continue;
-		/* Source gone or no longer routed: drop the entry. */
-		signal_handler_t *sh =
-			obs_source_get_signal_handler(entry->source);
+		}
+
+		/* Source gone or no longer routed: drop the entry. The handlers
+		 * have to be disconnected explicitly, because the source may
+		 * outlive its routing. */
+		signal_handler_t *sh = obs_source_get_signal_handler(source);
 		if (sh) {
 			signal_handler_disconnect(sh, "volume", trim_on_volume,
 						  mix);
 			signal_handler_disconnect(sh, "destroy", trim_on_destroy,
 						  mix);
 		}
-		memmove(&mix->trim_entries[i - 1], &mix->trim_entries[i],
-			(mix->trim_count - i) * sizeof(struct trim_entry));
-		mix->trim_count--;
+		/* Removal moves the previous last entry to i, so the index must
+		 * not advance here. */
+		master_mix_trim_remove(&mix->trim, source);
 	}
 
 	obs_enum_sources(trim_enum_cb, mix);
@@ -371,14 +520,23 @@ static void trim_sync_if_due(struct master_mix *mix)
 		return;
 	mix->last_trim_sync = now;
 	trim_sync_sources(mix);
+
+	/* Keep the persisted journal close to the live state: OBS can save the
+	 * scene collection at any moment, and the repair on the next start
+	 * reads exactly this file. Writes stay bounded to one per second, and
+	 * only happen while trim mode is on. */
+	if (mix->journal_dirty)
+		master_mix_save_settings();
 }
 
 static void trim_clear(struct master_mix *mix)
 {
-	for (size_t i = mix->trim_count; i > 0; i--) {
-		struct trim_entry *entry = &mix->trim_entries[i - 1];
-		signal_handler_t *sh =
-			obs_source_get_signal_handler(entry->source);
+	const size_t count = master_mix_trim_count(&mix->trim);
+	for (size_t i = 0; i < count; i++) {
+		const struct master_mix_trim_entry *entry =
+			master_mix_trim_at(&mix->trim, i);
+		signal_handler_t *sh = obs_source_get_signal_handler(
+			(obs_source_t *)entry->source);
 		if (sh) {
 			signal_handler_disconnect(sh, "volume", trim_on_volume,
 						  mix);
@@ -386,8 +544,218 @@ static void trim_clear(struct master_mix *mix)
 						  mix);
 		}
 	}
-	mix->trim_count = 0;
+	master_mix_trim_clear(&mix->trim);
 	mix->last_trim_sync = 0;
+}
+
+/* Restores every trimmed source to its base volume, drops the entries and
+ * leaves trim mode off. The persisted journal is deliberately left alone: the
+ * scene file OBS already wrote still contains the trimmed volumes, so the next
+ * start needs it to repair them. Must only be called from the UI thread. */
+static void trim_restore_all(struct master_mix *mix)
+{
+	const size_t count = master_mix_trim_count(&mix->trim);
+	if (count > 0) {
+		mix->trim_updating = true;
+		for (size_t i = 0; i < count; i++) {
+			const struct master_mix_trim_entry *entry =
+				master_mix_trim_at(&mix->trim, i);
+			obs_source_set_volume((obs_source_t *)entry->source,
+					      entry->base_volume);
+		}
+		mix->trim_updating = false;
+	}
+
+	mix->trim_mode = false;
+	trim_clear(mix);
+}
+
+/* Serialises the journal into the profile settings. */
+static void trim_journal_write(obs_data_t *data, const struct master_mix *mix)
+{
+	obs_data_t *trim = obs_data_create();
+	/* Format marker for the reader (and for anybody inspecting the file):
+	 * v2 entries carry the source UUID next to the name. */
+	obs_data_set_int(trim, "version", MASTER_MIX_TRIM_JOURNAL_VERSION);
+	obs_data_set_bool(trim, "active", mix->journal.active);
+	/* The mode itself. With journal data present but the mode off, the
+	 * previous session ended cleanly (its exit restores the faders itself)
+	 * or the journal could not be applied yet, so only the volumes are
+	 * repaired and the mode stays off. */
+	obs_data_set_bool(trim, "enabled", mix->trim_mode);
+	obs_data_set_double(trim, "gain", (double)mix->journal.gain);
+
+	obs_data_array_t *sources = obs_data_array_create();
+	for (size_t i = 0; i < mix->journal.count; i++) {
+		const struct master_mix_trim_journal_entry *entry =
+			&mix->journal.entries[i];
+		obs_data_t *item = obs_data_create();
+		/* Empty for an entry that could not be resolved to a UUID (a
+		 * source without one, or a v1 entry loaded from an older file);
+		 * repair then falls back to the name. */
+		obs_data_set_string(item, "uuid",
+				    entry->uuid ? entry->uuid : "");
+		obs_data_set_string(item, "name", entry->name);
+		obs_data_set_double(item, "volume", (double)entry->volume);
+		/* Persisted so a source that is missing for several starts
+		 * finally expires instead of lingering in the profile. */
+		obs_data_set_int(item, "misses", (long long)entry->misses);
+		obs_data_array_push_back(sources, item);
+		obs_data_release(item);
+	}
+	obs_data_set_array(trim, "sources", sources);
+	obs_data_array_release(sources);
+
+	obs_data_set_obj(data, "trim", trim);
+	obs_data_release(trim);
+}
+
+/* Reads a journal back from the settings into memory (the repair happens
+ * separately, in trim_journal_repair). */
+static void trim_journal_load(struct master_mix *mix, obs_data_t *trim)
+{
+	master_mix_journal_clear(&mix->journal);
+	mix->journal.gain = (float)obs_data_get_double(trim, "gain");
+
+	obs_data_array_t *sources = obs_data_get_array(trim, "sources");
+	if (!sources)
+		return;
+
+	for (size_t i = 0; i < obs_data_array_count(sources); i++) {
+		obs_data_t *item = obs_data_array_item(sources, i);
+		/* A v1 file has no "uuid" field, so this is an empty string and
+		 * the entry stays name-matched. add_with_uuid() rejects a UUID or
+		 * name that is already journaled, so a hand edited or duplicated
+		 * entry cannot be applied twice. */
+		if (master_mix_journal_add_with_uuid(
+			    &mix->journal, obs_data_get_string(item, "uuid"),
+			    obs_data_get_string(item, "name"),
+			    (float)obs_data_get_double(item, "volume"))) {
+			const long long misses =
+				obs_data_get_int(item, "misses");
+			if (misses > 0) {
+				mix->journal.entries[mix->journal.count - 1]
+					.misses = (unsigned)misses >
+							  MASTER_MIX_JOURNAL_MAX_MISSES
+						  ? MASTER_MIX_JOURNAL_MAX_MISSES
+						  : (unsigned)misses;
+			}
+		}
+		obs_data_release(item);
+	}
+	obs_data_array_release(sources);
+}
+
+/* Counts a journal entry the repair could not use and retires it once it has
+ * been unmatched for MASTER_MIX_JOURNAL_MAX_MISSES starts. Returns true when
+ * the entry was dropped. */
+static bool trim_journal_miss(struct master_mix *mix, size_t index)
+{
+	const struct master_mix_trim_journal_entry *entry =
+		&mix->journal.entries[index];
+
+	/* The counter is persisted with the journal, so the next start
+	 * continues counting instead of starting over. */
+	mix->journal_dirty = true;
+
+	if (!master_mix_journal_note_miss(&mix->journal, index)) {
+		blog(LOG_INFO,
+		     "[Master Audio Mix] trim journal: no audio source for "
+		     "'%s' (miss %u of %d), keeping its stored volume %.2f "
+		     "for a later start",
+		     entry->name, entry->misses, MASTER_MIX_JOURNAL_MAX_MISSES,
+		     (double)entry->volume);
+		return false;
+	}
+
+	blog(LOG_WARNING,
+	     "[Master Audio Mix] trim journal: no audio source for '%s' in "
+	     "%d start(s), dropping its stored volume %.2f - a renamed or "
+	     "deleted source must not hand its volume to a source that takes "
+	     "the name later",
+	     entry->name, MASTER_MIX_JOURNAL_MAX_MISSES,
+	     (double)entry->volume);
+	master_mix_journal_remove(&mix->journal, index);
+	return true;
+}
+
+/* Puts the pre-trim volumes back after a session that ended while trimming.
+ * Returns how many sources were repaired.
+ *
+ * A v2 entry is matched by the source UUID, so renaming a source between two
+ * sessions no longer loses its volume. Only an entry *without* a UUID (one
+ * written by format v1) falls back to the name; a v2 entry whose UUID is gone
+ * is counted as missing instead, because a different source that took the old
+ * name must not inherit a stranger's volume. Missing entries are kept for a
+ * later start (the source may just live in another scene collection) and
+ * dropped after MASTER_MIX_JOURNAL_MAX_MISSES starts. Nothing here is
+ * silent - every entry that cannot be applied is logged with its name, and a
+ * summary is published for the dock. UI thread only. */
+static int trim_journal_repair(struct master_mix *mix)
+{
+	int repaired = 0;
+	int kept = 0;
+	int expired = 0;
+	const size_t total = mix->journal.count;
+
+	size_t i = 0;
+	while (i < mix->journal.count) {
+		const struct master_mix_trim_journal_entry *entry =
+			&mix->journal.entries[i];
+		const bool has_uuid = entry->uuid && *entry->uuid;
+
+		/* The UUID survives a rename and is persisted in the scene
+		 * collection, so it is the primary link. */
+		obs_source_t *source =
+			has_uuid ? obs_get_source_by_uuid(entry->uuid) : NULL;
+		/* Legacy entries have nothing else to go by. */
+		if (!source && !has_uuid)
+			source = obs_get_source_by_name(entry->name);
+
+		if (source &&
+		    (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO)) {
+			obs_source_set_volume(source, entry->volume);
+			repaired++;
+			obs_source_release(source);
+			/* Retire exactly this entry; removal moves the last
+			 * entry into its slot, so the index stays where it is. */
+			master_mix_journal_remove(&mix->journal, i);
+			continue;
+		}
+		if (source)
+			obs_source_release(source);
+
+		/* Name not found, or what carries it can never take a volume.
+		 * Keep the entry unless it has been missing for too long. */
+		if (trim_journal_miss(mix, i))
+			expired++;
+		else
+			kept++;
+		i++;
+	}
+
+	blog(LOG_INFO,
+	     "[Master Audio Mix] trim journal: repaired %d of %d source "
+	     "volume(s) left trimmed by the previous session (fader was %.2f, "
+	     "%d entry(ies) kept, %d dropped after %d miss(es))",
+	     repaired, (int)total, (double)mix->journal.gain, kept, expired,
+	     MASTER_MIX_JOURNAL_MAX_MISSES);
+
+	/* Why the faders moved on startup, or why some of them did not come
+	 * back, belongs in the dock - not only in the log. */
+		if (expired > 0 || kept > 0) {
+		report_status(MASTER_MIX_STATUS_WARNING, STATUS_TOPIC_TRIM,
+			      "Trim journal: restored %d of %d source volume(s); "
+			      "%d kept for a later start, %d dropped",
+			      repaired, (int)total, kept, expired);
+	} else if (repaired > 0) {
+		report_status(MASTER_MIX_STATUS_INFO, STATUS_TOPIC_TRIM,
+			      "Trim journal: restored %d source volume(s) from "
+			      "the previous session",
+			      repaired);
+	}
+
+	return repaired;
 }
 
 /* Public API */
@@ -409,7 +777,7 @@ bool master_mix_init(void)
 	mix->channels = (int)get_audio_channels(ai.speakers);
 	mix->mix_frames = AUDIO_OUTPUT_FRAMES;
 	mix->gain = 1.0f;
-	mix->expected_mask = (1u << MASTER_MIX_MAX_TRACKS) - 1;
+	master_mix_cycle_reset(&mix->cycles, MASTER_MIX_MAX_TRACKS);
 
 	if (mix->channels <= 0 || mix->channels > MAX_AUDIO_CHANNELS) {
 		blog(LOG_ERROR, "[Master Audio Mix] unsupported speaker layout");
@@ -485,21 +853,28 @@ void master_mix_shutdown(void)
 		return;
 	mix->active = false;
 
-	/* Release trim entries (no restore at shutdown). */
-	trim_clear(mix);
-	bfree(mix->trim_entries);
-	mix->trim_entries = NULL;
-	mix->trim_count = mix->trim_cap = 0;
+	/* Put the individual faders back while the entries still exist.
+	 * Leaving them scaled turns the trimmed volumes into the user's
+	 * fader values for anything that reads them afterwards. The scene
+	 * collection OBS already wrote is repaired from the trim journal on
+	 * the next start (the journal itself is freed below, not written). */
+	trim_restore_all(mix);
+	master_mix_trim_free(&mix->trim);
+	master_mix_journal_free(&mix->journal);
 
 	/* Detach from the audio output before freeing anything, so no
 	 * callback can touch the buffers we are about to release. */
 	for (size_t i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		obs_remove_raw_audio_callback(i, on_mix_audio, mix);
 
+	/* Detached above, so no audio callback can be inside an output any
+	 * more: the current one and everything the UI thread retired can be
+	 * torn down here. */
 	if (mix->output) {
 		master_mix_output_destroy(mix->output);
 		mix->output = NULL;
 	}
+	take_retired_outputs(mix);
 	bfree(mix->output_device_id);
 	mix->output_device_id = NULL;
 
@@ -537,9 +912,13 @@ void master_mix_set_gain(float gain)
 	mix->gain = gain;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
-	/* In trim mode the fader drives every source. */
-	if (mix->trim_mode)
-		trim_sync_sources(mix); /* picks up new sources too */
+	/* In trim mode the fader drives every source: rescale the sources that
+	 * are already tracked, then pick up any that appeared since the last
+	 * sync (trim_sync_sources applies the gain to those while adding). */
+	if (mix->trim_mode) {
+		trim_apply_all(mix);
+		trim_sync_sources(mix);
+	}
 }
 
 float master_mix_get_gain(void)
@@ -618,18 +997,40 @@ void master_mix_set_output_device(const char *device_id)
 	bfree(mix->output_device_id);
 	mix->output_device_id = bstrdup(want);
 
-	master_mix_output_destroy(mix->output);
-	mix->output = NULL;
-
+	/* Create first, then swap once: the audio thread never sees a NULL
+	 * gap, and it keeps writing to the previous output until its next
+	 * block. That output is destroyed by the audio thread, not here - it
+	 * may still be in the middle of a write.
+	 *
+	 * Creating the output also opens the device, which can take a long
+	 * time - deliberately here on the UI thread, never in the audio
+	 * callback (see master-mix-output.h). */
+	struct master_mix_output *next = NULL;
 	if (strlen(want)) {
-		mix->output = master_mix_output_create(want);
-		if (!mix->output) {
+		next = master_mix_output_create(want);
+		if (!next) {
 			blog(LOG_WARNING,
 			     "[Master Audio Mix] failed to create device "
 			     "output for '%s'",
 			     want);
+			report_status(MASTER_MIX_STATUS_ERROR, STATUS_TOPIC_DEVICE,
+				      "Could not open the output device '%s'. Check "
+				      "that it is still connected, then select it "
+				      "again to retry",
+				      want);
+		} else {
+			/* The previous failure was about a device; a device
+			 * that opened now makes that message stale. */
+			status_clear_topic(STATUS_TOPIC_DEVICE);
 		}
 	}
+
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	struct master_mix_output *previous = mix->output;
+	mix->output = next;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+
+	output_retire(mix, previous);
 }
 
 const char *master_mix_get_output_device(void)
@@ -649,19 +1050,31 @@ void master_mix_set_trim_mode(bool enabled)
 		/* Capture the current volumes as bases and let the fader take
 		 * effect (trim_enum_cb applies base * gain on add). */
 		trim_sync_sources(mix);
+
+		/* The journal has to be on disk before OBS can save a scene
+		 * with the trimmed volumes, so write it right away instead of
+		 * waiting for the periodic sync (save_settings captures it). */
+		master_mix_save_settings();
+
+		const int tracked = (int)master_mix_trim_count(&mix->trim);
 		blog(LOG_INFO,
 		     "[Master Audio Mix] trim all sources enabled "
 		     "(%d source(s), gain %.2f)",
-		     (int)mix->trim_count, mix->gain);
+		     tracked, mix->gain);
+		/* Silently doing nothing is the worst outcome of the switch: say
+		 * so where the user is looking. */
+		if (tracked == 0)
+			report_status(MASTER_MIX_STATUS_WARNING,
+				      STATUS_TOPIC_TRIM,
+				      "Trim All Sources is on, but no audio "
+				      "source is routed to an output track yet");
 	} else {
-		/* Undo the trim: restore each source to its base volume, then
-		 * drop the entries. */
-		mix->trim_updating = true;
-		for (size_t i = 0; i < mix->trim_count; i++)
-			obs_source_set_volume(mix->trim_entries[i].source,
-					      mix->trim_entries[i].base_volume);
-		mix->trim_updating = false;
-		trim_clear(mix);
+		/* A deliberate disable restores the faders, so the journal is
+		 * no longer needed - clear it and persist that. */
+		trim_restore_all(mix);
+		master_mix_journal_clear(&mix->journal);
+		status_clear_topic(STATUS_TOPIC_TRIM);
+		master_mix_save_settings();
 		blog(LOG_INFO,
 		     "[Master Audio Mix] trim all sources disabled "
 		     "(volumes restored)");
@@ -671,6 +1084,21 @@ void master_mix_set_trim_mode(bool enabled)
 bool master_mix_get_trim_mode(void)
 {
 	return g_mix.trim_mode;
+}
+
+void master_mix_restore_trim_volumes(void)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || !mix->trim_mode)
+		return;
+
+	/* Best effort only: OBS has already written the scene collection by
+	 * the time this runs, so what actually fixes the saved volumes is the
+	 * journal repair on the next start. The journal is therefore kept. */
+	trim_restore_all(mix);
+	blog(LOG_INFO,
+	     "[Master Audio Mix] trim all sources restored in memory "
+	     "(saved scene volumes are repaired on the next start)");
 }
 
 bool master_mix_has_source(void)
@@ -691,6 +1119,35 @@ void master_mix_get_levels(struct master_mix_levels *out)
 	pthread_mutex_lock(&mix->levels_mutex);
 	*out = mix->levels;
 	pthread_mutex_unlock(&mix->levels_mutex);
+}
+
+void master_mix_report_status(enum master_mix_status_kind kind,
+			      const char *message)
+{
+	if (!message || !*message)
+		return;
+	report_status(kind, STATUS_TOPIC_NONE, "%s", message);
+}
+
+void master_mix_clear_status(void)
+{
+	pthread_mutex_lock(&g_status_mutex);
+	g_status.kind = MASTER_MIX_STATUS_INFO;
+	g_status.text[0] = '\0';
+	g_status_topic = STATUS_TOPIC_NONE;
+	pthread_mutex_unlock(&g_status_mutex);
+}
+
+bool master_mix_get_status(struct master_mix_status *out)
+{
+	if (!out)
+		return false;
+
+	pthread_mutex_lock(&g_status_mutex);
+	*out = g_status;
+	pthread_mutex_unlock(&g_status_mutex);
+
+	return out->text[0] != '\0';
 }
 
 /* Settings persistence (per OBS profile) */
@@ -752,10 +1209,29 @@ void master_mix_save_settings(void)
 	obs_data_set_string(data, "output_device",
 			    mix->output_device_id ? mix->output_device_id : "");
 
-	if (!obs_data_save_json_safe(data, file, "tmp", "bak")) {
+	/* While trim mode is on, the journal follows the live entries (the
+	 * user may have moved a source fader since the last write). Once the
+	 * entries are gone - OBS releases the sources before the exit event -
+	 * the last snapshot is kept: it is exactly what the next start needs,
+	 * and rebuilding it from nothing would erase the repair data. */
+	if (mix->trim_mode && master_mix_trim_count(&mix->trim) > 0)
+		trim_journal_capture(mix);
+	trim_journal_write(data, mix);
+
+	if (obs_data_save_json_safe(data, file, "tmp", "bak")) {
+		/* The journal on disk matches the live state again, so the
+		 * periodic sync does not have to write another file. */
+		mix->journal_dirty = false;
+		status_clear_topic(STATUS_TOPIC_SAVE);
+	} else {
 		blog(LOG_WARNING,
 		     "[Master Audio Mix] failed to save settings to '%s'",
 		     file);
+		report_status(MASTER_MIX_STATUS_ERROR, STATUS_TOPIC_SAVE,
+			      "Settings could not be saved to '%s'; the master "
+			      "fader and the trim journal will not survive a "
+			      "restart",
+			      file);
 	}
 
 	obs_data_release(data);
@@ -794,10 +1270,86 @@ void master_mix_load_settings(void)
 	const bool monitoring = obs_data_get_bool(data, "monitoring");
 	const char *device = obs_data_get_string(data, "output_device");
 
+	/* The first load of a session is the one that repairs what a session
+	 * which ended while trimming left in the scene collection; every later
+	 * load is a profile switch, which must not re-apply anything. */
+	const bool first_load = g_journal_repair_pending;
+	g_journal_repair_pending = false;
+
+	/* A profile switch while the trim is live: the tracked base volumes
+	 * belong to the profile being left, the journal below to the one being
+	 * entered. Keeping the mode on would leave every source scaled under a
+	 * journal that does not describe it (and with the master bus gain
+	 * still bypassed), and the next save would write those foreign volumes
+	 * into the new profile. Undo it before anything else touches the
+	 * sources; the old profile keeps its journal on disk for a session
+	 * that ended trimmed. */
+	if (master_mix_trim_should_restore_on_profile_switch(first_load,
+							     mix->trim_mode)) {
+		const size_t live = master_mix_trim_count(&mix->trim);
+		trim_restore_all(mix);
+		blog(LOG_INFO,
+		     "[Master Audio Mix] trim all sources: profile switch, "
+		     "restored the faders of %d source(s)",
+		     (int)live);
+	}
+
 	master_mix_set_gain(gain);
 	master_mix_set_muted(muted);
 	master_mix_set_monitoring(monitoring);
 	master_mix_set_output_device(device && *device ? device : "");
+
+	/* Adopt the journal of the profile that was just loaded: the one in
+	 * memory may belong to the profile we switched away from, and writing
+	 * it back would leak one profile's volumes into another.
+	 *
+	 * On the first load of a session the journal is also *applied*: a
+	 * session that ended while "Trim All Sources" was active left the
+	 * scaled volumes in the scene collection (OBS writes it before the
+	 * exit event), and this is what puts the user's own faders back. A
+	 * later profile switch must not re-apply an old journal over volumes
+	 * the user has changed since. */
+	bool was_trimming = false;
+	obs_data_t *trim = obs_data_get_obj(data, "trim");
+	if (trim) {
+		was_trimming = obs_data_get_bool(trim, "enabled");
+		if (obs_data_get_bool(trim, "active"))
+			trim_journal_load(mix, trim);
+		else
+			master_mix_journal_clear(&mix->journal);
+		obs_data_release(trim);
+	} else {
+		/* No journal in this profile (pre-journal version, new
+		 * profile, or trim was never used). */
+		master_mix_journal_clear(&mix->journal);
+	}
+	/* Whatever the previous profile left dirty no longer applies. */
+	mix->journal_dirty = false;
+
+	bool journal_applied = false;
+	if (first_load && mix->journal.active) {
+		const size_t pending = mix->journal.count;
+		trim_journal_repair(mix);
+		/* Every journaled volume is back: nothing left to apply. */
+		journal_applied = pending > 0 && mix->journal.count == 0;
+	}
+
+	/* Resume the mode the previous session died in - but only when the
+	 * whole journal was applied. Re-entering the mode captures the current
+	 * volumes as the new base volumes, so a source that is still scaled
+	 * (missing from this scene collection, or not created yet) would turn
+	 * its trimmed volume into the user's fader value and the kept entry
+	 * could never repair it. With entries left over the mode stays off and
+	 * the next start tries again. The rule itself lives in
+	 * master_mix-trim.c so it is unit-tested. */
+	if (master_mix_trim_should_resume(first_load, was_trimming,
+					  journal_applied))
+		master_mix_set_trim_mode(true);
+	else if (journal_applied)
+		/* Retire the applied journal on disk too: leaving it there would
+		 * replay these volumes over whatever the user sets before the
+		 * next clean exit. */
+		master_mix_save_settings();
 
 	blog(LOG_INFO,
 	     "[Master Audio Mix] settings restored for profile '%s' "

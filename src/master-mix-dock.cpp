@@ -205,12 +205,17 @@ private:
 	QComboBox *m_deviceCombo = nullptr;
 	QCheckBox *m_trimCheck = nullptr;
 	QLabel *m_trimWarning = nullptr;
+	QLabel *m_statusLabel = nullptr;
+	QPushButton *m_statusClose = nullptr;
 	QLabel *m_clipLabel = nullptr;
 	QPushButton *m_resetButton = nullptr;
 	QTimer *m_timer = nullptr;
 	QTimer *m_saveTimer = nullptr;
 
 	bool m_clipLatched = false;
+	/* Text currently shown in the status line, so the 30 Hz poll only
+	 * touches the widget when the core actually reported something new. */
+	QString m_statusText;
 	/* Throttles the 30 Hz refresh loop down to one track-name poll per
 	 * second (names are edited in OBS' settings, not here). */
 	int m_labelTick = 0;
@@ -291,6 +296,24 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		"color: #f0a020; font-weight: bold; font-size: 10px;");
 	m_trimWarning->setVisible(false);
 
+	/* One-line status for failures that used to end up in the OBS log only
+	 * (device could not be opened, settings could not be saved, trim
+	 * journal could not be applied completely). Dismissible, because a
+	 * stale message is worse than none. */
+	auto *statusRow = new QHBoxLayout;
+	statusRow->setSpacing(4);
+	m_statusLabel = new QLabel(this);
+	m_statusLabel->setWordWrap(true);
+	m_statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	m_statusLabel->setVisible(false);
+	statusRow->addWidget(m_statusLabel, 1);
+	m_statusClose = new QPushButton(QStringLiteral("X"), this);
+	m_statusClose->setFixedWidth(22);
+	m_statusClose->setToolTip(
+		obs_module_text("MasterAudioMix.StatusDismiss"));
+	m_statusClose->setVisible(false);
+	statusRow->addWidget(m_statusClose, 0, Qt::AlignTop);
+
 	/* Clip + reset row. */
 	auto *clipRow = new QHBoxLayout;
 	m_clipLabel = new QLabel(
@@ -331,6 +354,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	root->addLayout(deviceRow);
 	root->addWidget(m_trimCheck);
 	root->addWidget(m_trimWarning);
+	root->addLayout(statusRow);
 	root->addLayout(clipRow);
 	root->addStretch(0);
 
@@ -368,6 +392,8 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		m_clipLabel->setVisible(false);
 		master_mix_reset_peak_hold();
 	});
+	connect(m_statusClose, &QPushButton::clicked, this,
+		[]() { master_mix_clear_status(); });
 
 	/* Initial state from the core.
 	 *
@@ -434,6 +460,35 @@ void MasterMixDock::refresh()
 		m_labelTick = 0;
 		refreshTrackLabels();
 	}
+
+	/* Status line. Polled with the meters (instead of only on a signal), so
+	 * a message reported before the dock existed - during settings load or
+	 * the first device open - is shown as well. */
+	struct master_mix_status status;
+	if (master_mix_get_status(&status)) {
+		const QString text = QString::fromUtf8(status.text);
+		if (text != m_statusText) {
+			m_statusText = text;
+			m_statusLabel->setText(text);
+			const char *colour =
+				status.kind == MASTER_MIX_STATUS_ERROR
+					? "#ff5c5c"
+					: status.kind == MASTER_MIX_STATUS_WARNING
+						  ? "#f0a020"
+						  : "#8ab4f8";
+			m_statusLabel->setStyleSheet(
+				QString("color: %1; font-weight: bold;")
+					.arg(colour));
+		}
+		m_statusLabel->setVisible(true);
+		m_statusClose->setVisible(true);
+	} else if (!m_statusText.isEmpty()) {
+		/* Dismissed or cleared by the core. */
+		m_statusText.clear();
+		m_statusLabel->clear();
+		m_statusLabel->setVisible(false);
+		m_statusClose->setVisible(false);
+	}
 }
 
 /* OBS stores the per-track names in the profile config
@@ -445,7 +500,11 @@ static QString obsTrackName(int index)
 	if (!config)
 		return QString();
 
-	char key[16];
+	/* OBS spells the keys "Track1Name" .. "Track6Name". The array is
+	 * sized for anything an int can produce ("Track" + 11 digits +
+	 * "Name" + NUL = 21), so the snprintf cannot be truncated and the
+	 * file stays clean under -Wformat-truncation / -Werror. */
+	char key[24];
 	snprintf(key, sizeof(key), "Track%dName", index + 1);
 
 	const char *name = config_get_string(config, "AdvOut", key);

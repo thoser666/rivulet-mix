@@ -1,0 +1,62 @@
+# Unit tests on Linux, without the OBS SDK.
+#
+# src/master-mix-dsp.c, src/master-mix-ts.h, src/master-mix-cycle.c and
+# src/master-mix-trim.c have no OBS dependency, so the CTest suites build and
+# run on a plain Ubuntu runner: no OBS SDK download, no Qt, no plugin build.
+# The plugin itself is built by msvc-build.yml (Windows, OBS SDK) and
+# linux-plugin-build.yml (Linux, libobs-dev - the only job that compiles
+# src/master-mix-output-pulse.c).
+#
+# The matrix runs the same suites three ways: plain with -Werror, under
+# ThreadSanitizer (races), and under AddressSanitizer + UndefinedBehaviorSanitizer
+# (memory errors and UB), so a regression in the extracted bus/trim logic fails
+# CI instead of only showing up in a live OBS session.
+
+name: Linux Unit Tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master, develop]
+    paths-ignore: ['**.md']
+  pull_request:
+    branches: [main, master, develop]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: plain
+            cmake_args: -DMASTER_MIX_TESTS_WERROR=ON
+          - name: tsan
+            cmake_args: -DMASTER_MIX_TESTS_WERROR=ON -DMASTER_MIX_TESTS_SANITIZE=thread
+          - name: asan-ubsan
+            cmake_args: -DMASTER_MIX_TESTS_WERROR=ON -DMASTER_MIX_TESTS_SANITIZE=address,undefined
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure (tests only, no OBS SDK)
+        run: >
+          cmake -S . -B build
+          -DMASTER_MIX_BUILD_TESTS=ON
+          ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Run tests
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+          ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build --output-on-failure
