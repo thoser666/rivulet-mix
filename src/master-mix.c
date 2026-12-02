@@ -561,21 +561,26 @@ static void trim_clear(struct master_mix *mix)
 	mix->last_trim_sync = 0;
 }
 
+/* The write master_mix_trim_restore_bases() performs: the user's own volume.
+ * It runs inside trim_updating, which keeps trim_on_volume from rebasing the
+ * base volume on our own write. */
+static void trim_set_base_volume(const void *source, float volume,
+				 void *context)
+{
+	UNUSED_PARAMETER(context);
+	obs_source_set_volume((obs_source_t *)source, volume);
+}
+
 /* Restores every trimmed source to its base volume, drops the entries and
  * leaves trim mode off. The persisted journal is deliberately left alone: the
  * scene file OBS already wrote still contains the trimmed volumes, so the next
  * start needs it to repair them. Must only be called from the UI thread. */
 static void trim_restore_all(struct master_mix *mix)
 {
-	const size_t count = master_mix_trim_count(&mix->trim);
-	if (count > 0) {
+	if (master_mix_trim_count(&mix->trim) > 0) {
 		mix->trim_updating = true;
-		for (size_t i = 0; i < count; i++) {
-			const struct master_mix_trim_entry *entry =
-				master_mix_trim_at(&mix->trim, i);
-			obs_source_set_volume((obs_source_t *)entry->source,
-					      entry->base_volume);
-		}
+		master_mix_trim_restore_bases(&mix->trim, trim_set_base_volume,
+					      NULL);
 		mix->trim_updating = false;
 	}
 
@@ -1119,6 +1124,37 @@ void master_mix_restore_trim_volumes(void)
 	blog(LOG_INFO,
 	     "[Master Audio Mix] trim all sources restored in memory "
 	     "(saved scene volumes are repaired on the next start)");
+}
+
+void master_mix_prepare_scene_collection_switch(void)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || !mix->trim_mode)
+		return;
+
+	/* OBS announces the switch and saves the outgoing collection right
+	 * afterwards (ChangeSceneCollection: OnEvent(CHANGING), then
+	 * SaveProjectNow), so this is the last moment at which that file can
+	 * still be written with the user's own volumes. Restoring here is what
+	 * fixes the volumes in it; a journal repair on the next start could
+	 * only do it for the sources the next start happens to load.
+	 *
+	 * The mode ends with the collection, exactly like on a profile switch:
+	 * the tracked base volumes belong to sources the switch destroys. The
+	 * journal is cleared for the same reason - its entries describe those
+	 * sources, and after the restore there is nothing left for them to
+	 * repair. Keeping them would apply a stale snapshot over faders the
+	 * user may move in the next collection. */
+	const size_t live = master_mix_trim_count(&mix->trim);
+	trim_restore_all(mix);
+	master_mix_journal_clear(&mix->journal);
+	mix->journal_dirty = false;
+	master_mix_save_settings();
+
+	blog(LOG_INFO,
+	     "[Master Audio Mix] trim all sources: scene collection switch, "
+	     "restored the faders of %d source(s)",
+	     (int)live);
 }
 
 bool master_mix_has_source(void)

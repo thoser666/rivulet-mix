@@ -356,6 +356,31 @@ size_t master_mix_journal_capture(struct master_mix_trim_journal *journal,
 	return journal->count;
 }
 
+/* Undo
+ *
+ * A scene-collection switch destroys every tracked source, and OBS writes the
+ * outgoing collection right after it announced the switch
+ * (OBSBasic_SceneCollections::ChangeSceneCollection: OnEvent(CHANGING), then
+ * SaveProjectNow). Putting the base volumes back at that point is therefore
+ * the only way the file can still be saved with the user's own faders: after
+ * the save, only the journal repair on a later start could undo the scaling -
+ * and the journal holds one profile's worth of entries, not one collection's.
+ */
+
+size_t master_mix_trim_restore_bases(const struct master_mix_trim *trim,
+				     master_mix_trim_apply_fn apply,
+				     void *context)
+{
+	if (!trim || !apply)
+		return 0;
+
+	for (size_t i = 0; i < trim->count; i++)
+		apply(trim->entries[i].source, trim->entries[i].base_volume,
+		      context);
+
+	return trim->count;
+}
+
 /* Load policy
  *
  * Both decisions are pure functions of what the load found, so the two edge

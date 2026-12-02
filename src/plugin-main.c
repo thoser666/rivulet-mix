@@ -61,6 +61,19 @@ static void frontend_event(enum obs_frontend_event event, void *private_data)
 		master_mix_load_settings();
 		master_mix_dock_refresh();
 		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
+		/* Fired while the outgoing collection is still loaded and before
+		 * OBS writes it: the only moment the trimmed volumes can be put
+		 * back into that file. See
+		 * master_mix_prepare_scene_collection_switch(). */
+		master_mix_prepare_scene_collection_switch();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+		/* The switch ended the trim mode (its sources are gone), so let
+		 * the dock show that instead of a checked box for a mode that is
+		 * no longer active. */
+		master_mix_dock_refresh();
+		break;
 	case OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN:
 		/* Last point where the scene sources still exist - OBS
 		 * releases them right after this event. Flush the trim journal
