@@ -45,6 +45,13 @@
   the portable zip and the installer on a GitHub release. Pre-release tags
   (`v1.1.0-rc1`) are marked as pre-releases; only tags publish, the branch jobs
   upload a workflow artifact.
+- **Hand-written release notes** (`.github/release-notes-template.md`,
+  `.github/workflows/release.yml`): a release body is no longer the generated
+  commit list. A maintained template carries the parts every version shares
+  (downloads, requirements, install, notes), and the job fills in the version,
+  the SHA-256 checksums of the built installer and zip and the version's own
+  `## <version>` section from `CHANGELOG.md`. A tag whose version has no
+  changelog section fails instead of publishing notes without content.
 
 ### Fixed
 

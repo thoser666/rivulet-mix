@@ -134,6 +134,53 @@ jobs:
             if ((Get-Item $file).Length -le 0) { throw "empty release file: $file" }
           }
 
+      # The release body comes from .github/release-notes-template.md (downloads,
+      # requirements, install, notes) filled with the tag's CHANGELOG section and
+      # the checksums of the files that were just built - not from the commit
+      # list, which says nothing about what the release contains.
+      - name: Build the release notes
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $tag = "${{ github.ref_name }}"
+
+          # A released version needs its own CHANGELOG section: move "Unreleased"
+          # to "## <version> - <date>" before tagging, the job stops otherwise.
+          $lines = Get-Content -Path CHANGELOG.md
+          $heading = '^##\s+' + [regex]::Escape($version) + '(\s|$)'
+          $start = -1
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match $heading) { $start = $i; break }
+          }
+          if ($start -lt 0) {
+            throw "CHANGELOG.md has no '## $version' section - add one before tagging"
+          }
+          $end = $lines.Count
+          for ($i = $start + 1; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^##\s') { $end = $i; break }
+          }
+          $section = @()
+          for ($i = $start + 1; $i -lt $end; $i++) { $section += $lines[$i] }
+          $section = ($section -join "`n").Trim()
+          if (-not $section) { throw "CHANGELOG.md section '## $version' is empty" }
+
+          $zip = "release/master-audio-mix-$version-windows-x64.zip"
+          $setup = "release/RivuletMix-$version-Setup.exe"
+          $notes = (Get-Content -Path .github/release-notes-template.md -Raw).
+            Replace('{{VERSION}}', $version).
+            Replace('{{TAG}}', $tag).
+            Replace('{{CHANGELOG}}', $section).
+            Replace('{{SHA256_SETUP}}', (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()).
+            Replace('{{SHA256_ZIP}}', (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant())
+
+          # No BOM: gh sends the file as the release body.
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Get-Location) 'release-notes.md'),
+            $notes,
+            (New-Object System.Text.UTF8Encoding $false))
+          Write-Host "Release notes: $($notes.Length) characters"
+          Get-Content -Path release-notes.md | Select-Object -First 12
+
       - name: Create the GitHub release
         shell: bash
         env:
@@ -144,13 +191,13 @@ jobs:
           zip="release/master-audio-mix-$version-windows-x64.zip"
           setup="release/RivuletMix-$version-Setup.exe"
 
-          # Release notes come from the commits since the previous tag.
+          # Pre-release tags (v1.1.0-rc1) stay marked as such.
           if [ "${version%%-*}" != "$version" ]; then
             gh release create "$tag" "$zip" "$setup" \
               --title "Rivulet Mix $version" \
-              --generate-notes --verify-tag --prerelease
+              --notes-file release-notes.md --verify-tag --prerelease
           else
             gh release create "$tag" "$zip" "$setup" \
               --title "Rivulet Mix $version" \
-              --generate-notes --verify-tag
+              --notes-file release-notes.md --verify-tag
           fi
