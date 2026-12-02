@@ -25,7 +25,6 @@
 #include <util/threading.h>
 
 #include <math.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -142,28 +141,42 @@ static void status_clear_topic(enum status_topic topic)
 {
 	pthread_mutex_lock(&g_status_mutex);
 	if (g_status_topic == topic) {
-		g_status.text[0] = '\0';
+		g_status.message = MASTER_MIX_STATUS_MESSAGE_NONE;
+		g_status.detail[0] = '\0';
+		memset(g_status.values, 0, sizeof(g_status.values));
 		g_status_topic = STATUS_TOPIC_NONE;
 	}
 	pthread_mutex_unlock(&g_status_mutex);
 }
 
-/* Publishes a formatted message. The status buffer is fixed size on purpose:
- * this runs on the UI thread at arbitrary points (including inside OBS' own
- * signal emission), where an allocation could fail at the worst moment. */
+/* Publishes a message. The buffers are fixed size on purpose: this runs on the
+ * UI thread at arbitrary points (including inside OBS' own signal emission),
+ * where an allocation could fail at the worst moment.
+ *
+ * Only ids and arguments are stored, never a sentence - the dock formats them
+ * in the active UI language (see statusMessageText() in master-mix-dock.cpp). */
 static void report_status(enum master_mix_status_kind kind,
-			  enum status_topic topic, const char *format, ...)
+			  enum status_topic topic,
+			  enum master_mix_status_message message,
+			  const char *detail, const int *values,
+			  size_t value_count)
 {
-	va_list args;
-	va_start(args, format);
-
 	pthread_mutex_lock(&g_status_mutex);
 	g_status.kind = kind;
-	vsnprintf(g_status.text, sizeof(g_status.text), format, args);
+	g_status.message = message;
+	if (detail && *detail)
+		snprintf(g_status.detail, sizeof(g_status.detail), "%s", detail);
+	else
+		g_status.detail[0] = '\0';
+	memset(g_status.values, 0, sizeof(g_status.values));
+	if (values) {
+		if (value_count > MASTER_MIX_STATUS_VALUES_MAX)
+			value_count = MASTER_MIX_STATUS_VALUES_MAX;
+		memcpy(g_status.values, values,
+		       value_count * sizeof(g_status.values[0]));
+	}
 	g_status_topic = topic;
 	pthread_mutex_unlock(&g_status_mutex);
-
-	va_end(args);
 }
 
 /* Direct device output ownership
@@ -743,16 +756,16 @@ static int trim_journal_repair(struct master_mix *mix)
 
 	/* Why the faders moved on startup, or why some of them did not come
 	 * back, belongs in the dock - not only in the log. */
-		if (expired > 0 || kept > 0) {
+	if (expired > 0 || kept > 0) {
+		const int values[4] = {repaired, (int)total, kept, expired};
 		report_status(MASTER_MIX_STATUS_WARNING, STATUS_TOPIC_TRIM,
-			      "Trim journal: restored %d of %d source volume(s); "
-			      "%d kept for a later start, %d dropped",
-			      repaired, (int)total, kept, expired);
+			      MASTER_MIX_STATUS_MESSAGE_TRIM_JOURNAL_PARTIAL,
+			      NULL, values, 4);
 	} else if (repaired > 0) {
+		const int values[1] = {repaired};
 		report_status(MASTER_MIX_STATUS_INFO, STATUS_TOPIC_TRIM,
-			      "Trim journal: restored %d source volume(s) from "
-			      "the previous session",
-			      repaired);
+			      MASTER_MIX_STATUS_MESSAGE_TRIM_JOURNAL_RESTORED,
+			      NULL, values, 1);
 	}
 
 	return repaired;
@@ -991,7 +1004,13 @@ void master_mix_set_output_device(const char *device_id)
 
 	const char *want = device_id ? device_id : "";
 	const char *have = mix->output_device_id ? mix->output_device_id : "";
-	if (strcmp(want, have) == 0)
+	/* Nothing to do for the same selection - unless it is not actually
+	 * open. A failed device stays selected (its id is what the profile
+	 * stores and what the status line names) but has no output object, so
+	 * picking it again retries the open. The status message tells the user
+	 * to do exactly that; without this check the equal id would return
+	 * early and the retry would do nothing. */
+	if (strcmp(want, have) == 0 && (!*want || mix->output))
 		return;
 
 	bfree(mix->output_device_id);
@@ -1009,15 +1028,16 @@ void master_mix_set_output_device(const char *device_id)
 	if (strlen(want)) {
 		next = master_mix_output_create(want);
 		if (!next) {
+			/* The backend could not open it and logged why; say it in
+			 * the dock as well, because that is where the user is
+			 * looking when the audio just stays silent. */
 			blog(LOG_WARNING,
 			     "[Master Audio Mix] failed to create device "
 			     "output for '%s'",
 			     want);
 			report_status(MASTER_MIX_STATUS_ERROR, STATUS_TOPIC_DEVICE,
-				      "Could not open the output device '%s'. Check "
-				      "that it is still connected, then select it "
-				      "again to retry",
-				      want);
+				      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED, want,
+				      NULL, 0);
 		} else {
 			/* The previous failure was about a device; a device
 			 * that opened now makes that message stale. */
@@ -1066,8 +1086,8 @@ void master_mix_set_trim_mode(bool enabled)
 		if (tracked == 0)
 			report_status(MASTER_MIX_STATUS_WARNING,
 				      STATUS_TOPIC_TRIM,
-				      "Trim All Sources is on, but no audio "
-				      "source is routed to an output track yet");
+				      MASTER_MIX_STATUS_MESSAGE_TRIM_NO_SOURCES,
+				      NULL, NULL, 0);
 	} else {
 		/* A deliberate disable restores the faders, so the journal is
 		 * no longer needed - clear it and persist that. */
@@ -1121,19 +1141,13 @@ void master_mix_get_levels(struct master_mix_levels *out)
 	pthread_mutex_unlock(&mix->levels_mutex);
 }
 
-void master_mix_report_status(enum master_mix_status_kind kind,
-			      const char *message)
-{
-	if (!message || !*message)
-		return;
-	report_status(kind, STATUS_TOPIC_NONE, "%s", message);
-}
-
 void master_mix_clear_status(void)
 {
 	pthread_mutex_lock(&g_status_mutex);
 	g_status.kind = MASTER_MIX_STATUS_INFO;
-	g_status.text[0] = '\0';
+	g_status.message = MASTER_MIX_STATUS_MESSAGE_NONE;
+	g_status.detail[0] = '\0';
+	memset(g_status.values, 0, sizeof(g_status.values));
 	g_status_topic = STATUS_TOPIC_NONE;
 	pthread_mutex_unlock(&g_status_mutex);
 }
@@ -1147,7 +1161,7 @@ bool master_mix_get_status(struct master_mix_status *out)
 	*out = g_status;
 	pthread_mutex_unlock(&g_status_mutex);
 
-	return out->text[0] != '\0';
+	return out->message != MASTER_MIX_STATUS_MESSAGE_NONE;
 }
 
 /* Settings persistence (per OBS profile) */
@@ -1228,10 +1242,8 @@ void master_mix_save_settings(void)
 		     "[Master Audio Mix] failed to save settings to '%s'",
 		     file);
 		report_status(MASTER_MIX_STATUS_ERROR, STATUS_TOPIC_SAVE,
-			      "Settings could not be saved to '%s'; the master "
-			      "fader and the trim journal will not survive a "
-			      "restart",
-			      file);
+			      MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED, file, NULL,
+			      0);
 	}
 
 	obs_data_release(data);

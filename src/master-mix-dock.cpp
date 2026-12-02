@@ -440,6 +440,51 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		[]() { master_mix_save_settings(); });
 }
 
+/* Text for the core's status message.
+ *
+ * The core reports which message happened plus its arguments - never a
+ * sentence, because the wording is part of the UI language and only this side
+ * knows it. Every case maps to a key in data/locale (en-US.ini, de-DE.ini); a
+ * new message in master-mix.h therefore needs one entry per locale file and
+ * one case here.
+ *
+ * Arguments per message (see enum master_mix_status_message):
+ *   TRIM_JOURNAL_PARTIAL   values[0..3] = restored, total, kept, dropped
+ *   TRIM_JOURNAL_RESTORED  values[0]    = restored
+ *   TRIM_NO_SOURCES        none
+ *   DEVICE_FAILED          detail      = device id
+ *   SAVE_FAILED            detail      = settings file path */
+static QString statusMessageText(const struct master_mix_status &status)
+{
+	auto text = [](const char *key) {
+		return QString::fromUtf8(obs_module_text(key));
+	};
+
+	switch (status.message) {
+	case MASTER_MIX_STATUS_MESSAGE_TRIM_JOURNAL_PARTIAL:
+		return text("MasterAudioMix.StatusTrimPartial")
+			.arg(status.values[0])
+			.arg(status.values[1])
+			.arg(status.values[2])
+			.arg(status.values[3]);
+	case MASTER_MIX_STATUS_MESSAGE_TRIM_JOURNAL_RESTORED:
+		return text("MasterAudioMix.StatusTrimRestored")
+			.arg(status.values[0]);
+	case MASTER_MIX_STATUS_MESSAGE_TRIM_NO_SOURCES:
+		return text("MasterAudioMix.StatusTrimNoSources");
+	case MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED:
+		return text("MasterAudioMix.StatusDeviceFailed")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED:
+		return text("MasterAudioMix.StatusSaveFailed")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_NONE:
+		break;
+	}
+
+	return QString();
+}
+
 void MasterMixDock::refresh()
 {
 	struct master_mix_levels levels;
@@ -463,13 +508,22 @@ void MasterMixDock::refresh()
 
 	/* Status line. Polled with the meters (instead of only on a signal), so
 	 * a message reported before the dock existed - during settings load or
-	 * the first device open - is shown as well. */
+	 * the first device open - is shown as well. The text is built here and
+	 * not in the core, so it follows the UI language. */
 	struct master_mix_status status;
 	if (master_mix_get_status(&status)) {
-		const QString text = QString::fromUtf8(status.text);
+		const QString text = statusMessageText(status);
 		if (text != m_statusText) {
 			m_statusText = text;
 			m_statusLabel->setText(text);
+			/* A headless run (CI, docker/run.sh) has no way to look
+			 * at the dock; logging the line it shows is what makes
+			 * the status observable in obs.log. The QByteArray is
+			 * kept in a variable: logging constData() of a
+			 * temporary printed only its first word. */
+			const QByteArray utf8 = text.toUtf8();
+			blog(LOG_INFO, "[Master Audio Mix] status: %s",
+			     utf8.constData());
 			const char *colour =
 				status.kind == MASTER_MIX_STATUS_ERROR
 					? "#ff5c5c"
@@ -619,10 +673,18 @@ void MasterMixDock::refreshControls()
 	const QSignalBlocker blockFader(m_fader);
 	const QSignalBlocker blockMute(m_muteButton);
 	const QSignalBlocker blockDevice(m_deviceCombo);
+	const QSignalBlocker blockTrim(m_trimCheck);
 
 	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
 	m_muteButton->setChecked(master_mix_get_muted());
 	m_monitorButton->setChecked(master_mix_get_monitoring());
+
+	/* A profile switch and a scene-collection switch both end the trim
+	 * mode in the core (its sources are gone), so the controls have to
+	 * follow instead of showing a checked box for an inactive mode. */
+	const bool trimming = master_mix_get_trim_mode();
+	m_trimCheck->setChecked(trimming);
+	m_trimWarning->setVisible(trimming);
 
 	const QString currentDevice =
 		QString::fromUtf8(master_mix_get_output_device());

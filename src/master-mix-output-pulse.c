@@ -31,12 +31,10 @@
  *    device format (float interleaved, device rate) via audio_resampler,
  *  - a byte ring buffer drained synchronously on the OBS audio thread under
  *    the PulseAudio mainloop lock, with the stream uncorked only once a full
- *    buffer is queued. The reference uses util/deque.h for this; deque.h is
- *    an internal OBS header that neither the official SDK nor the
- *    distribution's libobs-dev installs (the Windows build only had it
- *    because it compiles against the OBS source tree), which kept this file
- *    from building at all. util/circlebuf.h is installed, exported by libobs
- *    and offers the same append/drain/size operations.
+ *    buffer is queued. Which OBS header provides that FIFO differs between
+ *    releases - util/circlebuf.h up to OBS 32, util/deque.h from 33 on -
+ *    so it comes from "obs-ring-buffer.h", which wraps whichever one the
+ *    installed OBS headers actually ship.
  *
  * Removed relative to the reference: per-source volume / mono / balance
  * (the master gain is applied by the core before the bus reaches this
@@ -47,8 +45,9 @@
 #include <obs.h>
 #include <util/threading.h>
 #include <util/platform.h>
-#include <util/circlebuf.h>
 #include <media-io/audio-resampler.h>
+
+#include "obs-ring-buffer.h"
 
 #include <inttypes.h>
 #include <string.h>
@@ -75,7 +74,7 @@ struct master_mix_output {
 	uint_fast32_t bytes_per_frame;
 	uint_fast8_t channels;
 
-	struct circlebuf new_data;
+	mm_ring_buffer new_data;
 
 	audio_resampler_t *resampler;
 	pthread_mutex_t mutex;
@@ -489,7 +488,7 @@ static void output_stop(struct master_mix_output *output)
 
 	blog(LOG_INFO, "Stopped output in '%s'", output->device_id);
 
-	circlebuf_free(&output->new_data);
+	mm_ring_buffer_free(&output->new_data);
 	/* A failed start() can reach this with no resampler yet. */
 	if (output->resampler) {
 		audio_resampler_destroy(output->resampler);
@@ -635,7 +634,7 @@ static void output_start(struct master_mix_output *output)
 
 	blog(LOG_INFO, "Started output in '%s'", device);
 
-	circlebuf_init(&output->new_data);
+	mm_ring_buffer_init(&output->new_data);
 
 	bfree(device);
 	pthread_mutex_unlock(&output->mutex);
@@ -658,39 +657,41 @@ static void do_stream_write(void *param)
 
 	/* If we have grown a large buffer internally, grow the pulse buffer
 	 * to match so we can write our data out. */
-	if (data->new_data.size > data->attr.tlength * 2) {
+	if (mm_ring_buffer_size(&data->new_data) > data->attr.tlength * 2) {
 		data->attr.fragsize = (uint32_t)-1;
 		data->attr.maxlength = (uint32_t)-1;
 		data->attr.prebuf = (uint32_t)-1;
 		data->attr.minreq = (uint32_t)-1;
-		data->attr.tlength = data->new_data.size;
+		data->attr.tlength = (uint32_t)mm_ring_buffer_size(
+			&data->new_data);
 		pa_stream_set_buffer_attr(data->stream, &data->attr, NULL,
 					  NULL);
 	}
 
 	/* Buffer up enough data before we start playing. */
 	if (pa_stream_is_corked(data->stream)) {
-		if (data->new_data.size >= data->attr.tlength) {
+		if (mm_ring_buffer_size(&data->new_data) >=
+		    data->attr.tlength) {
 			pa_stream_cork(data->stream, 0, NULL, NULL);
 		} else {
 			goto finish;
 		}
 	}
 
-	while (data->new_data.size > 0) {
-		size_t bytesToFill = data->new_data.size;
+	while (mm_ring_buffer_size(&data->new_data) > 0) {
+		size_t bytesToFill = mm_ring_buffer_size(&data->new_data);
 		if (pa_stream_begin_write(data->stream, (void **)&buffer,
 					  &bytesToFill))
 			goto finish;
 
 		/* PA may request we submit more or less data than we have.
 		 * Wait for more data if we cannot perform a full write. */
-		if (bytesToFill > data->new_data.size) {
+		if (bytesToFill > mm_ring_buffer_size(&data->new_data)) {
 			pa_stream_cancel_write(data->stream);
 			goto finish;
 		}
 
-		circlebuf_pop_front(&data->new_data, buffer, bytesToFill);
+		mm_ring_buffer_pop_front(&data->new_data, buffer, bytesToFill);
 
 		pa_stream_write(data->stream, buffer, bytesToFill, NULL, 0LL,
 				PA_SEEK_RELATIVE);
@@ -711,8 +712,18 @@ struct master_mix_output *master_mix_output_create(const char *device_id)
 	/* Open here, on the caller's (UI) thread - never on the audio thread:
 	 * pulseaudio_init() and the sink introspection can block for a long
 	 * time. */
-	if (output->device_id && *output->device_id)
+	if (output->device_id && *output->device_id) {
 		output_start(output);
+		/* output_start() leaves the stream NULL when the sink does not
+		 * exist or never became ready, and logs why. Handing that object
+		 * to the caller as if it worked is what kept the dock from ever
+		 * showing the failure: the core only reports an error when there
+		 * is no output at all. */
+		if (!output->stream) {
+			master_mix_output_destroy(output);
+			return NULL;
+		}
+	}
 
 	return output;
 }
@@ -759,7 +770,8 @@ void master_mix_output_audio(struct master_mix_output *output,
 
 	size_t bytes = output->bytes_per_frame * resample_frames;
 
-	circlebuf_push_back(&output->new_data, resample_data[0], bytes);
+	mm_ring_buffer_push_back(&output->new_data, resample_data[0],
+				 bytes);
 	do_stream_write(output);
 	pthread_mutex_unlock(&output->mutex);
 }

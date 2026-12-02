@@ -8,7 +8,10 @@
   now shown below the meters - an output device that could not be opened,
   settings that could not be saved, a trim journal that could only be applied in
   part, or *Trim All Sources* finding no routed source. Colour-coded by
-  severity and dismissible.
+  severity and dismissible. The messages are translated: the core reports a
+  message id plus its arguments, the dock formats it from `data/locale`, so the
+  line follows the UI language like the rest of the dock instead of showing
+  English text in a German OBS.
 - **Trim journal format v2**: entries are linked by the source's OBS UUID, with
   the name kept as the display text and as the fallback for entries written by
   the older name-only format. A source renamed between two sessions gets its
@@ -18,10 +21,35 @@
 - **Headless PulseAudio test** (`.github/scripts/pulse-headless-test.sh`, wired
   into the Linux plugin build): starts a private PulseAudio daemon with a null
   sink, runs a real OBS under Xvfb with the freshly built module, and checks
-  that the "Master Audio Mix" playback stream appears and is uncorked.
+  that the "Master Audio Mix" playback stream appears and is uncorked. A
+  second run selects a sink that does not exist and asserts the opposite: the
+  device fails to open, the failure reaches the dock's status line (with the
+  device id substituted), no stream appears on the server, and the plugin
+  stays loaded.
+- **Docker dev setup** (`docker/`): the Linux plugin build, `ctest` and the
+  headless PulseAudio test against the **current OBS release** - Arch's
+  `obs-studio` 33.0.3 with headers, CMake packages and the `obs` binary in one
+  package, so the plugin is linked against exactly the OBS that then loads it.
+  `docker/run.sh` builds the image once and runs any of the steps, from POSIX
+  shells and from Git Bash on Windows, so reproducing the Linux checks no
+  longer needs a WSL distribution with OBS, Qt and PulseAudio installed. It
+  discards `build/docker` when the image changed, because CMake caches absolute
+  paths from the previous distribution.
 
 ### Fixed
 
+- An output device that could not be opened looked exactly like a working one:
+  `master_mix_output_create()` handed back an output object even when the
+  backend had already failed to start the stream, so the status line stayed
+  empty and the user got silence with no explanation. Both backends now destroy
+  the object and return `NULL` when the device did not open, which is the case
+  the core's error path (log line plus dock status message) waits for. Selecting
+  the same device again retries the open instead of returning early on the
+  unchanged id.
+- Locale values are quoted now. OBS' text lookup ends an unquoted value at the
+  first whitespace, so the dock showed only the first word of every label
+  ("Master" instead of "Master Audio Mix") and the new device-failure status
+  read "Could".
 - The PulseAudio output never played when the device was set to **Default**:
   the stream was connected with the combo box id `default` instead of the sink
   name that had just been resolved, which PulseAudio rejects asynchronously
@@ -31,6 +59,16 @@
   dock's status line instead.
 - The PulseAudio default-sink query no longer dereferences a NULL server info
   structure when the server answers with an error.
+- Building against OBS 33 failed: upstream removed `util/circlebuf.h` and now
+  installs `util/deque.h` instead. `src/obs-ring-buffer.h` includes whichever of
+  the two the installed headers provide and exposes one byte-FIFO type for
+  both, so the backend builds against OBS 30 through the current release.
+- The headless PulseAudio test prepared a profile without `basic.ini`. From OBS
+  33 on that counts as an unusable profile: OBS silently created a new
+  "Untitled2", never read the plugin's settings file and opened no device - a
+  failure that looked like a broken backend. The script now writes the profile,
+  the scene collection and the `[Basic]` profile/collection selection, which is
+  the same layout OBS creates itself.
 
 ## 1.0.0 — 2026-11-23
 

@@ -51,9 +51,14 @@ struct master_mix_output;
  * Creates an output for the given device id and opens the device right away.
  * Call this from the UI thread: opening a device can block for a long time
  * (driver init, format negotiation), so it must never happen in the audio
- * callback. A NULL device id or an id that resolves to nothing simply
- * produces silence, as does a device whose mix format cannot be used (the
- * reason is logged).
+ * callback.
+ *
+ * Returns NULL when the device could not be opened (unplugged, busy, renamed
+ * endpoint, unusable mix format); the backend logs why. The caller needs that
+ * distinction: an object that silently produces no audio is indistinguishable
+ * from a working one at load time, which is how a failed device used to stay
+ * invisible in the dock. A NULL/empty id is not an error - it means "no direct
+ * output" and returns an object that the audio thread ignores.
  *
  * Supported ids: "default" (system default render endpoint) or an
  * endpoint id obtained from obs_enum_audio_monitoring_devices.

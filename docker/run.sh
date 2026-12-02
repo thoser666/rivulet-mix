@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+#
+# Host-side wrapper around docker/Dockerfile: builds the image once, then runs
+# one of the Linux checks in it with this checkout bind-mounted at /src.
+#
+#   bash docker/run.sh            # plugin build + ctest + headless PulseAudio test
+#   bash docker/run.sh plugin     # only the plugin build
+#   bash docker/run.sh tests      # only ctest
+#   bash docker/run.sh pulse      # only the headless PulseAudio test
+#   REBUILD=1 bash docker/run.sh  # rebuild the image (after editing Dockerfile)
+#
+# Works from a POSIX shell and from Git Bash on Windows. The latter needs the
+# two lines below: Git Bash rewrites the container path /src into a Windows
+# path, so MSYS_NO_PATHCONV has to be set for docker, and cygpath -m turns the
+# source directory into the C:/... form the Docker CLI expects.
+set -euo pipefail
+
+step=${1:-all}
+image=${IMAGE:-rivulet-mix-linux}
+
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+source_dir=$repo
+if command -v cygpath >/dev/null 2>&1; then
+	source_dir=$(cygpath -m "$repo")
+fi
+
+if ! docker info >/dev/null 2>&1; then
+	echo "error: the Docker engine is not reachable - start Docker Desktop first" >&2
+	exit 2
+fi
+
+if [ "${REBUILD:-0}" = "1" ] || ! docker image inspect "$image" >/dev/null 2>&1; then
+	echo "== building image $image"
+	# source_dir, not repo: the build context has to be the path form the
+	# Docker CLI understands (C:/... under Git Bash), like the mount below.
+	MSYS_NO_PATHCONV=1 docker build -t "$image" \
+		-f "$source_dir/docker/Dockerfile" "$source_dir"
+fi
+
+# CMake caches absolute paths (the compiler, libpulse, the OBS configs), so a
+# build tree configured in another image breaks the next run in confusing
+# ways - typically at link time, with a path that only existed in the previous
+# distribution. Remember which image produced the tree and start over when it
+# changed.
+image_id=$(MSYS_NO_PATHCONV=1 docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)
+stamp="$repo/build/docker/.image-id"
+if [ -d "$repo/build/docker" ] && { [ ! -f "$stamp" ] || [ "$(cat "$stamp")" != "$image_id" ]; }; then
+	echo "== image changed, discarding $repo/build/docker"
+	rm -rf "$repo/build/docker"
+fi
+
+# Recorded before the run: a check that fails must keep its build tree (the
+# next run would otherwise start over just because the last one was red).
+if [ -n "$image_id" ]; then
+	mkdir -p "$repo/build/docker"
+	printf '%s\n' "$image_id" > "$stamp"
+fi
+
+echo "== running '$step' in $image"
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+	docker run --rm --init \
+		-v "${source_dir}:/src" \
+		"$image" "$step"

@@ -23,9 +23,20 @@
 #   [workdir]     keep all files (logs, config, capture) in this directory
 #                 instead of a temporary one that is removed on exit
 #
-# Exits 0 only when the stream was found, uncorked and the OBS log is free of
-# plugin load errors. Needs: obs (OBS 30+), pulseaudio, pulseaudio-utils,
-# xvfb, and a GL driver that works without a GPU (mesa llvmpipe).
+# Exits 0 only when the expectation below held and the OBS log is free of
+# plugin load errors. Needs: obs (OBS 30+, tested against 30 and 33),
+# pulseaudio (for the daemon and pactl), xvfb, and a GL driver that works
+# without a GPU (mesa llvmpipe).
+#
+# Environment:
+#
+#   MM_TEST_DEVICE          device id the plugin should open (default: default)
+#   MM_TEST_EXPECT_FAILURE  set to 1 for the negative case: the device must not
+#                           open, the failure must reach the dock's status line
+#                           and no stream may appear on the server. That is the
+#                           regression test for master_mix_output_create()
+#                           handing back an object for a device it could not
+#                           open, which kept the error out of the dock.
 
 set -euo pipefail
 
@@ -39,6 +50,12 @@ if [ ! -d "${locale_dir}" ]; then
 	echo "error: locale directory '${locale_dir}' not found" >&2
 	exit 2
 fi
+
+# Scenario. "default" resolves to the null sink started below and must play;
+# any other name is passed to the plugin as-is, which is how the negative case
+# asks for a sink that does not exist.
+device=${MM_TEST_DEVICE:-default}
+expect_failure=${MM_TEST_EXPECT_FAILURE:-0}
 
 keep_work=0
 if [ -n "${3:-}" ]; then
@@ -54,9 +71,19 @@ pulse_started=0
 
 cleanup() {
 	status=$?
-	if [ -n "${obs_pid}" ] && kill -0 "${obs_pid}" 2>/dev/null; then
-		kill "${obs_pid}" 2>/dev/null || true
+	if [ -n "${obs_pid}" ]; then
+		# Signal the whole process group, not just the xvfb-run wrapper:
+		# Xvfb and OBS are its children and survive a kill of the wrapper.
+		# They then keep the display and the audio server busy, and the
+		# next run (the failure scenario in the same container) hangs on
+		# startup with a truncated log.
+		kill -TERM -"${obs_pid}" 2>/dev/null ||
+			kill -TERM "${obs_pid}" 2>/dev/null || true
+		# If anything ignores SIGTERM, escalate instead of hanging here.
+		( sleep 5 && kill -KILL -"${obs_pid}" 2>/dev/null ) &
+		killer=$!
 		wait "${obs_pid}" 2>/dev/null || true
+		kill "${killer}" 2>/dev/null || true
 	fi
 	if [ "${pulse_started}" = "1" ]; then
 		pulseaudio --kill >/dev/null 2>&1 || true
@@ -106,57 +133,130 @@ cp -r "${locale_dir}" "${plugin_dir}/data/locale"
 
 # Skip the first-run wizard so OBS reaches FINISHED_LOADING (which is where the
 # plugin loads its per-profile settings and opens the output device).
-printf '[General]\nFirstRun=false\n' > "${config_root}/global.ini"
+#
+# The profile and the scene collection are prepared instead of letting OBS
+# create them: the plugin's settings file has to land in the profile OBS will
+# actually load. A profile directory without basic.ini counts as unusable from
+# OBS 33 on - OBS silently switched to a freshly created "Untitled2" and never
+# read the settings, which looked exactly like a plugin that opens no device -
+# so the file OBS itself writes for a profile is prepared here as well. The
+# [Basic] selection is written to both ini files because it moved from
+# global.ini to user.ini at some point; the values are the ones OBS uses by
+# default, so an OBS that ignores them ends up in the same place.
+basic_ini='[Basic]
+Profile=Untitled
+ProfileDir=Untitled
+SceneCollection=Untitled
+SceneCollectionFile=Untitled.json
+'
+printf '[General]\nFirstRun=false\n\n%s' "${basic_ini}" \
+	> "${config_root}/global.ini"
+printf '%s' "${basic_ini}" > "${config_root}/user.ini"
 
 profile_dir="${config_root}/basic/profiles/Untitled"
-mkdir -p "${profile_dir}"
-printf '{"output_device":"default"}\n' > "${profile_dir}/master-audio-mix.json"
+mkdir -p "${profile_dir}" "${config_root}/basic/scenes"
+printf '[General]\nName=Untitled\n' > "${profile_dir}/basic.ini"
+printf '{"current_scene":"","scene_order":[],"sources":[]}\n' \
+	> "${config_root}/basic/scenes/Untitled.json"
+printf '{"output_device":"%s"}\n' "${device}" \
+	> "${profile_dir}/master-audio-mix.json"
 
+# setsid puts xvfb-run, Xvfb and OBS into one process group of their own, so
+# cleanup can take all three down together (see cleanup()).
 echo "== starting OBS under Xvfb"
-xvfb-run -a -s "-screen 0 1280x720x24" \
+setsid xvfb-run -a -s "-screen 0 1280x720x24" \
 	obs --disable-shutdown-check --disable-missing-files-check \
 	>"${work}/obs.log" 2>&1 &
 obs_pid=$!
 
-echo "== waiting for the Master Audio Mix playback stream"
-found=0
-for _ in $(seq 1 200); do
-	if pactl list sink-inputs 2>/dev/null | grep -q 'Master Audio Mix'; then
-		found=1
-		break
-	fi
-	if ! kill -0 "${obs_pid}" 2>/dev/null; then
-		echo "error: OBS exited before the output stream appeared" >&2
-		break
-	fi
-	sleep 0.25
-done
-
 fail=0
-if [ "${found}" != "1" ]; then
-	echo "error: no 'Master Audio Mix' sink input appeared" >&2
-	echo "--- sink inputs ---" >&2
-	pactl list sink-inputs >&2 2>/dev/null || true
-	fail=1
-else
-	echo "== sink input found:"
-	pactl list sink-inputs | sed -n '/Master Audio Mix/,$p' | head -n 25
-
-	# The stream starts corked and is uncorked once a full target buffer is
-	# queued - which only happens when audio blocks really arrive.
-	uncorked=0
-	for _ in $(seq 1 40); do
-		if pactl list sink-inputs | grep -q 'Corked: no'; then
-			uncorked=1
+if [ "${expect_failure}" = "1" ]; then
+	echo "== waiting for the failed open to be reported"
+	reported=0
+	for _ in $(seq 1 200); do
+		if grep -q 'failed to create device output' "${work}/obs.log"; then
+			reported=1
+			break
+		fi
+		if ! kill -0 "${obs_pid}" 2>/dev/null; then
+			echo "error: OBS exited before the failure was logged" >&2
 			break
 		fi
 		sleep 0.25
 	done
-	if [ "${uncorked}" != "1" ]; then
-		echo "error: the output stream stayed corked (no audio pushed)" >&2
+
+	if [ "${reported}" != "1" ]; then
+		echo "error: opening '${device}' did not fail" >&2
+		fail=1
+	fi
+
+	# The point of this case is the dock, not the log: the status line has
+	# to carry the error (the dock logs the text it displays). It does that
+	# from its refresh timer, one tick after the message was reported, so
+	# this waits instead of racing it.
+	# The pattern also requires the device id, so a message that lost its
+	# %1 substitution or its text (the locale values have to be quoted, or
+	# OBS stops reading them at the first space) fails here too.
+	shown=0
+	for _ in $(seq 1 40); do
+		if grep -q "\\[Master Audio Mix\\] status: .*${device}" \
+			"${work}/obs.log"; then
+			shown=1
+			break
+		fi
+		sleep 0.25
+	done
+	if [ "${shown}" != "1" ]; then
+		echo "error: the dock never showed a status message" >&2
+		fail=1
+	fi
+
+	# And nothing may have been opened on the server for that device.
+	if pactl list sink-inputs 2>/dev/null | grep -q 'Master Audio Mix'; then
+		echo "error: a stream appeared for a device that cannot be opened" >&2
+		fail=1
+	fi
+else
+	echo "== waiting for the Master Audio Mix playback stream"
+	found=0
+	for _ in $(seq 1 200); do
+		if pactl list sink-inputs 2>/dev/null | grep -q 'Master Audio Mix'; then
+			found=1
+			break
+		fi
+		if ! kill -0 "${obs_pid}" 2>/dev/null; then
+			echo "error: OBS exited before the output stream appeared" >&2
+			break
+		fi
+		sleep 0.25
+	done
+
+	if [ "${found}" != "1" ]; then
+		echo "error: no 'Master Audio Mix' sink input appeared" >&2
+		echo "--- sink inputs ---" >&2
+		pactl list sink-inputs >&2 2>/dev/null || true
 		fail=1
 	else
-		echo "== output stream is uncorked (audio is flowing)"
+		echo "== sink input found:"
+		pactl list sink-inputs | sed -n '/Master Audio Mix/,$p' | head -n 25
+
+		# The stream starts corked and is uncorked once a full target
+		# buffer is queued - which only happens when audio blocks
+		# really arrive.
+		uncorked=0
+		for _ in $(seq 1 40); do
+			if pactl list sink-inputs | grep -q 'Corked: no'; then
+				uncorked=1
+				break
+			fi
+			sleep 0.25
+		done
+		if [ "${uncorked}" != "1" ]; then
+			echo "error: the output stream stayed corked (no audio pushed)" >&2
+			fail=1
+		else
+			echo "== output stream is uncorked (audio is flowing)"
+		fi
 	fi
 fi
 
@@ -179,4 +279,8 @@ if [ "${fail}" -ne 0 ]; then
 	exit 1
 fi
 
-echo "== PASS: the PulseAudio backend opened a device and pushed audio"
+if [ "${expect_failure}" = "1" ]; then
+	echo "== PASS: opening '${device}' failed and the dock reported it"
+else
+	echo "== PASS: the PulseAudio backend opened a device and pushed audio"
+fi
