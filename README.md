@@ -406,8 +406,10 @@ unzip into OBS' user plugin folder, see INSTALL.md):
    against that SDK, builds with MSVC (Release), runs the unit tests and
    packages `bin/64bit` + `data/locale` into the artifact zip.
 
-The SDK (download + build, several minutes) is cached with `actions/cache`,
-so subsequent runs only rebuild the plugin. To bump the OBS version the
+The SDK (download + build, several minutes) is cached with `actions/cache` —
+only the SDK directories (install prefix, obs-deps, Qt6), never the plugin
+build tree or the downloaded archives — so subsequent runs only rebuild the
+plugin. To bump the OBS version the
 plugin is built against, update `OBS_STUDIO_VERSION` and `OBS_DEPS_VERSION`
 in the workflow (and the matching SHA256 hashes in
 `.github/scripts/build-windows-msvc.ps1`).
