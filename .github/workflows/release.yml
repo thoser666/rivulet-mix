@@ -173,7 +173,9 @@ jobs:
             Replace('{{SHA256_SETUP}}', (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_ZIP}}', (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant())
 
-          # No BOM: gh sends the file as the release body.
+          # One line ending for the whole body (the template and the changelog
+          # section do not have to agree), no BOM: gh sends the file as is.
+          $notes = $notes -replace "`r`n", "`n"
           [System.IO.File]::WriteAllText(
             (Join-Path (Get-Location) 'release-notes.md'),
             $notes,
