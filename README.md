@@ -31,9 +31,13 @@ This plugin implements it as a plugin-side **Master Audio Mix**:
 
 ## Download
 
-The latest installer (`RivuletMix-<version>-Setup.exe`) and the portable plugin
-ZIP are on the [releases page](https://github.com/thoser666/rivulet-mix/releases/latest).
-See [Install](#install) for the two-line version.
+The latest release is on the
+[releases page](https://github.com/thoser666/rivulet-mix/releases/latest):
+`RivuletMix-<version>-Setup.exe` (Windows installer),
+`master-audio-mix-<version>-windows-x64.zip` (Windows, portable) and
+`master-audio-mix-<version>-linux-x86_64.tar.gz` (Linux x86_64, for OBS 33's
+`~/.local/share/obs-studio/plugins/`). macOS is not supported. See
+[Install](#install) for the two-line version.
 
 ## Features
 
@@ -421,14 +425,15 @@ in the workflow (and the matching SHA256 hashes in
 ### Releases
 
 Pushing a tag `v<major>.<minor>.<patch>` runs
-`.github/workflows/release.yml`: it builds the plugin with the same MSVC/OBS
-SDK setup as the job above, compiles `installer/RivuletMixInstaller.iss` with
-the tag's version (`/DMyAppVersion`, so no version is edited by hand) and
-creates the GitHub release with both files attached —
-`master-audio-mix-<version>-windows-x64.zip` (portable) and
-`RivuletMix-<version>-Setup.exe`. A tag with a suffix (`v1.1.0-rc1`) is
-published as a pre-release. Only tags publish; the branch jobs just upload a
-workflow artifact.
+`.github/workflows/release.yml`: it builds the plugin per platform — Windows
+with the same MSVC/OBS SDK setup as the job above (installer +
+`master-audio-mix-<version>-windows-x64.zip`), Linux against the current OBS
+release in the `docker/` image, checked in a headless OBS first
+(`master-audio-mix-<version>-linux-x86_64.tar.gz`) — and publishes all three
+files on one GitHub release. A tag with a suffix (`v1.1.0-rc1`) is published as
+a pre-release. macOS is not built: the plugin has no macOS support (the output
+backend there is the null backend), so no file is published for it. Only tags
+publish; the branch jobs just upload a workflow artifact.
 
 The release text is not the commit list: `.github/release-notes-template.md`
 holds what every version shares (downloads table, requirements, install steps,

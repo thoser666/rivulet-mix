@@ -1,23 +1,46 @@
-Master bus, master fader and master level meter for OBS Studio 33+ on Windows.
+Master bus, master fader and master level meter for OBS Studio 33+.
+Windows and Linux x86_64 builds; macOS is not supported.
 
 ### Downloads
 
-| File | What it is |
-| --- | --- |
-| `RivuletMix-{{VERSION}}-Setup.exe` | Installer for OBS 33. Installs to `C:\ProgramData\obs-studio\plugins\master-audio-mix` and needs administrator rights. |
-| `master-audio-mix-{{VERSION}}-windows-x64.zip` | Portable plugin folder. Unzip so that `plugins\master-audio-mix\` contains `master-audio-mix.dll` and `data\`. |
+| File | Platform | What it is |
+| --- | --- | --- |
+| `RivuletMix-{{VERSION}}-Setup.exe` | Windows | Installer for OBS 33. Installs to `C:\ProgramData\obs-studio\plugins\master-audio-mix` and needs administrator rights. |
+| `master-audio-mix-{{VERSION}}-windows-x64.zip` | Windows | Portable plugin folder. Unzip so that `plugins\master-audio-mix\` contains `master-audio-mix.dll` and `data\`. |
+| `master-audio-mix-{{VERSION}}-linux-x86_64.tar.gz` | Linux | Plugin folder for `~/.local/share/obs-studio/plugins/`. Built against OBS 33 and run in a headless OBS before publishing. |
 
 ### Requirements
 
-- Windows 10 or 11, 64-bit
-- OBS Studio 33.0 or newer
+| Platform | Needs |
+| --- | --- |
+| Windows | Windows 10 or 11, 64-bit; OBS Studio 33.0 or newer |
+| Linux | x86_64; OBS Studio 33.0 or newer; Qt 6 and libpulse (the module links both) |
 
 ### Install
+
+**Windows**
 
 1. Close OBS Studio.
 2. Run the installer, or unzip the portable package into
    `C:\ProgramData\obs-studio\plugins\`.
 3. Start OBS Studio and open **Docks → Master Audio Mix**.
+
+**Linux**
+
+1. Close OBS Studio.
+2. Unpack the tarball into the OBS 33 user plugin folder:
+
+   ```bash
+   mkdir -p ~/.local/share/obs-studio/plugins
+   tar -xzf master-audio-mix-{{VERSION}}-linux-x86_64.tar.gz \
+     -C ~/.local/share/obs-studio/plugins
+   ```
+
+3. Start OBS Studio and open **Docks → Master Audio Mix**.
+
+For a system-wide install, put `master-audio-mix.so` into
+`/usr/lib/obs-modules/plugins/` and its `data/` into
+`/usr/share/obs/obs-modules/plugins/master-audio-mix/`.
 
 To hear the mix, enable **Monitor Master Bus** (playback through OBS' monitoring
 device) or select a device in the **Output Device** list. Use one or the other,
@@ -32,6 +55,10 @@ not both.
 - The fader controls the plugin's master bus. OBS exposes no post-mix gain
   stage to plugins, so the stream/record level only changes with
   *Trim All Sources* enabled.
+- Direct playback uses WASAPI on Windows and PulseAudio (or its PipeWire
+  compatibility layer) on Linux.
+- macOS is not supported: there is no macOS build, so no file is published for
+  it.
 - The binaries are not code-signed, so Windows SmartScreen may show a warning.
 
 ### Checksums
@@ -42,6 +69,9 @@ SHA-256  RivuletMix-{{VERSION}}-Setup.exe
 
 SHA-256  master-audio-mix-{{VERSION}}-windows-x64.zip
 {{SHA256_ZIP}}
+
+SHA-256  master-audio-mix-{{VERSION}}-linux-x86_64.tar.gz
+{{SHA256_LINUX}}
 ```
 
 Full changelog: [CHANGELOG.md](https://github.com/thoser666/rivulet-mix/blob/{{TAG}}/CHANGELOG.md)

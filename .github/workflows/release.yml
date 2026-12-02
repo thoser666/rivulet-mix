@@ -1,15 +1,19 @@
-# Windows release: build, package and publish from a version tag.
+# Windows and Linux release: build, package and publish from a version tag.
 #
 # Pushing a tag v<major>.<minor>.<patch>[-suffix] runs this workflow:
 #
-#   1. builds the plugin with MSVC against the pinned OBS SDK - the same
-#      script and cache as msvc-build.yml, so the release is byte-for-byte
-#      the build the branch jobs test;
-#   2. compiles the Inno Setup installer (installer/RivuletMixInstaller.iss)
-#      with the tag's version injected via /D, so MyAppVersion is never
-#      edited by hand;
-#   3. creates the GitHub release with the portable zip and the installer
-#      attached. A tag with a suffix (v1.1.0-rc1) becomes a pre-release.
+#   1. builds the plugin per platform - Windows with MSVC against the pinned
+#      OBS SDK (installer + portable zip), Linux against the current OBS
+#      release in the docker/ image (tar.gz), and runs the platform's checks
+#      before anything is published;
+#   2. collects both into one GitHub release, with a body built from
+#      .github/release-notes-template.md, the tag's CHANGELOG section and the
+#      SHA-256 checksums of the uploaded files;
+#   3. marks a tag with a suffix (v1.1.0-rc1) as a pre-release.
+#
+# macOS is not part of this: the plugin has no macOS build (the output backend
+# is src/master-mix-output-null.c there) and no bundled/notarised .plugin, so
+# there is nothing to publish for it.
 #
 # Nothing else publishes: the branch workflows only upload a workflow
 # artifact, which expires and is only visible to repository members.
@@ -37,30 +41,41 @@ env:
   OBS_DEPS_VERSION: '2026-10-23'
 
 jobs:
-  windows-release:
-    name: Release (Windows x64, OBS SDK)
+  # The tag is the single source of truth for the version: it reaches the
+  # plugin, the installer, the Linux tarball and the release title.
+  version:
+    name: Version from tag
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Derive the version from the tag
+        id: tag
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
+            echo "::error::Tag '$tag' is not v<major>.<minor>.<patch>[-suffix]"
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing version $version from tag $tag"
+
+  windows:
+    name: Windows (MSVC, OBS SDK)
+    needs: version
     runs-on: windows-2022
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The tag is the single source of truth for the version: it reaches the
-      # plugin (zip name), the installer (/DMyAppVersion) and the release title.
-      - name: Derive the version from the tag
-        id: version
-        shell: pwsh
-        run: |
-          $tag = "${{ github.ref_name }}"
-          if ($tag -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$') {
-            throw "Tag '$tag' is not v<major>.<minor>.<patch>[-suffix]"
-          }
-          $version = $Matches[1]
-          "version=$version" >> $env:GITHUB_OUTPUT
-          Write-Host "Releasing version $version from tag $tag"
-
-      # Same paths and key as msvc-build.yml: the cache holds the SDK only
-      # (install prefix + obs-deps/Qt6), never a plugin build tree, so this job
-      # always compiles the tagged sources from scratch.
+      # Only the SDK itself is cached: the OBS install prefix (cmake/, include/,
+      # lib/, bin/) and the prebuilt obs-deps/Qt6 prefixes. The plugin build
+      # tree, the obs-studio sources and the downloaded archives stay out, so a
+      # restore never brings another commit's object files or archives along.
+      # The v2 prefix is part of the key so the old monolithic .ci-deps archive
+      # (which contained the build tree) is never restored again.
       - name: Restore OBS SDK cache
         uses: actions/cache@v4
         with:
@@ -82,7 +97,7 @@ jobs:
             -ObsStudioVersion $env:OBS_STUDIO_VERSION `
             -ObsDepsVersion $env:OBS_DEPS_VERSION `
             -Configuration Release `
-            -PluginVersion ${{ steps.version.outputs.version }}
+            -PluginVersion ${{ needs.version.outputs.version }}
 
       # The installer compiles the DLL from build-msvc\Release (its local-build
       # layout) and the locales from data\, so put the built module there.
@@ -115,15 +130,15 @@ jobs:
           }
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
 
-          & $iscc "/DMyAppVersion=${{ steps.version.outputs.version }}" `
+          & $iscc "/DMyAppVersion=${{ needs.version.outputs.version }}" `
             "installer\RivuletMixInstaller.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC.exe exited with $LASTEXITCODE" }
 
       # Fail before publishing instead of attaching a missing or empty file.
-      - name: Verify the release files
+      - name: Verify the Windows files
         shell: pwsh
         run: |
-          $version = "${{ steps.version.outputs.version }}"
+          $version = "${{ needs.version.outputs.version }}"
           $files = @(
             "release\master-audio-mix-$version-windows-x64.zip"
             "release\RivuletMix-$version-Setup.exe"
@@ -134,6 +149,79 @@ jobs:
             if ((Get-Item $file).Length -le 0) { throw "empty release file: $file" }
           }
 
+      - name: Upload the Windows files
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            release/*.zip
+            release/*-Setup.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux (x86_64, OBS in Docker)
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # docker/ is the same image the Linux checks use locally: Arch's
+      # obs-studio package (the current OBS release, 33.0.3) with headers, CMake
+      # packages and the obs binary, so the plugin is built and tested against
+      # the OBS version that will load it. "pulse" runs a real headless OBS
+      # with the built module and asserts the playback stream appears - the
+      # artifact below is therefore a tested build, not just a compiled one.
+      - name: Build and test the plugin against the current OBS
+        run: |
+          bash docker/run.sh plugin
+          bash docker/run.sh pulse
+
+      # Same layout OBS 33 loads on Linux:
+      #   ~/.local/share/obs-studio/plugins/master-audio-mix/master-audio-mix.so
+      #   ~/.local/share/obs-studio/plugins/master-audio-mix/data/...
+      - name: Package the plugin
+        run: |
+          version="${{ needs.version.outputs.version }}"
+          pkg="dist/master-audio-mix"
+          mkdir -p "$pkg" release
+          cp build/docker/plugin/master-audio-mix.so "$pkg/"
+          cp -r data "$pkg/data"
+          tar -czf "release/master-audio-mix-$version-linux-x86_64.tar.gz" -C dist master-audio-mix
+
+          tar -tzf "release/master-audio-mix-$version-linux-x86_64.tar.gz"
+          test -s "release/master-audio-mix-$version-linux-x86_64.tar.gz"
+
+      - name: Upload the Linux files
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: release/*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  # Publishing needs both platforms: the release notes carry the checksums of
+  # every uploaded file, and a release missing one platform is worse than a
+  # failed job the maintainer can retry.
+  publish:
+    name: Publish (release notes, checksums, GitHub release)
+    needs: [version, windows, linux]
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download the Windows files
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release
+
+      - name: Download the Linux files
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-release
+          path: release
+
       # The release body comes from .github/release-notes-template.md (downloads,
       # requirements, install, notes) filled with the tag's CHANGELOG section and
       # the checksums of the files that were just built - not from the commit
@@ -141,7 +229,7 @@ jobs:
       - name: Build the release notes
         shell: pwsh
         run: |
-          $version = "${{ steps.version.outputs.version }}"
+          $version = "${{ needs.version.outputs.version }}"
           $tag = "${{ github.ref_name }}"
 
           # A released version needs its own CHANGELOG section: move "Unreleased"
@@ -166,12 +254,14 @@ jobs:
 
           $zip = "release/master-audio-mix-$version-windows-x64.zip"
           $setup = "release/RivuletMix-$version-Setup.exe"
+          $tarball = "release/master-audio-mix-$version-linux-x86_64.tar.gz"
           $notes = (Get-Content -Path .github/release-notes-template.md -Raw).
             Replace('{{VERSION}}', $version).
             Replace('{{TAG}}', $tag).
             Replace('{{CHANGELOG}}', $section).
             Replace('{{SHA256_SETUP}}', (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()).
-            Replace('{{SHA256_ZIP}}', (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant())
+            Replace('{{SHA256_ZIP}}', (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()).
+            Replace('{{SHA256_LINUX}}', (Get-FileHash -Path $tarball -Algorithm SHA256).Hash.ToLowerInvariant())
 
           # One line ending for the whole body (the template and the changelog
           # section do not have to agree), no BOM: gh sends the file as is.
@@ -183,23 +273,41 @@ jobs:
           Write-Host "Release notes: $($notes.Length) characters"
           Get-Content -Path release-notes.md | Select-Object -First 12
 
+      - name: Verify the release files
+        shell: pwsh
+        run: |
+          $version = "${{ needs.version.outputs.version }}"
+          $files = @(
+            "release\RivuletMix-$version-Setup.exe"
+            "release\master-audio-mix-$version-windows-x64.zip"
+            "release\master-audio-mix-$version-linux-x86_64.tar.gz"
+          )
+          Get-ChildItem release
+          foreach ($file in $files) {
+            if (-not (Test-Path $file)) { throw "missing release file: $file" }
+            if ((Get-Item $file).Length -le 0) { throw "empty release file: $file" }
+          }
+
       - name: Create the GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${{ steps.version.outputs.version }}"
+          version="${{ needs.version.outputs.version }}"
           tag="${{ github.ref_name }}"
-          zip="release/master-audio-mix-$version-windows-x64.zip"
-          setup="release/RivuletMix-$version-Setup.exe"
+          files=(
+            "release/RivuletMix-$version-Setup.exe"
+            "release/master-audio-mix-$version-windows-x64.zip"
+            "release/master-audio-mix-$version-linux-x86_64.tar.gz"
+          )
 
           # Pre-release tags (v1.1.0-rc1) stay marked as such.
           if [ "${version%%-*}" != "$version" ]; then
-            gh release create "$tag" "$zip" "$setup" \
+            gh release create "$tag" "${files[@]}" \
               --title "Rivulet Mix $version" \
               --notes-file release-notes.md --verify-tag --prerelease
           else
-            gh release create "$tag" "$zip" "$setup" \
+            gh release create "$tag" "${files[@]}" \
               --title "Rivulet Mix $version" \
               --notes-file release-notes.md --verify-tag
           fi
