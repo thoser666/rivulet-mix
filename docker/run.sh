@@ -55,6 +55,14 @@ fi
 # next run would otherwise start over just because the last one was red).
 if [ -n "$image_id" ]; then
 	mkdir -p "$repo/build/docker"
+	# The checks run as the image's unprivileged uid 1000, which is not the
+	# caller's uid on a Linux host (a CI runner is 1001): a directory created
+	# here would be unwritable in the container and CMake stops with "Unable
+	# to (re)create the private pkgRedirects directory". Only this one
+	# directory is opened; the files the container writes into it belong to
+	# uid 1000 either way. On Windows the bind mount has no such ownership,
+	# and chmod there is a no-op.
+	chmod 0777 "$repo/build/docker" 2>/dev/null || true
 	printf '%s\n' "$image_id" > "$stamp"
 fi
 
