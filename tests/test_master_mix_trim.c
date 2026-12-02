@@ -603,6 +603,76 @@ static void test_load_policy(void)
 	CHECK(!master_mix_trim_should_resume(false, true, true));
 }
 
+/* Volumes the fake "OBS" sees, indexed like the source stand-ins. */
+static float s_volumes[8];
+
+static void record_volume(const void *source, float volume, void *context)
+{
+	(void)context;
+	for (int i = 0; i < 8; i++)
+		if (source == src(i))
+			s_volumes[i] = volume;
+}
+
+/* A scene-collection switch destroys every tracked source, and OBS writes the
+ * outgoing collection right after SCENE_COLLECTION_CHANGING. Restoring the
+ * base volumes at that point is what keeps that file untrimmed; afterwards the
+ * journal must describe the *new* collection only, because it is stored per
+ * profile and its entries would otherwise be applied to the next collection's
+ * sources.
+ *
+ * Mirrors master_mix_prepare_scene_collection_switch() without OBS:
+ * restore_bases(), trim_clear(), journal_clear(), then a fresh capture. */
+static void test_collection_switch_restores_before_the_save(void)
+{
+	struct master_mix_trim trim = {0};
+	struct master_mix_trim_journal journal = {0};
+	const float bases[3] = {1.0f, 0.5f, 0.25f};
+	const void *sources[3] = {src(0), src(1), src(2)};
+
+	/* Trimming at 50 %: tracked with the user's volumes, scaled on the
+	 * sources - source 2 has no name, so it can never be journaled, but it
+	 * must still be restored. */
+	for (size_t i = 0; i < 3; i++) {
+		master_mix_trim_add(&trim, sources[i], bases[i]);
+		s_volumes[i] = bases[i] * 0.5f;
+	}
+	CHECK(master_mix_journal_capture(&journal, &trim, fake_name, fake_uuid,
+					 NULL, 0.5f) == 2);
+
+	/* The switch: the volumes go back before OBS saves the collection. */
+	CHECK(master_mix_trim_restore_bases(&trim, record_volume, NULL) == 3);
+	CHECK_NEAR(s_volumes[0], 1.0f, 1e-6);
+	CHECK_NEAR(s_volumes[1], 0.5f, 1e-6);
+	CHECK_NEAR(s_volumes[2], 0.25f, 1e-6);
+
+	/* Restoring alone keeps the journal: the entries are dropped on
+	 * purpose, once the volumes are back. */
+	CHECK(journal.count == 2);
+	master_mix_trim_clear(&trim);
+	master_mix_journal_clear(&journal);
+	CHECK(master_mix_trim_count(&trim) == 0);
+	CHECK(!journal.active);
+	CHECK(master_mix_journal_find(&journal, "Mic") == -1);
+
+	/* The new collection starts from its own faders: the old snapshot must
+	 * not leak a stored volume into a source that carries the same name. */
+	master_mix_trim_add(&trim, src(1), 0.7f);
+	master_mix_trim_add(&trim, src(4), 0.9f);
+	CHECK(master_mix_journal_capture(&journal, &trim, fake_name, fake_uuid,
+					 NULL, 0.5f) == 2);
+	const ptrdiff_t game = master_mix_journal_find(&journal, "Game");
+	CHECK(game >= 0);
+	CHECK_NEAR(journal.entries[game].volume, 0.7f, 1e-6);
+
+	/* No list, no callback: nothing to do rather than a crash. */
+	CHECK(master_mix_trim_restore_bases(NULL, record_volume, NULL) == 0);
+	CHECK(master_mix_trim_restore_bases(&trim, NULL, NULL) == 0);
+
+	master_mix_journal_free(&journal);
+	master_mix_trim_free(&trim);
+}
+
 /* ---------------------------------------------------------------------- */
 
 int main(void)
@@ -626,6 +696,7 @@ int main(void)
 	test_journal_v2_matching();
 	test_journal_capture_without_uuids();
 	test_load_policy();
+	test_collection_switch_restores_before_the_save();
 
 	printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;

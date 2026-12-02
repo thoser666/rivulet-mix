@@ -78,6 +78,27 @@ void master_mix_trim_clear(struct master_mix_trim *trim);
 /** Releases the entry array. */
 void master_mix_trim_free(struct master_mix_trim *trim);
 
+/** Applies @p volume to @p source (OBS in the plugin, a fake in the tests). */
+typedef void (*master_mix_trim_apply_fn)(const void *source, float volume,
+					 void *context);
+
+/**
+ * Puts every tracked source back to its pre-trim base volume, in list order,
+ * through @p apply. The list itself is left alone - the caller owns the OBS
+ * signal handlers and disconnects them when it drops the entries. Returns the
+ * number of sources restored (0 without a list or an apply function).
+ *
+ * This is the half of "undo the trim" that has to reach OBS before the scene
+ * collection is written: OBS emits SCENE_COLLECTION_CHANGING immediately
+ * before it saves the outgoing collection, so restoring there is what keeps
+ * that file untrimmed. Done afterwards, only a journal repair on the next
+ * start could fix it - and the journal is stored per profile, not per
+ * collection, so it has no room for two collections at once.
+ */
+size_t master_mix_trim_restore_bases(const struct master_mix_trim *trim,
+				     master_mix_trim_apply_fn apply,
+				     void *context);
+
 /**
  * Persisted "Trim All Sources" journal.
  *

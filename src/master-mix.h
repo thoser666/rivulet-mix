@@ -165,6 +165,18 @@ bool master_mix_get_trim_mode(void);
  *  No-op when the mode is off. */
 void master_mix_restore_trim_volumes(void);
 
+/** Prepares the trim for a scene-collection switch. Call from the
+ *  ..._SCENE_COLLECTION_CHANGING handler: OBS writes the outgoing collection
+ *  right after that event, so putting the pre-trim volumes back here is what
+ *  keeps them in that file.
+ *
+ *  This is a profile switch for the trim only: the sources the mode tracks are
+ *  about to be destroyed, so the mode ends (matching the profile-switch
+ *  policy) and the journal starts over with the new collection's sources. The
+ *  master fader, mute, monitoring and the output device are untouched - they
+ *  belong to the profile, which does not change. No-op when the mode is off. */
+void master_mix_prepare_scene_collection_switch(void);
+
 /** Returns true while the plugin-owned bus source exists. Used to reject
  *  user attempts to create additional instances of the source. */
 bool master_mix_has_source(void);
