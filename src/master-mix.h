@@ -47,6 +47,10 @@ struct master_mix_levels {
 	/** True when the pre-fader mix exceeded 0 dBFS in the last block. */
 	bool clipping;
 
+	/** Gain reduction the master limiter applied in the last block, in dB
+	 *  (>= 0; 0 when it did not act or is switched off). */
+	float limiter_reduction;
+
 	/** Peak level of each of the 6 output track mixes. */
 	float track_peaks[MASTER_MIX_MAX_TRACKS];
 };
@@ -124,6 +128,14 @@ float master_mix_get_gain(void);
 void master_mix_set_muted(bool muted);
 bool master_mix_get_muted(void);
 
+/** Master limiter: keeps the post-fader bus at -1 dBFS with an instantaneous
+ *  attack and a 100 ms release instead of letting it hard-clip. It acts on
+ *  what the plugin outputs (monitoring and the direct device output) and on
+ *  the master meter; it cannot change the stream/record level, which OBS
+ *  mixes itself (see "Trim All Sources"). Off by default. */
+void master_mix_set_limiter(bool enabled);
+bool master_mix_get_limiter(void);
+
 /** Routes the master bus through OBS audio monitoring
  *  (OBS Settings > Audio > Monitoring Device). */
 void master_mix_set_monitoring(bool enabled);
@@ -194,17 +206,17 @@ void master_mix_clear_status(void);
 bool master_mix_get_status(struct master_mix_status *out);
 
 /**
- * Persists the master fader (gain), mute, monitoring, output device and the
- * "Trim All Sources" journal (the pre-trim volume of every trimmed source)
- * to the current OBS profile as a JSON file
+ * Persists the master fader (gain), mute, limiter, monitoring, output device
+ * and the "Trim All Sources" journal (the pre-trim volume of every trimmed
+ * source) to the current OBS profile as a JSON file
  * ("<profile-path>/master-audio-mix.json"). Call from the UI thread.
  */
 void master_mix_save_settings(void);
 
 /**
- * Restores gain, mute, monitoring and output device from the current
- * OBS profile. Missing values keep their defaults (gain 1.0, unmuted,
- * monitoring off, no device). On the first call of a session it also
+ * Restores gain, mute, limiter, monitoring and output device from the current
+ * OBS profile. Missing values keep their defaults (gain 1.0, unmuted, limiter
+ * off, monitoring off, no device). On the first call of a session it also
  * repairs source volumes that a previous session left trimmed and resumes
  * trim mode when the whole journal was applied. A later call is a profile
  * switch: a trim that is still live is undone first, so one profile's base

@@ -203,6 +203,8 @@ private:
 	QPushButton *m_muteButton = nullptr;
 	QPushButton *m_monitorButton = nullptr;
 	QComboBox *m_deviceCombo = nullptr;
+	QCheckBox *m_limiterCheck = nullptr;
+	QLabel *m_limiterLabel = nullptr;
 	QCheckBox *m_trimCheck = nullptr;
 	QLabel *m_trimWarning = nullptr;
 	QLabel *m_statusLabel = nullptr;
@@ -286,6 +288,13 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	obs_enum_audio_monitoring_devices(add_device_entry, &list);
 	deviceRow->addWidget(m_deviceCombo, 1);
 
+	/* Master limiter: keeps the monitored/direct bus at -1 dBFS instead of
+	 * letting a hot mix hard-clip. Off by default. */
+	m_limiterCheck = new QCheckBox(
+		obs_module_text("MasterAudioMix.Limiter"), this);
+	m_limiterCheck->setToolTip(
+		obs_module_text("MasterAudioMix.LimiterTip"));
+
 	/* Trim All Sources mode with an explicit warning. */
 	m_trimCheck = new QCheckBox(
 		obs_module_text("MasterAudioMix.TrimMode"), this);
@@ -322,6 +331,13 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	m_clipLabel->setVisible(false);
 	clipRow->addWidget(m_clipLabel, 1);
 
+	/* Gain reduction the limiter is applying right now ("Limiter -3.2 dB").
+	 * Hidden while it is not acting, so the row stays quiet. */
+	m_limiterLabel = new QLabel(this);
+	m_limiterLabel->setStyleSheet("color: #8ab4f8; font-weight: bold;");
+	m_limiterLabel->setVisible(false);
+	clipRow->addWidget(m_limiterLabel, 1);
+
 	m_resetButton = new QPushButton(
 		obs_module_text("MasterAudioMix.ResetPeak"), this);
 	clipRow->addWidget(m_resetButton);
@@ -352,6 +368,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	topRow->addLayout(tracksRow, 1);
 	root->addLayout(topRow, 1);
 	root->addLayout(deviceRow);
+	root->addWidget(m_limiterCheck);
 	root->addWidget(m_trimCheck);
 	root->addWidget(m_trimWarning);
 	root->addLayout(statusRow);
@@ -382,6 +399,11 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			master_mix_set_output_device(id.toUtf8().constData());
 			scheduleSave();
 		});
+	connect(m_limiterCheck, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			master_mix_set_limiter(checked);
+			scheduleSave();
+		});
 	connect(m_trimCheck, &QCheckBox::toggled, this,
 		[this](bool checked) {
 			master_mix_set_trim_mode(checked);
@@ -405,12 +427,14 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		const QSignalBlocker blockMute(m_muteButton);
 		const QSignalBlocker blockMonitor(m_monitorButton);
 		const QSignalBlocker blockTrim(m_trimCheck);
+		const QSignalBlocker blockLimiter(m_limiterCheck);
 		const QSignalBlocker blockDevice(m_deviceCombo);
 
 		m_fader->setValue(
 			(int)std::lround(master_mix_get_gain() * 100.0f));
 		m_muteButton->setChecked(master_mix_get_muted());
 		m_monitorButton->setChecked(master_mix_get_monitoring());
+		m_limiterCheck->setChecked(master_mix_get_limiter());
 		m_trimCheck->setChecked(master_mix_get_trim_mode());
 		m_trimWarning->setVisible(master_mix_get_trim_mode());
 		const QString currentDevice =
@@ -497,6 +521,18 @@ void MasterMixDock::refresh()
 	if (levels.clipping)
 		m_clipLatched = true;
 	m_clipLabel->setVisible(m_clipLatched);
+
+	/* Show the limiter's current gain reduction, but only while it is
+	 * actually working (> 0.1 dB); an idle limiter should stay quiet. */
+	if (levels.limiter_reduction >= 0.1f) {
+		m_limiterLabel->setText(
+			QString::fromUtf8(
+				obs_module_text("MasterAudioMix.LimiterActive"))
+				.arg(levels.limiter_reduction, 0, 'f', 1));
+		m_limiterLabel->setVisible(true);
+	} else {
+		m_limiterLabel->setVisible(false);
+	}
 
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		m_trackMeters[i]->setPeak(levels.track_peaks[i]);
@@ -674,10 +710,12 @@ void MasterMixDock::refreshControls()
 	const QSignalBlocker blockMute(m_muteButton);
 	const QSignalBlocker blockDevice(m_deviceCombo);
 	const QSignalBlocker blockTrim(m_trimCheck);
+	const QSignalBlocker blockLimiter(m_limiterCheck);
 
 	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
 	m_muteButton->setChecked(master_mix_get_muted());
 	m_monitorButton->setChecked(master_mix_get_monitoring());
+	m_limiterCheck->setChecked(master_mix_get_limiter());
 
 	/* A profile switch and a scene-collection switch both end the trim
 	 * mode in the core (its sources are gone), so the controls have to

@@ -39,9 +39,9 @@ float master_mix_dsp_capture(float *dst, const float *const *src,
 	return peak;
 }
 
-void master_mix_dsp_finalise(float *bus, const float *const *mixes,
-			     size_t n_mixes, int channels, size_t frames,
-			     float gain, float *pre_peak, float *post_peak)
+void master_mix_dsp_sum(float *bus, const float *const *mixes,
+			size_t n_mixes, int channels, size_t frames,
+			float gain, float *pre_peak, float *post_peak)
 {
 	float pre = 0.0f;
 	float post = 0.0f;
@@ -65,19 +65,15 @@ void master_mix_dsp_finalise(float *bus, const float *const *mixes,
 				out[f] += src[f];
 		}
 
-		/* Pre-fader peak, master gain, clamp for the monitored bus. */
+		/* Pre-fader peak, then the master gain. No clamp here: a
+		 * following limiter needs the real peaks. */
 		for (size_t f = 0; f < frames; f++) {
 			const float a = fabsf(out[f]);
 			if (a > pre)
 				pre = a;
 
-			float v = out[f] * gain;
-			if (v > 1.0f)
-				v = 1.0f;
-			else if (v < -1.0f)
-				v = -1.0f;
+			const float v = out[f] * gain;
 			out[f] = v;
-
 			if (fabsf(v) > post)
 				post = fabsf(v);
 		}
@@ -87,9 +83,143 @@ void master_mix_dsp_finalise(float *bus, const float *const *mixes,
 	*post_peak = post;
 }
 
+void master_mix_dsp_clamp(float *bus, int channels, size_t frames)
+{
+	if (!bus)
+		return;
+
+	for (int c = 0; c < channels; c++) {
+		float *p = bus + (size_t)c * frames;
+		for (size_t f = 0; f < frames; f++) {
+			if (p[f] > 1.0f)
+				p[f] = 1.0f;
+			else if (p[f] < -1.0f)
+				p[f] = -1.0f;
+		}
+	}
+}
+
+float master_mix_dsp_peak(const float *bus, int channels, size_t frames)
+{
+	float peak = 0.0f;
+	if (!bus)
+		return peak;
+
+	for (int c = 0; c < channels; c++) {
+		const float *p = bus + (size_t)c * frames;
+		for (size_t f = 0; f < frames; f++) {
+			const float a = fabsf(p[f]);
+			if (a > peak)
+				peak = a;
+		}
+	}
+	return peak;
+}
+
+void master_mix_dsp_finalise(float *bus, const float *const *mixes,
+			     size_t n_mixes, int channels, size_t frames,
+			     float gain, float *pre_peak, float *post_peak)
+{
+	master_mix_dsp_sum(bus, mixes, n_mixes, channels, frames, gain,
+			   pre_peak, post_peak);
+	master_mix_dsp_clamp(bus, channels, frames);
+
+	/* The clamped bus cannot exceed full scale, so the reported post-gain
+	 * peak is the raw one capped at 1.0. */
+	if (*post_peak > 1.0f)
+		*post_peak = 1.0f;
+}
+
 float master_mix_dsp_peak_hold(float post_peak, float peak_hold)
 {
 	if (post_peak >= peak_hold)
 		return post_peak;
 	return peak_hold * 0.99f;
+}
+
+void master_mix_limiter_init(struct master_mix_limiter *limiter,
+			     float threshold, float release_ms,
+			     unsigned sample_rate)
+{
+	if (!limiter)
+		return;
+
+	if (!(threshold > 0.0f) || threshold > 1.0f)
+		threshold = MASTER_MIX_LIMITER_THRESHOLD;
+	if (!(release_ms > 0.0f))
+		release_ms = MASTER_MIX_LIMITER_RELEASE_MS;
+	if (sample_rate == 0)
+		sample_rate = 48000;
+
+	limiter->threshold = threshold;
+	/* One-pole release: the time constant is the release time, so the
+	 * gain is back within ~1 % after five of them. */
+	const float tau = release_ms * 0.001f * (float)sample_rate;
+	limiter->release = 1.0f - expf(-1.0f / tau);
+	limiter->gain = 1.0f;
+}
+
+void master_mix_limiter_reset(struct master_mix_limiter *limiter)
+{
+	if (limiter)
+		limiter->gain = 1.0f;
+}
+
+float master_mix_limiter_process(struct master_mix_limiter *limiter,
+				 float *bus, int channels, size_t frames)
+{
+	if (!limiter || !bus || channels <= 0 || frames == 0)
+		return 0.0f;
+
+	/* Keep the envelope inside (0, 1]: a hand-edited or uninitialised
+	 * struct must not silence the bus. */
+	if (!(limiter->threshold > 0.0f) || limiter->threshold > 1.0f)
+		limiter->threshold = MASTER_MIX_LIMITER_THRESHOLD;
+	if (!(limiter->release > 0.0f) || limiter->release > 1.0f)
+		limiter->release = 0.001f;
+	if (!(limiter->gain > 0.0f) || limiter->gain > 1.0f)
+		limiter->gain = 1.0f;
+
+	float min_gain = 1.0f;
+
+	/* Frame by frame, because one gain has to serve every channel of the
+	 * same instant - otherwise the stereo image would shift. */
+	for (size_t f = 0; f < frames; f++) {
+		float peak = 0.0f;
+		for (int c = 0; c < channels; c++) {
+			const float a =
+				fabsf(bus[(size_t)c * frames + f]);
+			if (a > peak)
+				peak = a;
+		}
+
+		float target = 1.0f;
+		if (peak > limiter->threshold)
+			target = limiter->threshold / peak;
+
+		if (target < limiter->gain)
+			limiter->gain = target; /* instant attack */
+		else
+			limiter->gain +=
+				(1.0f - limiter->gain) * limiter->release;
+
+		if (limiter->gain < min_gain)
+			min_gain = limiter->gain;
+
+		for (int c = 0; c < channels; c++) {
+			float *p = &bus[(size_t)c * frames + f];
+			float v = *p * limiter->gain;
+			/* Safety net: rounding and an in-flight gain
+			 * increase can leave a sample a hair above 1.0. */
+			if (v > 1.0f)
+				v = 1.0f;
+			else if (v < -1.0f)
+				v = -1.0f;
+			*p = v;
+		}
+	}
+
+	if (min_gain >= 1.0f)
+		return 0.0f;
+	return -20.0f * log10f(min_gain);
 }

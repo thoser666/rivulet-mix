@@ -170,6 +170,42 @@ static void test_finalise_no_mixes_is_silence(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* master_mix_dsp_sum / clamp / peak (the limiter path)                    */
+/* ---------------------------------------------------------------------- */
+
+static void test_sum_leaves_the_bus_unclamped(void)
+{
+	const float t0[2] = {1.6f, -1.2f};
+	const float *mixes[1] = {t0};
+	float bus[2];
+	float pre = 0.0f, post = 0.0f;
+
+	master_mix_dsp_sum(bus, mixes, 1, 1, 2, 1.0f, &pre, &post);
+
+	CHECK_NEAR(pre, 1.6f, 1e-6);
+	CHECK_NEAR(post, 1.6f, 1e-6);
+	CHECK_NEAR(bus[0], 1.6f, 1e-6);
+	CHECK_NEAR(bus[1], -1.2f, 1e-6);
+
+	master_mix_dsp_clamp(bus, 1, 2);
+	CHECK_NEAR(bus[0], 1.0f, 1e-6);
+	CHECK_NEAR(bus[1], -1.0f, 1e-6);
+	CHECK_NEAR(master_mix_dsp_peak(bus, 1, 2), 1.0f, 1e-6);
+}
+
+static void test_sum_without_mixes_is_silence(void)
+{
+	float bus[2] = {1.0f, 1.0f};
+	float pre = 0.0f, post = 0.0f;
+
+	master_mix_dsp_sum(bus, NULL, 0, 1, 2, 1.0f, &pre, &post);
+
+	CHECK(bus[0] == 0.0f && bus[1] == 0.0f);
+	CHECK_NEAR(pre, 0.0f, 1e-6);
+	CHECK_NEAR(post, 0.0f, 1e-6);
+}
+
+/* ---------------------------------------------------------------------- */
 /* master_mix_dsp_peak_hold                                                */
 /* ---------------------------------------------------------------------- */
 
@@ -197,6 +233,102 @@ static void test_peak_hold_equal_peak_no_decay(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* master_mix_limiter_*                                                    */
+/* ---------------------------------------------------------------------- */
+
+static void test_limiter_below_threshold_is_untouched(void)
+{
+	struct master_mix_limiter limiter;
+	master_mix_limiter_init(&limiter, 0.5f, 100.0f, 48000);
+
+	float bus[2] = {0.4f, -0.25f};
+
+	CHECK_NEAR(master_mix_limiter_process(&limiter, bus, 1, 2), 0.0f,
+		   1e-6);
+	CHECK_NEAR(bus[0], 0.4f, 1e-6);
+	CHECK_NEAR(bus[1], -0.25f, 1e-6);
+}
+
+static void test_limiter_instant_attack_limits_every_sample(void)
+{
+	struct master_mix_limiter limiter;
+	master_mix_limiter_init(&limiter, 0.5f, 100.0f, 48000);
+
+	/* 2.0 -> gain 0.25; -4.0 -> gain 0.125 (instant attack); 1.0 then
+	 * releases a hair instead of jumping back to unity. */
+	float bus[3] = {2.0f, -4.0f, 1.0f};
+	const float reduction = master_mix_limiter_process(&limiter, bus, 1, 3);
+
+	CHECK_NEAR(reduction, -20.0f * log10f(0.125f), 0.01);
+	CHECK_NEAR(bus[0], 0.5f, 1e-6);
+	CHECK_NEAR(bus[1], -0.5f, 1e-6);
+	CHECK(bus[2] >= 0.125f && bus[2] < 0.126f);
+}
+
+static void test_limiter_keeps_the_stereo_image(void)
+{
+	struct master_mix_limiter limiter;
+	master_mix_limiter_init(&limiter, 0.5f, 100.0f, 48000);
+
+	/* One gain for both channels: the louder channel sets it, the quieter
+	 * one keeps its relative level. */
+	float bus[2] = {1.0f, 0.5f};
+
+	master_mix_limiter_process(&limiter, bus, 2, 1);
+	CHECK_NEAR(bus[0], 0.5f, 1e-6);
+	CHECK_NEAR(bus[1], 0.25f, 1e-6);
+}
+
+static void test_limiter_release_recovers(void)
+{
+	struct master_mix_limiter limiter;
+	master_mix_limiter_init(&limiter, 0.5f, 100.0f, 48000);
+
+	float loud = 2.0f;
+	master_mix_limiter_process(&limiter, &loud, 1, 1);
+	CHECK_NEAR(limiter.gain, 0.25f, 1e-6);
+
+	/* One time constant of silence (100 ms = 4800 samples at 48 kHz): the
+	 * gain is back to 1 - (1 - 0.25) / e. */
+	float quiet[4800];
+	memset(quiet, 0, sizeof(quiet));
+	master_mix_limiter_process(&limiter, quiet, 1, 4800);
+
+	CHECK(limiter.gain > 0.25f);
+	CHECK_NEAR(limiter.gain, 1.0f - 0.75f * expf(-1.0f), 0.01);
+}
+
+static void test_limiter_survives_bad_arguments(void)
+{
+	struct master_mix_limiter limiter;
+
+	/* Out-of-range setup falls back to the defaults. */
+	master_mix_limiter_init(&limiter, 0.0f, -5.0f, 0);
+	CHECK_NEAR(limiter.threshold, MASTER_MIX_LIMITER_THRESHOLD, 1e-6);
+	CHECK(limiter.release > 0.0f && limiter.release < 1.0f);
+	CHECK_NEAR(limiter.gain, 1.0f, 1e-6);
+
+	/* No frames, no limiter, no bus: nothing happens and nothing crashes. */
+	float bus[1] = {2.0f};
+	CHECK_NEAR(master_mix_limiter_process(&limiter, bus, 1, 0), 0.0f,
+		   1e-6);
+	CHECK_NEAR(bus[0], 2.0f, 1e-6);
+	CHECK_NEAR(master_mix_limiter_process(NULL, bus, 1, 1), 0.0f, 1e-6);
+	CHECK_NEAR(master_mix_limiter_process(&limiter, NULL, 1, 1), 0.0f,
+		   1e-6);
+	CHECK_NEAR(master_mix_limiter_process(&limiter, bus, 0, 1), 0.0f,
+		   1e-6);
+
+	/* An envelope that was never initialised must not mute the bus. */
+	limiter.gain = 0.0f;
+	master_mix_limiter_process(&limiter, bus, 1, 1);
+	CHECK_NEAR(bus[0], MASTER_MIX_LIMITER_THRESHOLD, 1e-4);
+
+	master_mix_limiter_reset(&limiter);
+	CHECK_NEAR(limiter.gain, 1.0f, 1e-6);
+}
+
+/* ---------------------------------------------------------------------- */
 
 int main(void)
 {
@@ -208,8 +340,15 @@ int main(void)
 	test_finalise_mute();
 	test_finalise_multichannel();
 	test_finalise_no_mixes_is_silence();
+	test_sum_leaves_the_bus_unclamped();
+	test_sum_without_mixes_is_silence();
 	test_peak_hold_rise_and_decay();
 	test_peak_hold_equal_peak_no_decay();
+	test_limiter_below_threshold_is_untouched();
+	test_limiter_instant_attack_limits_every_sample();
+	test_limiter_keeps_the_stereo_image();
+	test_limiter_release_recovers();
+	test_limiter_survives_bad_arguments();
 
 	printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;
