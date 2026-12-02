@@ -2,18 +2,21 @@
 #
 # The Linux checks of this project, run inside the image built from Dockerfile.
 #
-#   master-mix-checks.sh [plugin|tests|pulse|all]
+#   master-mix-checks.sh [plugin|tests|tsan|asan|pulse|all]
 #
-#   plugin  configure + build the real plugin target against Ubuntu's
-#           libobs-dev, with -Werror and -Wl,--no-undefined - the same flags
+#   plugin  configure + build the real plugin target against Arch's obs-studio,
+#           with -Werror and -Wl,--no-undefined - the same flags
 #           .github/workflows/linux-plugin-build.yml uses. This is the only
 #           target that compiles src/master-mix-output-pulse.c.
 #   tests   configure with MASTER_MIX_TESTS_WERROR=ON, build and run the five
 #           suites through ctest. These need no OBS SDK and no Qt.
+#   tsan    the same suites under ThreadSanitizer (races).
+#   asan    the same suites under AddressSanitizer + UndefinedBehaviorSanitizer
+#           (memory errors and undefined behaviour).
 #   pulse   run .github/scripts/pulse-headless-test.sh against the module built
 #           by "plugin": private PulseAudio daemon + null sink, OBS under Xvfb,
 #           assert that the plugin's sink input appears and is uncorked.
-#   all     plugin, tests, pulse (default)
+#   all     plugin, tests, tsan, asan, pulse (default)
 #
 # The source is expected at /src (bind mount) and the build output goes to
 # /src/build/docker, which is git-ignored - a checkout stays clean and a plain
@@ -95,6 +98,32 @@ run_unit_tests() {
 	ctest --test-dir "$build_root/tests" --output-on-failure
 }
 
+# The two sanitizer legs of .github/workflows/linux-tests.yml. They need no
+# OBS SDK either - the tested units are OBS-free - but they need libasan,
+# libtsan and libubsan from the toolchain, which the image's gcc provides.
+#
+# The environment is the one CI sets, so a report that fails there fails here
+# too: without halt_on_error a sanitizer only warns and the run stays green.
+run_sanitizer_tests() {
+	local sanitizers=$1 name=$2 dir=$build_root/sanitize-$2
+
+	echo "== configuring the unit tests under $name ($sanitizers, -Werror)"
+	cmake -S "$src" -B "$dir" -G Ninja \
+		-DCMAKE_BUILD_TYPE=RelWithDebInfo \
+		-DMASTER_MIX_BUILD_TESTS=ON \
+		-DMASTER_MIX_TESTS_WERROR=ON \
+		-DMASTER_MIX_TESTS_SANITIZE="$sanitizers"
+
+	echo "== building the unit tests ($name)"
+	cmake --build "$dir"
+
+	echo "== ctest ($name)"
+	TSAN_OPTIONS=${TSAN_OPTIONS:-halt_on_error=1} \
+		ASAN_OPTIONS=${ASAN_OPTIONS:-halt_on_error=1:detect_leaks=1} \
+		UBSAN_OPTIONS=${UBSAN_OPTIONS:-halt_on_error=1:print_stacktrace=1} \
+		ctest --test-dir "$dir" --output-on-failure
+}
+
 run_pulse_test() {
 	local module=$build_root/plugin/master-audio-mix.so
 	if [ ! -f "$module" ]; then
@@ -127,16 +156,24 @@ plugin | build)
 tests | ctest)
 	run_unit_tests
 	;;
+tsan)
+	run_sanitizer_tests thread tsan
+	;;
+asan)
+	run_sanitizer_tests address,undefined asan
+	;;
 pulse)
 	run_pulse_test
 	;;
 all)
 	build_plugin
 	run_unit_tests
+	run_sanitizer_tests thread tsan
+	run_sanitizer_tests address,undefined asan
 	run_pulse_test
 	;;
 *)
-	echo "usage: $0 [plugin|tests|pulse|all]" >&2
+	echo "usage: $0 [plugin|tests|tsan|asan|pulse|all]" >&2
 	exit 2
 	;;
 esac

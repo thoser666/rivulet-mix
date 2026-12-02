@@ -3,9 +3,11 @@
 # Host-side wrapper around docker/Dockerfile: builds the image once, then runs
 # one of the Linux checks in it with this checkout bind-mounted at /src.
 #
-#   bash docker/run.sh            # plugin build + ctest + headless PulseAudio test
+#   bash docker/run.sh            # everything below, in this order
 #   bash docker/run.sh plugin     # only the plugin build
 #   bash docker/run.sh tests      # only ctest
+#   bash docker/run.sh tsan       # only the ThreadSanitizer run
+#   bash docker/run.sh asan       # only the ASan + UBSan run
 #   bash docker/run.sh pulse      # only the headless PulseAudio test
 #   REBUILD=1 bash docker/run.sh  # rebuild the image (after editing Dockerfile)
 #
@@ -57,7 +59,11 @@ if [ -n "$image_id" ]; then
 fi
 
 echo "== running '$step' in $image"
+# seccomp=unconfined is for the sanitizer runs: ThreadSanitizer disables ASLR
+# through personality() and aborts with "unable to disable ASLR (perhaps
+# sandboxing is enabled?)" when Docker's default seccomp profile blocks that
+# call. The container still runs as an unprivileged user (uid 1000).
 MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
-	docker run --rm --init \
+	docker run --rm --init --security-opt seccomp=unconfined \
 		-v "${source_dir}:/src" \
 		"$image" "$step"

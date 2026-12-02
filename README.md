@@ -46,7 +46,7 @@ See [Install](#install) for the two-line version.
 | Mute | Silences the master bus. |
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). |
 | Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. |
-| Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. |
+| Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. Switching the scene collection while trimming is treated like a profile switch: the pre-trim volumes go back onto the sources before OBS writes the outgoing collection, so that file is saved untrimmed instead of keeping the scaled volumes with no journal entry to repair them. |
 | Status line | Shows the failures that would otherwise only reach the OBS log: an output device that could not be opened, settings that could not be saved, a trim journal that could only be applied in part, or *Trim All Sources* finding no routed source. Colour-coded by severity and dismissible. The core reports the message id plus its arguments, the dock turns that into text from `data/locale`, so the line follows the UI language like every other label. |
 | Per-profile persistence | Fader, mute, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
 | i18n | `en-US` and `de-DE` locale files; add more in `data/locale/`. |
@@ -254,7 +254,7 @@ ctest --test-dir build --output-on-failure
 | `master-mix-dsp-edge-tests` | Zero channels, zero frames, null source pointers, zero mixes, extreme gain |
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
-| `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, and the load policy for profile switches and resuming the mode |
+| `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, the load policy for profile switches and resuming the mode, and the scene-collection switch (base volumes restored before OBS saves, nothing carried into the next collection) |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
 avoid VLAs and MSVC-specific extensions so the same suite runs in the
@@ -333,7 +333,7 @@ bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/local
 
 ### Docker: the same checks without a Linux install
 
-`docker/` runs the three Linux checks against the **current OBS release** in
+`docker/` runs the Linux checks against the **current OBS release** in
 one container, so a Windows or macOS checkout needs only a running Docker
 engine - no WSL distribution with OBS, Qt and PulseAudio installed, and no host
 toolchain.
@@ -354,8 +354,10 @@ the entrypoint prints the SDK version it found.
 | --- | --- |
 | `plugin` | configure + build `master-audio-mix` against that OBS with `-Werror` and `-Wl,--no-undefined`; asserts that the PulseAudio backend was compiled |
 | `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the five suites through `ctest` (no SDK needed) |
+| `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
+| `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
 | `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, once with a working device and once with a device that cannot be opened |
-| `all` (default) | all three, in that order |
+| `all` (default) | all five, in that order |
 
 Only the toolchain lives in the image; the checkout is bind-mounted at `/src`,
 so editing code needs no rebuild. Build output goes to `build/docker/`, which
@@ -363,13 +365,18 @@ is git-ignored and does not disturb a host build in `build/`.
 
 ```bash
 bash docker/run.sh            # builds the image on first use, then runs everything
+bash docker/run.sh tsan       # only the ThreadSanitizer run (asan: ASan + UBSan)
 bash docker/run.sh pulse      # only the headless PulseAudio test
 REBUILD=1 bash docker/run.sh  # rebuild the image after editing docker/Dockerfile
 ```
 
 The wrapper works from Git Bash as well: it sets `MSYS_NO_PATHCONV` and converts
 the mount path with `cygpath`, so the container path `/src` is not rewritten
-into a Windows path. From a POSIX shell the two commands are equivalent to
+into a Windows path. It also starts the container with
+`--security-opt seccomp=unconfined`: ThreadSanitizer turns ASLR off through
+`personality()`, and Docker's default seccomp profile blocks that call, which
+makes every test abort with "unable to disable ASLR". The container still runs
+as an unprivileged user. From a POSIX shell the two commands are equivalent to
 running the steps listed above:
 
 ```bash

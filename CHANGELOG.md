@@ -34,7 +34,10 @@
   shells and from Git Bash on Windows, so reproducing the Linux checks no
   longer needs a WSL distribution with OBS, Qt and PulseAudio installed. It
   discards `build/docker` when the image changed, because CMake caches absolute
-  paths from the previous distribution.
+  paths from the previous distribution. The unit suites also run there under
+  ThreadSanitizer and under AddressSanitizer + UndefinedBehaviorSanitizer - the
+  two sanitizer legs of the Linux test workflow - so a race or a memory error
+  can be reproduced without WSL as well.
 
 ### Fixed
 
@@ -69,6 +72,17 @@
   failure that looked like a broken backend. The script now writes the profile,
   the scene collection and the `[Basic]` profile/collection selection, which is
   the same layout OBS creates itself.
+- Switching the scene collection while *Trim All Sources* was active left the
+  outgoing collection saved with the trimmed volumes, and its journal entries
+  were thrown away: the next capture overwrote them with the new collection's
+  sources, so the old faders could never be repaired. The switch now behaves
+  like a profile switch - `OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING` fires
+  before OBS writes the outgoing collection, so the pre-trim volumes go back
+  onto the sources there and that file is saved untrimmed. The mode ends with
+  the collection and the journal starts over with the new collection's sources;
+  the dock controls follow instead of showing an active trim for a mode that is
+  no longer running. Covered by
+  `test_collection_switch_restores_before_the_save()`.
 
 ## 1.0.0 — 2026-11-23
 
