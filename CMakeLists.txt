@@ -100,6 +100,13 @@ if(MASTER_MIX_BUILD_TESTS)
     src/master-mix-trim.c
     tests/test_master_mix_trim.c
   )
+
+  # Output device selection: a persisted device that is not connected keeps its
+  # selection and is opened once it is back.
+  master_mix_add_test(master-mix-device-tests
+    src/master-mix-device.c
+    tests/test_master_mix_device.c
+  )
 endif()
 
 # ---------------------------------------------------------------------------
@@ -146,6 +153,8 @@ add_library(master-audio-mix MODULE
   src/master-mix.c
   src/master-mix-cycle.h
   src/master-mix-cycle.c
+  src/master-mix-device.h
+  src/master-mix-device.c
   src/master-mix-trim.h
   src/master-mix-trim.c
   src/master-mix-dsp.h

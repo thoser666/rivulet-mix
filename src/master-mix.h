@@ -81,6 +81,11 @@ enum master_mix_status_message {
 	MASTER_MIX_STATUS_MESSAGE_TRIM_NO_SOURCES,
 	/** The selected output device could not be opened. */
 	MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
+	/** The persisted output device is not connected (unplugged, or a new
+	 *  endpoint id after a re-plug or driver reinstall). The selection is
+	 *  kept, the dock lists it as not connected, and the output opens by
+	 *  itself once the device is back. */
+	MASTER_MIX_STATUS_MESSAGE_DEVICE_MISSING,
 	/** The profile settings file could not be written. */
 	MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED,
 };
@@ -148,9 +153,17 @@ void master_mix_reset_peak_hold(void);
  *  Pass NULL or "" to disable direct device output (the bus then only
  *  reaches OBS' own audio monitoring / the "Master Audio Mix" source).
  *  "default" selects the system default render endpoint; otherwise pass
- *  an id from obs_enum_audio_monitoring_devices. */
+ *  an id from obs_enum_audio_monitoring_devices. An id that is not part of
+ *  that list any more (the device was unplugged, or it got a new endpoint id)
+ *  stays selected: nothing is opened until the device is back, and
+ *  master_mix_output_device_pending() reports that state. */
 void master_mix_set_output_device(const char *device_id);
 const char *master_mix_get_output_device(void);
+
+/** True while the selected device is not connected: its id is kept (persisted
+ *  and shown in the dock) and the output is opened as soon as the device
+ *  appears again. */
+bool master_mix_output_device_pending(void);
 
 /** "Trim All Sources" mode: the master fader additionally scales the
  *  volume of every source that is routed to an output track
