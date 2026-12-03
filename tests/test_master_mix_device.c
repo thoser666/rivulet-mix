@@ -1,0 +1,119 @@
+/*
+ * Unit tests for the output device selection policy (src/master-mix-device.c)
+ *
+ * The case that matters is the one a profile hits after a device was unplugged:
+ * its id is missing from a usable device list, and the selection must *not* be
+ * dropped - it waits until the device is back. No OBS dependency here, the
+ * enumeration result is passed in.
+ *
+ * Copyright (C) 2026 Steffen Brumm
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "master-mix-device.h"
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+#define CHECK(cond)                                                          \
+	do {                                                                 \
+		g_checks++;                                                  \
+		if (!(cond)) {                                               \
+			g_failures++;                                        \
+			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,        \
+				__LINE__, #cond);                            \
+		}                                                            \
+	} while (0)
+
+/* The id from the report, and a device that is part of the list. */
+static const char *const missing_id =
+	"{0.0.0.00000000}.{d7be964b-7e88-4557-8ad4-10c10c19fa1a}";
+static const char *const present_id =
+	"{0.0.0.00000000}.{0b11eff9-bf02-4380-b288-242454823d77}";
+
+/* ---------------------------------------------------------------------- */
+
+static void test_no_selection(void)
+{
+	CHECK(master_mix_device_load_action(NULL, true, false) ==
+	      MASTER_MIX_DEVICE_LOAD_NONE);
+	CHECK(master_mix_device_load_action("", true, false) ==
+	      MASTER_MIX_DEVICE_LOAD_NONE);
+	/* An empty selection is off, whatever the device list says. */
+	CHECK(master_mix_device_load_action("", false, true) ==
+	      MASTER_MIX_DEVICE_LOAD_NONE);
+}
+
+static void test_default_always_opens(void)
+{
+	CHECK(master_mix_device_load_action("default", true, false) ==
+	      MASTER_MIX_DEVICE_LOAD_OPEN);
+	CHECK(master_mix_device_load_action("default", true, true) ==
+	      MASTER_MIX_DEVICE_LOAD_OPEN);
+	CHECK(master_mix_device_load_action("default", false, false) ==
+	      MASTER_MIX_DEVICE_LOAD_OPEN);
+}
+
+static void test_present_device_opens(void)
+{
+	CHECK(master_mix_device_load_action(present_id, true, true) ==
+	      MASTER_MIX_DEVICE_LOAD_OPEN);
+	/* Found even without a trustworthy list: it is there. */
+	CHECK(master_mix_device_load_action(present_id, false, true) ==
+	      MASTER_MIX_DEVICE_LOAD_OPEN);
+}
+
+static void test_missing_device_keeps_the_selection(void)
+{
+	/* The reported case: the id is not in a usable list any more. */
+	CHECK(master_mix_device_load_action(missing_id, true, false) ==
+	      MASTER_MIX_DEVICE_LOAD_WAIT);
+}
+
+static void test_unknown_list_opens(void)
+{
+	/* No list at all (audio server not up yet): trying is the only way to
+	 * find out, and waiting here could keep a valid selection silent. */
+	CHECK(master_mix_device_load_action(missing_id, false, false) ==
+	      MASTER_MIX_DEVICE_LOAD_OPEN);
+}
+
+static void test_retry_interval(void)
+{
+	const uint64_t interval = MASTER_MIX_DEVICE_RETRY_INTERVAL_NS;
+
+	/* Never checked: due right away. */
+	CHECK(master_mix_device_retry_due(0, 0));
+	CHECK(master_mix_device_retry_due(5000, 0));
+
+	/* Too early, exactly on time, late. */
+	CHECK(!master_mix_device_retry_due(interval - 1, 0 + 1));
+	CHECK(!master_mix_device_retry_due(interval / 2, 1));
+	CHECK(master_mix_device_retry_due(1 + interval, 1));
+	CHECK(master_mix_device_retry_due(1 + interval * 10, 1));
+
+	/* A clock that moved backwards must not postpone the check forever. */
+	CHECK(master_mix_device_retry_due(10, 100));
+}
+
+/* ---------------------------------------------------------------------- */
+
+int main(void)
+{
+	test_no_selection();
+	test_default_always_opens();
+	test_present_device_opens();
+	test_missing_device_keeps_the_selection();
+	test_unknown_list_opens();
+	test_retry_interval();
+
+	printf("%d checks, %d failures\n", g_checks, g_failures);
+	return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;
+}

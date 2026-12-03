@@ -30,6 +30,7 @@
 
 #include "master-mix.h"
 #include "master-mix-cycle.h"
+#include "master-mix-device.h"
 #include "master-mix-dsp.h"
 #include "master-mix-output.h"
 #include "master-mix-trim.h"
@@ -86,6 +87,13 @@ struct master_mix {
 	 * plugin-owned bus source (OBS monitoring / routing path). */
 	struct master_mix_output *output;
 	char *output_device_id;
+	/* Set while output_device_id names a device that is not connected: the
+	 * id stays selected (and persisted) and the output is opened as soon as
+	 * the device shows up again (see output_device_retry). UI thread only,
+	 * like output_device_id. */
+	bool output_device_pending;
+	/* Time of the last look at the device list for a pending selection. */
+	uint64_t output_device_checked;
 	/* Outputs the UI thread swapped out; the audio thread destroys them on
 	 * its next block (see "Direct device output ownership" below). */
 	struct master_mix_retired_output *retired;
@@ -1046,6 +1054,93 @@ void master_mix_reset_peak_hold(void)
 	pthread_mutex_unlock(&mix->levels_mutex);
 }
 
+/* Is a device id part of the current device list?
+ *
+ * The profile can outlive the endpoint it names: Windows hands out a new
+ * endpoint id when a device is re-plugged into another port or its driver is
+ * reinstalled, a Bluetooth headset gets a new id when it is paired again, and a
+ * PulseAudio sink changes its name with the device. Opening such an id fails
+ * with "device not found" (WASAPI: 0x80070490) - a failure that trying again
+ * cannot fix, because the device is not there.
+ *
+ * The answer feeds master_mix_device_load_action(): a selection whose device is
+ * missing is kept and opened later instead of being dropped. */
+struct device_lookup {
+	const char *id;
+	bool found;
+	size_t count;
+};
+
+static bool device_lookup_cb(void *data, const char *name, const char *id)
+{
+	struct device_lookup *lookup = data;
+	UNUSED_PARAMETER(name);
+
+	lookup->count++;
+	if (id && strcmp(lookup->id, id) == 0) {
+		lookup->found = true;
+		return false;
+	}
+	return true;
+}
+
+/**
+ * Looks @p device_id up in the current device list. @p enumeration_ok tells the
+ * caller whether the list was usable at all: an empty list proves nothing (the
+ * audio server may not be up yet, e.g. PulseAudio early after startup), and a
+ * missing id must not throw away a selection in that case.
+ */
+static bool output_device_exists(const char *device_id, bool *enumeration_ok)
+{
+	if (!device_id || !*device_id)
+		return false;
+	/* "default" is not an endpoint: it is resolved when it is opened. */
+	if (strcmp(device_id, "default") == 0)
+		return true;
+
+	struct device_lookup lookup = {device_id, false, 0};
+	obs_enum_audio_monitoring_devices(device_lookup_cb, &lookup);
+	if (enumeration_ok)
+		*enumeration_ok = lookup.count > 0;
+	return lookup.found;
+}
+
+/* Opens a selection that is waiting for its device.
+ *
+ * Called from master_mix_get_levels(), i.e. from the dock's poll loop on the UI
+ * thread, at most once per MASTER_MIX_DEVICE_RETRY_INTERVAL_NS: enumerating
+ * audio endpoints is not free, and a device that is not there yet will not
+ * appear within a few milliseconds either. The output is opened through the
+ * normal setter, so a failure after all (the endpoint reappeared but is busy)
+ * is reported like any other. */
+static void output_device_retry(struct master_mix *mix)
+{
+	if (!mix->output_device_pending)
+		return;
+
+	const uint64_t now = os_gettime_ns();
+	if (!master_mix_device_retry_due(now, mix->output_device_checked))
+		return;
+	mix->output_device_checked = now;
+
+	bool list_known = false;
+	if (!output_device_exists(mix->output_device_id, &list_known) ||
+	    !list_known)
+		return;
+
+	/* Back. The id is copied because the setter frees and replaces the
+	 * stored string; clearing the flag first keeps a failed open (the
+	 * endpoint is there but busy) from waiting silently forever. */
+	char *id = bstrdup(mix->output_device_id);
+	blog(LOG_INFO,
+	     "[Master Audio Mix] output device '%s' is connected again; "
+	     "opening it",
+	     id);
+	mix->output_device_pending = false;
+	master_mix_set_output_device(id);
+	bfree(id);
+}
+
 void master_mix_set_output_device(const char *device_id)
 {
 	struct master_mix *mix = &g_mix;
@@ -1065,17 +1160,42 @@ void master_mix_set_output_device(const char *device_id)
 
 	bfree(mix->output_device_id);
 	mix->output_device_id = bstrdup(want);
+	/* A new selection replaces whatever was waiting for its device. */
+	mix->output_device_pending = false;
+	mix->output_device_checked = 0;
 
-	/* Create first, then swap once: the audio thread never sees a NULL
-	 * gap, and it keeps writing to the previous output until its next
-	 * block. That output is destroyed by the audio thread, not here - it
-	 * may still be in the middle of a write.
-	 *
-	 * Creating the output also opens the device, which can take a long
-	 * time - deliberately here on the UI thread, never in the audio
-	 * callback (see master-mix-output.h). */
+	/* Is the device part of the current list? A persisted id whose device is
+	 * gone must keep the selection and wait for it, not fail the open (see
+	 * master_mix_device_load_action). */
+	bool list_known = false;
+	const bool found = output_device_exists(want, &list_known);
+
 	struct master_mix_output *next = NULL;
-	if (strlen(want)) {
+	if (master_mix_device_load_action(want, list_known, found) ==
+	    MASTER_MIX_DEVICE_LOAD_WAIT) {
+		/* The device is not connected (unplugged, or a new endpoint id
+		 * after a re-plug / driver reinstall). Keep the selection: the id
+		 * stays in the profile and the dock lists it as not connected,
+		 * while output_device_retry() opens it once it is back. Opening
+		 * it now would only fail with "not found". */
+		mix->output_device_pending = true;
+		mix->output_device_checked = os_gettime_ns();
+		blog(LOG_INFO,
+		     "[Master Audio Mix] output device '%s' is not connected; "
+		     "keeping the selection until it is",
+		     want);
+		report_status(MASTER_MIX_STATUS_WARNING, STATUS_TOPIC_DEVICE,
+			      MASTER_MIX_STATUS_MESSAGE_DEVICE_MISSING, want,
+			      NULL, 0);
+	} else if (strlen(want)) {
+		/* Create first, then swap once: the audio thread never sees a
+		 * NULL gap, and it keeps writing to the previous output until its
+		 * next block. That output is destroyed by the audio thread, not
+		 * here - it may still be in the middle of a write.
+		 *
+		 * Creating the output also opens the device, which can take a long
+		 * time - deliberately here on the UI thread, never in the audio
+		 * callback (see master-mix-output.h). */
 		next = master_mix_output_create(want);
 		if (!next) {
 			/* The backend could not open it and logged why; say it in
@@ -1107,6 +1227,11 @@ const char *master_mix_get_output_device(void)
 {
 	struct master_mix *mix = &g_mix;
 	return mix->output_device_id ? mix->output_device_id : "";
+}
+
+bool master_mix_output_device_pending(void)
+{
+	return g_mix.output_device_pending;
 }
 
 void master_mix_set_trim_mode(bool enabled)
@@ -1216,6 +1341,12 @@ void master_mix_get_levels(struct master_mix_levels *out)
 	/* Called ~30 Hz from the dock; keep the trim source list in sync
 	 * at ~1 Hz (UI thread only). */
 	trim_sync_if_due(mix);
+
+	/* A stored device that was not connected when the profile was loaded is
+	 * retried here (throttled as well): the dock runs this poll for the whole
+	 * session, visible or not, so the output comes back without the user
+	 * having to touch the device list again. */
+	output_device_retry(mix);
 
 	pthread_mutex_lock(&mix->levels_mutex);
 	*out = mix->levels;
@@ -1394,6 +1525,12 @@ void master_mix_load_settings(void)
 	master_mix_set_muted(muted);
 	master_mix_set_limiter(limiter);
 	master_mix_set_monitoring(monitoring);
+
+	/* A persisted device can be gone by the time the profile is loaded.
+	 * Its selection is kept: the setter closes the output, keeps the id in
+	 * the profile, says why nothing is playing and opens the device by
+	 * itself once it is back (see master_mix_device_load_action and
+	 * output_device_retry). */
 	master_mix_set_output_device(device && *device ? device : "");
 
 	/* Adopt the journal of the profile that was just loaded: the one in

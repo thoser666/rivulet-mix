@@ -21,6 +21,7 @@
 #include <obs-frontend-api.h>
 #include <util/config-file.h>
 
+#include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFontMetrics>
@@ -189,6 +190,7 @@ public:
 
 private:
 	void refresh();
+	void refreshDeviceList();
 	void refreshTrackLabels();
 	void scheduleSave();
 
@@ -218,6 +220,9 @@ private:
 	/* Text currently shown in the status line, so the 30 Hz poll only
 	 * touches the widget when the core actually reported something new. */
 	QString m_statusText;
+	/* True while the Output Device list shows the "not connected" entry of
+	 * a stored selection that is missing right now. */
+	bool m_devicePendingShown = false;
 	/* Throttles the 30 Hz refresh loop down to one track-name poll per
 	 * second (names are edited in OBS' settings, not here). */
 	int m_labelTick = 0;
@@ -232,6 +237,42 @@ static bool add_device_entry(void *data, const char *name, const char *id)
 	auto *list = static_cast<DeviceListEntry *>(data);
 	list->combo->addItem(QString::fromUtf8(name), QString::fromUtf8(id));
 	return true;
+}
+
+/* Rebuilds the Output Device combo from the current device list: Off, Default,
+ * then every endpoint. A selection that is stored but not connected is
+ * appended as its own entry, because the core keeps it and opens it as soon as
+ * the device is back - the combo must show that instead of silently falling
+ * back to "Off", which would claim the direct output is switched off. */
+void MasterMixDock::refreshDeviceList()
+{
+	const QString selected =
+		QString::fromUtf8(master_mix_get_output_device());
+	const QSignalBlocker block(m_deviceCombo);
+
+	m_deviceCombo->clear();
+	m_deviceCombo->addItem(
+		obs_module_text("MasterAudioMix.OutputDeviceOff"), QString());
+	m_deviceCombo->addItem(
+		obs_module_text("MasterAudioMix.OutputDeviceDefault"),
+		QStringLiteral("default"));
+
+	DeviceListEntry list = {m_deviceCombo};
+	obs_enum_audio_monitoring_devices(add_device_entry, &list);
+
+	int index = m_deviceCombo->findData(selected);
+	m_devicePendingShown = false;
+	if (index < 0 && !selected.isEmpty()) {
+		m_deviceCombo->addItem(
+			obs_module_text("MasterAudioMix.OutputDeviceMissing"),
+			selected);
+		index = m_deviceCombo->count() - 1;
+		/* The name went with the device; the id is what is left. */
+		m_deviceCombo->setItemData(index, selected, Qt::ToolTipRole);
+		m_devicePendingShown = true;
+	}
+
+	m_deviceCombo->setCurrentIndex(index >= 0 ? index : 0);
 }
 
 MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
@@ -279,13 +320,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		obs_module_text("MasterAudioMix.OutputDevice"), this);
 	deviceRow->addWidget(deviceLabel);
 	m_deviceCombo = new QComboBox(this);
-	m_deviceCombo->addItem(
-		obs_module_text("MasterAudioMix.OutputDeviceOff"), QString());
-	m_deviceCombo->addItem(
-		obs_module_text("MasterAudioMix.OutputDeviceDefault"),
-		QStringLiteral("default"));
-	DeviceListEntry list = {m_deviceCombo};
-	obs_enum_audio_monitoring_devices(add_device_entry, &list);
+	refreshDeviceList();
 	deviceRow->addWidget(m_deviceCombo, 1);
 
 	/* Master limiter: keeps the monitored/direct bus at -1 dBFS instead of
@@ -428,7 +463,6 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		const QSignalBlocker blockMonitor(m_monitorButton);
 		const QSignalBlocker blockTrim(m_trimCheck);
 		const QSignalBlocker blockLimiter(m_limiterCheck);
-		const QSignalBlocker blockDevice(m_deviceCombo);
 
 		m_fader->setValue(
 			(int)std::lround(master_mix_get_gain() * 100.0f));
@@ -437,12 +471,6 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		m_limiterCheck->setChecked(master_mix_get_limiter());
 		m_trimCheck->setChecked(master_mix_get_trim_mode());
 		m_trimWarning->setVisible(master_mix_get_trim_mode());
-		const QString currentDevice =
-			QString::fromUtf8(master_mix_get_output_device());
-		const int deviceIndex =
-			m_deviceCombo->findData(currentDevice);
-		m_deviceCombo->setCurrentIndex(deviceIndex >= 0 ? deviceIndex
-							       : 0);
 	}
 
 	/* Initial track names from OBS' profile (falls back to "Track N"). */
@@ -477,6 +505,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
  *   TRIM_JOURNAL_RESTORED  values[0]    = restored
  *   TRIM_NO_SOURCES        none
  *   DEVICE_FAILED          detail      = device id
+ *   DEVICE_MISSING         detail      = device id
  *   SAVE_FAILED            detail      = settings file path */
 static QString statusMessageText(const struct master_mix_status &status)
 {
@@ -498,6 +527,9 @@ static QString statusMessageText(const struct master_mix_status &status)
 		return text("MasterAudioMix.StatusTrimNoSources");
 	case MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED:
 		return text("MasterAudioMix.StatusDeviceFailed")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_DEVICE_MISSING:
+		return text("MasterAudioMix.StatusDeviceGone")
 			.arg(QString::fromUtf8(status.detail));
 	case MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED:
 		return text("MasterAudioMix.StatusSaveFailed")
@@ -540,6 +572,16 @@ void MasterMixDock::refresh()
 	if (++m_labelTick >= 30) {
 		m_labelTick = 0;
 		refreshTrackLabels();
+		/* A stored device that was missing when the profile was loaded
+		 * stays in the list as "not connected" while the core waits for
+		 * it. Once the core stopped waiting (the device is back, or the
+		 * open failed after all) rebuild the list so the entry turns into
+		 * the real device name - but not while the popup is open, where a
+		 * rebuild would close it. */
+		if (m_devicePendingShown &&
+		    !master_mix_output_device_pending() &&
+		    !m_deviceCombo->view()->isVisible())
+			refreshDeviceList();
 	}
 
 	/* Status line. Polled with the meters (instead of only on a signal), so
@@ -708,7 +750,6 @@ void MasterMixDock::refreshControls()
 {
 	const QSignalBlocker blockFader(m_fader);
 	const QSignalBlocker blockMute(m_muteButton);
-	const QSignalBlocker blockDevice(m_deviceCombo);
 	const QSignalBlocker blockTrim(m_trimCheck);
 	const QSignalBlocker blockLimiter(m_limiterCheck);
 
@@ -724,10 +765,10 @@ void MasterMixDock::refreshControls()
 	m_trimCheck->setChecked(trimming);
 	m_trimWarning->setVisible(trimming);
 
-	const QString currentDevice =
-		QString::fromUtf8(master_mix_get_output_device());
-	const int deviceIndex = m_deviceCombo->findData(currentDevice);
-	m_deviceCombo->setCurrentIndex(deviceIndex >= 0 ? deviceIndex : 0);
+	/* Rebuilding the list also picks the stored device up again: after a
+	 * profile switch it may be one that is not connected, and the entry for
+	 * it has to appear here too. */
+	refreshDeviceList();
 
 	/* Track names are stored per profile. */
 	refreshTrackLabels();

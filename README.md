@@ -148,8 +148,14 @@ callback: driver init and format negotiation can take hundreds of
 milliseconds and would stall the whole mix. The Windows backend refuses an
 endpoint whose shared-mode format is not 32-bit float (it would write
 garbage), and the audio path only takes the output lock with a 5 ms timeout.
-If a device cannot be opened (busy, unplugged), select it again to retry - the
+If a device cannot be opened (busy), select it again to retry - the
 failure is reported in the OBS log, in the dock's status line and to the caller.
+A device that is not connected at startup (unplugged, or a new endpoint id after
+a re-plug, a driver reinstall or re-pairing a Bluetooth headset) keeps its saved
+selection: the *Output Device* list shows it as "Not connected" instead of
+falling back to *Off*, and the output opens by itself - the device list is
+checked once a second - as soon as the device is back. Asking the user to select
+a device that is not in the list yet cannot help.
 
 On Linux two PulseAudio-specific traps are handled explicitly: the combo box id
 `default` is resolved to the server's actual default sink name before the

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- A profile whose saved output device is not connected at startup (unplugged,
+  or a new endpoint id after re-plugging it into another port, reinstalling the
+  driver or re-pairing a Bluetooth headset) no longer reports "Could not open the
+  output device ... select it again to retry" on every start. That advice could
+  not work: the device is not in the dock's list any more. The selection is kept
+  instead - the Output Device list shows it as "Not connected" instead of
+  falling back to "Off" - and the device is opened by itself, checked once a
+  second, as soon as it is available again.
+
 ## 1.0.0 — 2026-12-02
 
 First public release: Windows x64 and Linux x86_64.
