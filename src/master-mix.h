@@ -141,6 +141,16 @@ bool master_mix_get_muted(void);
 void master_mix_set_limiter(bool enabled);
 bool master_mix_get_limiter(void);
 
+/** Monitor volume, 0.0 .. 1.0 (100 %). Scales only the two playback paths -
+ *  the direct device output and OBS audio monitoring - and sits behind the
+ *  limiter and behind the master meter: what the meter shows, what the
+ *  clipping indicator flags and what OBS mixes into the stream/record stay
+ *  untouched. It exists for "Trim All Sources", where the master fader sets
+ *  the level that goes into the stream and can no longer double as a
+ *  headphone volume. Default 1.0. */
+void master_mix_set_monitor_gain(float gain);
+float master_mix_get_monitor_gain(void);
+
 /** Routes the master bus through OBS audio monitoring
  *  (OBS Settings > Audio > Monitoring Device). */
 void master_mix_set_monitoring(bool enabled);
@@ -219,17 +229,17 @@ void master_mix_clear_status(void);
 bool master_mix_get_status(struct master_mix_status *out);
 
 /**
- * Persists the master fader (gain), mute, limiter, monitoring, output device
- * and the "Trim All Sources" journal (the pre-trim volume of every trimmed
- * source) to the current OBS profile as a JSON file
+ * Persists the master fader (gain), monitor volume, mute, limiter, monitoring,
+ * output device and the "Trim All Sources" journal (the pre-trim volume of
+ * every trimmed source) to the current OBS profile as a JSON file
  * ("<profile-path>/master-audio-mix.json"). Call from the UI thread.
  */
 void master_mix_save_settings(void);
 
 /**
- * Restores gain, mute, limiter, monitoring and output device from the current
- * OBS profile. Missing values keep their defaults (gain 1.0, unmuted, limiter
- * off, monitoring off, no device). On the first call of a session it also
+ * Restores gain, monitor volume, mute, limiter, monitoring and output device
+ * from the current OBS profile. Missing values keep their defaults (gain 1.0,
+ * monitor volume 1.0, unmuted, limiter off, monitoring off, no device). On the first call of a session it also
  * repairs source volumes that a previous session left trimmed and resumes
  * trim mode when the whole journal was applied. A later call is a profile
  * switch: a trim that is still live is undone first, so one profile's base

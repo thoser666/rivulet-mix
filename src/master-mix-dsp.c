@@ -99,6 +99,19 @@ void master_mix_dsp_clamp(float *bus, int channels, size_t frames)
 	}
 }
 
+void master_mix_dsp_apply_gain(float *bus, int channels, size_t frames,
+			       float gain)
+{
+	/* Unity is the default and drags happen at 30 Hz, so skip the loop
+	 * instead of multiplying the bus by exactly 1.0. */
+	if (!bus || channels <= 0 || frames == 0 || gain == 1.0f)
+		return;
+
+	const size_t samples = (size_t)channels * frames;
+	for (size_t i = 0; i < samples; i++)
+		bus[i] *= gain;
+}
+
 float master_mix_dsp_peak(const float *bus, int channels, size_t frames)
 {
 	float peak = 0.0f;

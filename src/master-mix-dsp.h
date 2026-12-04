@@ -39,6 +39,12 @@ void master_mix_dsp_sum(float *bus, const float *const *mixes,
 /** Clamps every sample of a planar bus to [-1, 1] in place. */
 void master_mix_dsp_clamp(float *bus, int channels, size_t frames);
 
+/** Multiplies every sample of a planar bus by @p gain in place. This is the
+ *  monitor volume: it scales what is played back without touching the values
+ *  the master meter reports, so it must run after the levels were taken. */
+void master_mix_dsp_apply_gain(float *bus, int channels, size_t frames,
+			       float gain);
+
 /** Peak magnitude of a planar bus. 0 for no channels, no frames or no
  *  buffer. */
 float master_mix_dsp_peak(const float *bus, int channels, size_t frames);
