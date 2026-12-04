@@ -70,6 +70,9 @@ struct master_mix {
 	/* Control state (UI thread writes, audio thread reads). */
 	pthread_mutex_t ctrl_mutex;
 	float gain;
+	/* Monitor volume: a playback-only stage behind the limiter and behind
+	 * the level snapshot (see master_mix_set_monitor_gain). */
+	float monitor_gain;
 	bool muted;
 	bool monitoring;
 
@@ -264,10 +267,12 @@ static void finalise_master(struct master_mix *mix)
 	 * as the gain: the UI thread only swaps it out and queues the old one
 	 * for this thread to free. */
 	float gain;
+	float monitor_gain;
 	bool limiter_enabled;
 	struct master_mix_output *output;
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	gain = mix->muted ? 0.0f : (mix->trim_mode ? 1.0f : mix->gain);
+	monitor_gain = mix->monitor_gain;
 	limiter_enabled = mix->limiter_enabled;
 	output = mix->output;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
@@ -304,6 +309,17 @@ static void finalise_master(struct master_mix *mix)
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		lv->track_peaks[i] = mix->track_peaks_pending[i];
 	pthread_mutex_unlock(&mix->levels_mutex);
+
+	/* Monitor volume: scales only what is played back. It runs after the
+	 * level snapshot above (which is what the meter and the clipping
+	 * indicator show), after the limiter (so turning the headphones down
+	 * cannot undo its protection) and before both playback paths. The top
+	 * of its range is 1.0, so it can never push the bus past full scale,
+	 * and the next sum overwrites the bus anyway - scaling it in place
+	 * costs no buffer and no copy in the audio thread. */
+	if (monitor_gain != 1.0f)
+		master_mix_dsp_apply_gain(mix->bus, channels, frames,
+					  monitor_gain);
 
 	/* Play the mastered bus back on the selected device (if any). The
 	 * resampling happens inside the output; the gain above is already
@@ -826,6 +842,7 @@ bool master_mix_init(void)
 	mix->channels = (int)get_audio_channels(ai.speakers);
 	mix->mix_frames = AUDIO_OUTPUT_FRAMES;
 	mix->gain = 1.0f;
+	mix->monitor_gain = 1.0f;
 	master_mix_limiter_init(&mix->limiter, MASTER_MIX_LIMITER_THRESHOLD,
 				MASTER_MIX_LIMITER_RELEASE_MS, mix->sample_rate);
 	master_mix_cycle_reset(&mix->cycles, MASTER_MIX_MAX_TRACKS);
@@ -1000,6 +1017,33 @@ bool master_mix_get_muted(void)
 	muted = mix->muted;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 	return muted;
+}
+
+void master_mix_set_monitor_gain(float gain)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	/* 0 is a silent monitor path, 1.0 is the mastered bus. A boost is
+	 * deliberately not offered: it would sit behind the limiter and
+	 * simply clip again. */
+	if (gain < 0.0f)
+		gain = 0.0f;
+	if (gain > 1.0f)
+		gain = 1.0f;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->monitor_gain = gain;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+float master_mix_get_monitor_gain(void)
+{
+	struct master_mix *mix = &g_mix;
+	float gain = 1.0f;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	gain = mix->monitor_gain;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return gain;
 }
 
 void master_mix_set_limiter(bool enabled)
@@ -1428,6 +1472,7 @@ void master_mix_save_settings(void)
 
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	obs_data_set_double(data, "gain", (double)mix->gain);
+	obs_data_set_double(data, "monitor_gain", (double)mix->monitor_gain);
 	obs_data_set_bool(data, "muted", mix->muted);
 	obs_data_set_bool(data, "limiter", mix->limiter_enabled);
 	pthread_mutex_unlock(&mix->ctrl_mutex);
@@ -1479,6 +1524,7 @@ void master_mix_load_settings(void)
 	/* Defaults, overlaid with whatever the profile file contains. */
 	obs_data_t *data = obs_data_create();
 	obs_data_set_double(data, "gain", 1.0);
+	obs_data_set_double(data, "monitor_gain", 1.0);
 	obs_data_set_bool(data, "muted", false);
 	obs_data_set_bool(data, "limiter", false);
 	obs_data_set_bool(data, "monitoring", false);
@@ -1492,6 +1538,8 @@ void master_mix_load_settings(void)
 	bfree(file);
 
 	const float gain = (float)obs_data_get_double(data, "gain");
+	const float monitor_gain =
+		(float)obs_data_get_double(data, "monitor_gain");
 	const bool muted = obs_data_get_bool(data, "muted");
 	const bool limiter = obs_data_get_bool(data, "limiter");
 	const bool monitoring = obs_data_get_bool(data, "monitoring");
@@ -1522,6 +1570,7 @@ void master_mix_load_settings(void)
 	}
 
 	master_mix_set_gain(gain);
+	master_mix_set_monitor_gain(monitor_gain);
 	master_mix_set_muted(muted);
 	master_mix_set_limiter(limiter);
 	master_mix_set_monitoring(monitoring);
@@ -1587,10 +1636,11 @@ void master_mix_load_settings(void)
 
 	blog(LOG_INFO,
 	     "[Master Audio Mix] settings restored for profile '%s' "
-	     "(gain %.2f, muted %s, limiter %s, monitoring %s, device '%s')",
-	     g_profile_path, (double)gain, muted ? "yes" : "no",
-	     limiter ? "yes" : "no", monitoring ? "yes" : "no",
-	     device ? device : "");
+	     "(gain %.2f, monitor %.2f, muted %s, limiter %s, monitoring %s, "
+	     "device '%s')",
+	     g_profile_path, (double)gain, (double)monitor_gain,
+	     muted ? "yes" : "no", limiter ? "yes" : "no",
+	     monitoring ? "yes" : "no", device ? device : "");
 
 	obs_data_release(data);
 }

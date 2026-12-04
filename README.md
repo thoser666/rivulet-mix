@@ -51,10 +51,11 @@ The latest release is on the
 | Mute | Silences the master bus. |
 | Limiter | Optional soft limiter on the master bus: instant attack, 100 ms release, -1 dBFS threshold. It keeps a hot mix from hard-clipping, preserves the stereo image (one gain for all channels) and shows its current gain reduction in the dock. Off by default, persisted per profile. It acts on what the plugin outputs (monitoring, direct device output, the master meter); OBS' stream/record mix is unaffected unless *Trim All Sources* is on. |
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). |
+| Monitor volume | 0–100 % level of the playback paths only (OBS monitoring and the output device), applied after the limiter. The master meter, the clipping indicator and OBS' stream/record mix are unaffected — the headphone level while the master fader keeps its meaning, and the only volume that does not change the stream while *Trim All Sources* is on. |
 | Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. |
 | Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. Switching the scene collection while trimming is treated like a profile switch: the pre-trim volumes go back onto the sources before OBS writes the outgoing collection, so that file is saved untrimmed instead of keeping the scaled volumes with no journal entry to repair them. |
 | Status line | Shows the failures that would otherwise only reach the OBS log: an output device that could not be opened, settings that could not be saved, a trim journal that could only be applied in part, or *Trim All Sources* finding no routed source. Colour-coded by severity and dismissible. The core reports the message id plus its arguments, the dock turns that into text from `data/locale`, so the line follows the UI language like every other label. |
-| Per-profile persistence | Fader, mute, limiter, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
+| Per-profile persistence | Fader, monitor volume, mute, limiter, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
 | i18n | `en-US` and `de-DE` locale files; add more in `data/locale/`. |
 
 The bus is fed into OBS as an internal source of type
@@ -82,6 +83,7 @@ regardless.
         ▼
   post-fader peak ──► master meter + peak hold
         │
+        │  monitor volume (playback only, after the limiter)
         ├──► device output (Output Device combo): resample to device
         │     format, push-mode WASAPI write (Audio Monitor architecture)
         └──► obs_source_output_audio(private "Master Audio Mix" source)
@@ -168,6 +170,13 @@ sink that does not exist. Both are covered by a headless runtime test, see
 Use **either** the *Output Device* combo (direct playback) **or** the
 *Monitor Master Bus* button (playback through OBS' monitoring device) —
 enabling both plays the master twice.
+
+**Monitor volume** (0–100 %) scales both of those playback paths after the
+limiter and leaves the master meter, the clipping indicator and OBS'
+stream/record mix untouched. It is mainly there for *Trim All Sources*: in that
+mode the master fader sets the level that goes into the stream and the bus gain
+is fixed at unity, so without it there would be no way to turn the headphones
+down without changing the stream.
 
 ### Feedback warning
 
@@ -275,7 +284,7 @@ ctest --test-dir build --output-on-failure
 
 | Test | Covers |
 | --- | --- |
-| `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak (real clipping detection), gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay, limiter (below-threshold passthrough, instant attack per sample, stereo image, release recovery, invalid arguments) |
+| `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak (real clipping detection), gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay, limiter (below-threshold passthrough, instant attack per sample, stereo image, release recovery, invalid arguments), monitor volume gain (unity, halving, full mute, invalid arguments) |
 | `master-mix-dsp-edge-tests` | Zero channels, zero frames, null source pointers, zero mixes, extreme gain |
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |

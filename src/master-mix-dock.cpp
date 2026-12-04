@@ -202,6 +202,8 @@ private:
 
 	QSlider *m_fader = nullptr;
 	QLabel *m_valueLabel = nullptr;
+	QSlider *m_monitorSlider = nullptr;
+	QLabel *m_monitorValueLabel = nullptr;
 	QPushButton *m_muteButton = nullptr;
 	QPushButton *m_monitorButton = nullptr;
 	QComboBox *m_deviceCombo = nullptr;
@@ -275,6 +277,16 @@ void MasterMixDock::refreshDeviceList()
 	m_deviceCombo->setCurrentIndex(index >= 0 ? index : 0);
 }
 
+/* Sets the monitor slider and its value label without running the handler.
+ * Used for the initial state and after a profile switch, where the core
+ * already holds the value and the handler would only queue a save. */
+static void setMonitorVolumeValue(QSlider *slider, QLabel *label, int percent)
+{
+	const QSignalBlocker block(slider);
+	slider->setValue(percent);
+	label->setText(QStringLiteral("%1%").arg(percent));
+}
+
 MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 {
 	/* Master column: meter + fader + buttons. */
@@ -313,6 +325,25 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		obs_module_text("MasterAudioMix.Monitor"), this);
 	m_monitorButton->setCheckable(true);
 	masterCol->addWidget(m_monitorButton);
+
+	/* Monitor volume: the level of the playback paths only (OBS monitoring
+	 * and the output device). The master meter, the clipping indicator and
+	 * the stream mix stay untouched, so it is the headphone level while the
+	 * master fader keeps its meaning - and, with Trim All Sources, the only
+	 * volume that does not change the stream. */
+	auto *monitorVolumeRow = new QHBoxLayout;
+	monitorVolumeRow->setSpacing(4);
+	auto *monitorVolumeLabel = new QLabel(
+		obs_module_text("MasterAudioMix.MonitorVolume"), this);
+	monitorVolumeRow->addWidget(monitorVolumeLabel);
+	m_monitorSlider = new QSlider(Qt::Horizontal, this);
+	m_monitorSlider->setRange(0, 100);
+	m_monitorSlider->setToolTip(
+		obs_module_text("MasterAudioMix.MonitorVolumeTip"));
+	monitorVolumeRow->addWidget(m_monitorSlider, 1);
+	m_monitorValueLabel = new QLabel(this);
+	monitorVolumeRow->addWidget(m_monitorValueLabel);
+	masterCol->addLayout(monitorVolumeRow);
 
 	/* Output device (direct playback of the master bus). */
 	auto *deviceRow = new QHBoxLayout;
@@ -426,6 +457,13 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			master_mix_set_monitoring(checked);
 			scheduleSave();
 		});
+	connect(m_monitorSlider, &QSlider::valueChanged, this,
+		[this](int value) {
+			master_mix_set_monitor_gain(value / 100.0f);
+			m_monitorValueLabel->setText(
+				QStringLiteral("%1%").arg(value));
+			scheduleSave();
+		});
 	connect(m_deviceCombo,
 		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
 		[this](int index) {
@@ -466,6 +504,9 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 
 		m_fader->setValue(
 			(int)std::lround(master_mix_get_gain() * 100.0f));
+		setMonitorVolumeValue(
+			m_monitorSlider, m_monitorValueLabel,
+			(int)std::lround(master_mix_get_monitor_gain() * 100.0f));
 		m_muteButton->setChecked(master_mix_get_muted());
 		m_monitorButton->setChecked(master_mix_get_monitoring());
 		m_limiterCheck->setChecked(master_mix_get_limiter());
@@ -754,6 +795,9 @@ void MasterMixDock::refreshControls()
 	const QSignalBlocker blockLimiter(m_limiterCheck);
 
 	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
+	setMonitorVolumeValue(m_monitorSlider, m_monitorValueLabel,
+			      (int)std::lround(master_mix_get_monitor_gain() *
+					       100.0f));
 	m_muteButton->setChecked(master_mix_get_muted());
 	m_monitorButton->setChecked(master_mix_get_monitoring());
 	m_limiterCheck->setChecked(master_mix_get_limiter());

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+
+- **Monitor volume** (0–100 %) for the playback paths only: OBS monitoring and
+  the direct output device are scaled after the limiter, while the master
+  meter, the clipping indicator and OBS' stream/record mix stay untouched.
+  It is the headphone level that does not change what goes on stream - in
+  particular with *Trim All Sources*, where the master fader sets the stream
+  level and the bus gain is fixed at unity, so there was no way to turn the
+  monitoring down at all. Persisted per profile like the other controls.
+
 ### Fixed
 
 - A profile whose saved output device is not connected at startup (unplugged,

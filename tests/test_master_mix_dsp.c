@@ -329,6 +329,42 @@ static void test_limiter_survives_bad_arguments(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* master_mix_dsp_apply_gain (monitor volume)                              */
+/* ---------------------------------------------------------------------- */
+
+static void test_apply_gain_scales_in_place(void)
+{
+	/* Unity leaves the bus untouched, half volume halves every sample. */
+	float bus[4] = {1.0f, -0.5f, 0.25f, 0.0f};
+	const float original[4] = {1.0f, -0.5f, 0.25f, 0.0f};
+
+	master_mix_dsp_apply_gain(bus, 1, 4, 1.0f);
+	CHECK(memcmp(bus, original, sizeof(bus)) == 0);
+
+	master_mix_dsp_apply_gain(bus, 1, 4, 0.5f);
+	CHECK_NEAR(bus[0], 0.5f, 1e-6);
+	CHECK_NEAR(bus[1], -0.25f, 1e-6);
+	CHECK_NEAR(bus[2], 0.125f, 1e-6);
+	CHECK_NEAR(bus[3], 0.0f, 1e-6);
+
+	/* Zero is a monitor mute, and it has to reach every channel. */
+	float stereo[4] = {0.8f, -0.8f, 0.4f, -0.4f};
+	master_mix_dsp_apply_gain(stereo, 2, 2, 0.0f);
+	CHECK(stereo[0] == 0.0f && stereo[1] == 0.0f && stereo[2] == 0.0f &&
+	      stereo[3] == 0.0f);
+}
+
+static void test_apply_gain_survives_bad_arguments(void)
+{
+	/* No bus, no channels, no frames: nothing is touched, nothing crashes. */
+	float bus[2] = {0.5f, -0.5f};
+	master_mix_dsp_apply_gain(NULL, 1, 2, 0.5f);
+	master_mix_dsp_apply_gain(bus, 0, 2, 0.5f);
+	master_mix_dsp_apply_gain(bus, 1, 0, 0.5f);
+	CHECK(bus[0] == 0.5f && bus[1] == -0.5f);
+}
+
+/* ---------------------------------------------------------------------- */
 
 int main(void)
 {
@@ -349,6 +385,8 @@ int main(void)
 	test_limiter_keeps_the_stereo_image();
 	test_limiter_release_recovers();
 	test_limiter_survives_bad_arguments();
+	test_apply_gain_scales_in_place();
+	test_apply_gain_survives_bad_arguments();
 
 	printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;
