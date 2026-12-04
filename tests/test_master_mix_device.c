@@ -90,17 +90,43 @@ static void test_retry_interval(void)
 	const uint64_t interval = MASTER_MIX_DEVICE_RETRY_INTERVAL_NS;
 
 	/* Never checked: due right away. */
-	CHECK(master_mix_device_retry_due(0, 0));
-	CHECK(master_mix_device_retry_due(5000, 0));
+	CHECK(master_mix_device_retry_due(0, 0, interval));
+	CHECK(master_mix_device_retry_due(5000, 0, interval));
 
 	/* Too early, exactly on time, late. */
-	CHECK(!master_mix_device_retry_due(interval - 1, 0 + 1));
-	CHECK(!master_mix_device_retry_due(interval / 2, 1));
-	CHECK(master_mix_device_retry_due(1 + interval, 1));
-	CHECK(master_mix_device_retry_due(1 + interval * 10, 1));
+	CHECK(!master_mix_device_retry_due(interval - 1, 0 + 1, interval));
+	CHECK(!master_mix_device_retry_due(interval / 2, 1, interval));
+	CHECK(master_mix_device_retry_due(1 + interval, 1, interval));
+	CHECK(master_mix_device_retry_due(1 + interval * 10, 1, interval));
+
+	/* The interval belongs to the caller: a failed open backs off. */
+	CHECK(!master_mix_device_retry_due(interval, 1, interval * 2));
+	CHECK(master_mix_device_retry_due(1 + interval * 2, 1, interval * 2));
 
 	/* A clock that moved backwards must not postpone the check forever. */
-	CHECK(master_mix_device_retry_due(10, 100));
+	CHECK(master_mix_device_retry_due(10, 100, interval));
+}
+
+static void test_open_retry_delay(void)
+{
+	const uint64_t first = master_mix_device_open_retry_delay_ns(0);
+
+	/* The first retry comes quickly - a device that was just released
+	 * should not stay silent for long. */
+	CHECK(first >= 1000000000ULL);
+	CHECK(first <= 2000000000ULL);
+
+	/* It grows with every failure ... */
+	CHECK(master_mix_device_open_retry_delay_ns(1) > first);
+	CHECK(master_mix_device_open_retry_delay_ns(3) >
+	      master_mix_device_open_retry_delay_ns(2));
+
+	/* ... and stops at the cap instead of growing without bound, so a
+	 * device that never opens cannot occupy the UI thread every second. */
+	const uint64_t cap = MASTER_MIX_DEVICE_OPEN_RETRY_MAX_NS;
+	CHECK(master_mix_device_open_retry_delay_ns(4) <= cap);
+	CHECK(master_mix_device_open_retry_delay_ns(1000) == cap);
+	CHECK(master_mix_device_open_retry_delay_ns(4294967295u) == cap);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -113,6 +139,7 @@ int main(void)
 	test_missing_device_keeps_the_selection();
 	test_unknown_list_opens();
 	test_retry_interval();
+	test_open_retry_delay();
 
 	printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;

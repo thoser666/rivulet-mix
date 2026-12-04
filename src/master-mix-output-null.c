@@ -57,3 +57,10 @@ const char *master_mix_output_get_device_id(
 {
 	return output ? output->device_id : NULL;
 }
+
+bool master_mix_output_lost(const struct master_mix_output *output)
+{
+	/* There is no device behind this backend, so there is nothing to lose. */
+	UNUSED_PARAMETER(output);
+	return false;
+}

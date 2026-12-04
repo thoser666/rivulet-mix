@@ -78,6 +78,19 @@ void master_mix_output_audio(struct master_mix_output *output,
 const char *master_mix_output_get_device_id(
 	const struct master_mix_output *output);
 
+/**
+ * True once the backend has seen its device stop working: WASAPI reported the
+ * endpoint invalidated or the audio service gone, or the PulseAudio stream left
+ * the READY state (its sink was unplugged).
+ *
+ * Set on the audio thread, read from the UI thread, and latched until the
+ * output is destroyed - a broken client never becomes usable again. The core
+ * turns it into a "device lost" message, retires this output and opens the
+ * device again once it is back. The fallback backend never reports it, because
+ * it has no device to lose.
+ */
+bool master_mix_output_lost(const struct master_mix_output *output);
+
 #ifdef __cplusplus
 }
 #endif

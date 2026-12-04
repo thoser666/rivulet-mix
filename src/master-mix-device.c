@@ -40,7 +40,8 @@ master_mix_device_load_action(const char *device_id, bool list_known,
 			  : MASTER_MIX_DEVICE_LOAD_OPEN;
 }
 
-bool master_mix_device_retry_due(uint64_t now_ns, uint64_t last_check_ns)
+bool master_mix_device_retry_due(uint64_t now_ns, uint64_t last_check_ns,
+				 uint64_t interval_ns)
 {
 	/* 0 means "never checked": the first look may run right away. */
 	if (last_check_ns == 0)
@@ -51,5 +52,19 @@ bool master_mix_device_retry_due(uint64_t now_ns, uint64_t last_check_ns)
 	if (now_ns < last_check_ns)
 		return true;
 
-	return now_ns - last_check_ns >= MASTER_MIX_DEVICE_RETRY_INTERVAL_NS;
+	return now_ns - last_check_ns >= interval_ns;
+}
+
+uint64_t master_mix_device_open_retry_delay_ns(unsigned attempt)
+{
+	/* Seconds between the attempts; the last value is the cap. Opening a
+	 * busy device fails quickly, so a short first delay costs little and
+	 * makes a device that was just released come back immediately. */
+	static const uint64_t steps[] = {1, 2, 5, 10, 20, 30};
+	const unsigned count = (unsigned)(sizeof(steps) / sizeof(steps[0]));
+
+	if (attempt >= count)
+		return MASTER_MIX_DEVICE_OPEN_RETRY_MAX_NS;
+
+	return steps[attempt] * 1000000000ULL;
 }

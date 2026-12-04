@@ -547,6 +547,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
  *   TRIM_NO_SOURCES        none
  *   DEVICE_FAILED          detail      = device id
  *   DEVICE_MISSING         detail      = device id
+ *   DEVICE_LOST            detail      = device id
  *   SAVE_FAILED            detail      = settings file path */
 static QString statusMessageText(const struct master_mix_status &status)
 {
@@ -571,6 +572,9 @@ static QString statusMessageText(const struct master_mix_status &status)
 			.arg(QString::fromUtf8(status.detail));
 	case MASTER_MIX_STATUS_MESSAGE_DEVICE_MISSING:
 		return text("MasterAudioMix.StatusDeviceGone")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_DEVICE_LOST:
+		return text("MasterAudioMix.StatusDeviceLost")
 			.arg(QString::fromUtf8(status.detail));
 	case MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED:
 		return text("MasterAudioMix.StatusSaveFailed")
@@ -613,14 +617,15 @@ void MasterMixDock::refresh()
 	if (++m_labelTick >= 30) {
 		m_labelTick = 0;
 		refreshTrackLabels();
-		/* A stored device that was missing when the profile was loaded
-		 * stays in the list as "not connected" while the core waits for
-		 * it. Once the core stopped waiting (the device is back, or the
-		 * open failed after all) rebuild the list so the entry turns into
-		 * the real device name - but not while the popup is open, where a
-		 * rebuild would close it. */
-		if (m_devicePendingShown &&
-		    !master_mix_output_device_pending() &&
+		/* A stored device that is missing is listed as "not connected"
+		 * while the core waits for it (at startup, and when a device is
+		 * unplugged while it is playing). The entry has to appear and
+		 * disappear with that state, so the list is rebuilt whenever it
+		 * changes - but not while the popup is open, where a rebuild would
+		 * close it. */
+		const bool devicePending =
+			master_mix_output_device_pending();
+		if (m_devicePendingShown != devicePending &&
 		    !m_deviceCombo->view()->isVisible())
 			refreshDeviceList();
 	}

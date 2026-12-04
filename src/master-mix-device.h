@@ -7,9 +7,10 @@
  * reinstalled or a Bluetooth headset is paired again, and a PulseAudio sink
  * changes its name with the device. Opening such an id fails with "not found".
  *
- * This unit answers the two questions that decision needs - what to do with a
- * loaded selection, and when to look for a waiting device again - without any
- * OBS dependency, so both are unit-tested standalone
+ * This unit answers the questions that decision needs - what to do with a
+ * loaded selection, when to look for a waiting device again, and how long to
+ * wait before repeating an open that failed (a busy endpoint) - without any
+ * OBS dependency, so all of them are unit-tested standalone
  * (tests/test_master_mix_device.c). The caller does the enumeration; the plugin
  * keeps the id and opens it as soon as the device shows up again.
  *
@@ -66,8 +67,34 @@ master_mix_device_load_action(const char *device_id, bool list_known,
 
 /**
  * Whether a waiting selection may look for its device again. @p last_check_ns
- * is the time of the previous look (0 = never, which is due immediately). A
- * clock that moved backwards counts as due instead of blocking the check until
- * it catches up.
+ * is the time of the previous look (0 = never, which is due immediately) and
+ * @p interval_ns the delay that applies to it (a pending selection checks the
+ * list once a second, a failed open backs off, see
+ * master_mix_device_open_retry_delay_ns). A clock that moved backwards counts
+ * as due instead of blocking the check until it catches up.
  */
-bool master_mix_device_retry_due(uint64_t now_ns, uint64_t last_check_ns);
+bool master_mix_device_retry_due(uint64_t now_ns, uint64_t last_check_ns,
+				 uint64_t interval_ns);
+
+/**
+ * Upper bound for master_mix_device_open_retry_delay_ns().
+ *
+ * A device that cannot be opened at all (an endpoint whose shared-mode format
+ * this backend refuses, a driver that stays broken) must not occupy the UI
+ * thread every second for a whole session, so the delay stops growing here.
+ */
+#define MASTER_MIX_DEVICE_OPEN_RETRY_MAX_NS 60000000000ULL
+
+/**
+ * How long to wait before repeating an open that failed, @p attempt being the
+ * number of failures so far (0 for the first retry).
+ *
+ * Opening a device is not cheap - driver init, format negotiation, on
+ * PulseAudio up to two seconds until the stream reports READY - so the delay
+ * grows with every failure and stops at
+ * MASTER_MIX_DEVICE_OPEN_RETRY_MAX_NS. The common reason for a failure is a
+ * device another application holds in exclusive mode, and that can free up at
+ * any moment: the first retry comes after a second, which makes a released
+ * device feel immediate without hammering a busy one.
+ */
+uint64_t master_mix_device_open_retry_delay_ns(unsigned attempt);
