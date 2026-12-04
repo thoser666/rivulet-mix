@@ -79,13 +79,19 @@ enum master_mix_status_message {
 	MASTER_MIX_STATUS_MESSAGE_TRIM_JOURNAL_RESTORED,
 	/** Trim mode enabled, but no source is routed to an output track. */
 	MASTER_MIX_STATUS_MESSAGE_TRIM_NO_SOURCES,
-	/** The selected output device could not be opened. */
+	/** The selected output device could not be opened (busy, or a format
+	 *  the backend refuses). The selection is kept and the open is repeated
+	 *  with a growing delay, so the message stays until it succeeds. */
 	MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
 	/** The persisted output device is not connected (unplugged, or a new
 	 *  endpoint id after a re-plug or driver reinstall). The selection is
 	 *  kept, the dock lists it as not connected, and the output opens by
 	 *  itself once the device is back. */
 	MASTER_MIX_STATUS_MESSAGE_DEVICE_MISSING,
+	/** The output device stopped working while it was in use (unplugged,
+	 *  disabled, or the audio service restarted). The selection is kept and
+	 *  the device is opened again by itself once it is back. */
+	MASTER_MIX_STATUS_MESSAGE_DEVICE_LOST,
 	/** The profile settings file could not be written. */
 	MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED,
 };
@@ -166,7 +172,10 @@ void master_mix_reset_peak_hold(void);
  *  an id from obs_enum_audio_monitoring_devices. An id that is not part of
  *  that list any more (the device was unplugged, or it got a new endpoint id)
  *  stays selected: nothing is opened until the device is back, and
- *  master_mix_output_device_pending() reports that state. */
+ *  master_mix_output_device_pending() reports that state. A device that is in
+ *  the list but cannot be opened (another application holds it in exclusive
+ *  mode) also stays selected, and the open is repeated by itself with a
+ *  growing delay instead of waiting for the user to pick it again. */
 void master_mix_set_output_device(const char *device_id);
 const char *master_mix_get_output_device(void);
 

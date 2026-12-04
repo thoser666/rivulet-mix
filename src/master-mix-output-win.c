@@ -96,6 +96,12 @@ struct master_mix_output {
 	audio_resampler_t *resampler;
 	pthread_mutex_t mutex;
 	char *device_id;
+	/* Latched by the audio thread when the device stops working (endpoint
+	 * unplugged or disabled, audio service restarted); read by the UI
+	 * thread through master_mix_output_lost(). A bool is all that is
+	 * needed: the flag only ever goes from false to true, and the core
+	 * discards the whole output once it saw it. */
+	volatile bool lost;
 };
 
 /* KSDATAFORMAT_SUBTYPE_IEEE_FLOAT. Declared here so the format check does not
@@ -356,6 +362,22 @@ static void output_start(struct master_mix_output *output)
 	pthread_mutex_unlock(&output->mutex);
 }
 
+/* Latches "this client is done" and says why, once.
+ *
+ * A removed endpoint fails every following call, so logging per block would
+ * flood the log with the same line. WASAPI reports an unplugged or disabled
+ * device as AUDCLNT_E_DEVICE_INVALIDATED and a restarted audio service as
+ * AUDCLNT_E_SERVICE_NOT_RUNNING; neither client ever becomes usable again. */
+static void output_mark_lost(struct master_mix_output *output, HRESULT hr)
+{
+	if (!output->lost)
+		do_log(LOG_WARNING,
+		       "device output lost (0x%08lX); the device is opened again "
+		       "when it is back",
+		       hr);
+	output->lost = true;
+}
+
 void master_mix_output_audio(struct master_mix_output *output,
 			     struct obs_audio_data *audio)
 {
@@ -366,7 +388,10 @@ void master_mix_output_audio(struct master_mix_output *output,
 	 * device selected, open failed) there is nothing to write. */
 	if (!output_lock_with_timeout(&output->mutex))
 		return;
-	if (!output->resampler) {
+	if (!output->resampler || output->lost) {
+		/* A lost device is skipped for good: the core reopens it as a new
+		 * output once it is back, and until then every call here would
+		 * only fail again. */
 		pthread_mutex_unlock(&output->mutex);
 		return;
 	}
@@ -387,7 +412,13 @@ void master_mix_output_audio(struct master_mix_output *output,
 	UINT32 pad = 0;
 	HRESULT hr = output->client->lpVtbl->GetCurrentPadding(output->client,
 							       &pad);
-	if (FAILED(hr) || pad + resample_frames > output->buffer_frames) {
+	if (FAILED(hr)) {
+		/* This is where a removed endpoint shows up on a running client. */
+		output_mark_lost(output, hr);
+		pthread_mutex_unlock(&output->mutex);
+		return;
+	}
+	if (pad + resample_frames > output->buffer_frames) {
 		pthread_mutex_unlock(&output->mutex);
 		return;
 	}
@@ -396,14 +427,17 @@ void master_mix_output_audio(struct master_mix_output *output,
 	hr = output->render->lpVtbl->GetBuffer(output->render, resample_frames,
 					       &device_buffer);
 	if (FAILED(hr)) {
+		output_mark_lost(output, hr);
 		pthread_mutex_unlock(&output->mutex);
 		return;
 	}
 
 	memcpy(device_buffer, resample_data[0],
 	       (size_t)resample_frames * output->channels * sizeof(float));
-	output->render->lpVtbl->ReleaseBuffer(output->render, resample_frames,
-					      0);
+	hr = output->render->lpVtbl->ReleaseBuffer(output->render,
+						   resample_frames, 0);
+	if (FAILED(hr))
+		output_mark_lost(output, hr);
 
 	pthread_mutex_unlock(&output->mutex);
 }
@@ -449,4 +483,9 @@ const char *master_mix_output_get_device_id(
 	const struct master_mix_output *output)
 {
 	return output ? output->device_id : NULL;
+}
+
+bool master_mix_output_lost(const struct master_mix_output *output)
+{
+	return output ? output->lost : false;
 }

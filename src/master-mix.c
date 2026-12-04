@@ -95,6 +95,20 @@ struct master_mix {
 	 * the device shows up again (see output_device_retry). UI thread only,
 	 * like output_device_id. */
 	bool output_device_pending;
+	/* Set while the selected device is there but could not be opened
+	 * (busy, or a format the backend refuses): the selection is kept and
+	 * the open is repeated with a growing delay (see output_device_retry).
+	 * UI thread only. */
+	bool output_device_open_retry;
+	/* Failures since that retry was scheduled, 0-based index into
+	 * master_mix_device_open_retry_delay_ns(). */
+	unsigned output_device_open_attempts;
+	/* True once the current open failure is in the status line. The retries
+	 * must not report it again: the dock keeps a message until the user
+	 * dismisses it, and one that was dismissed is gone for good - only a
+	 * new state (lost -> failed, missing -> failed, ...) is news. UI thread
+	 * only. */
+	bool output_device_failure_reported;
 	/* Time of the last look at the device list for a pending selection. */
 	uint64_t output_device_checked;
 	/* Outputs the UI thread swapped out; the audio thread destroys them on
@@ -945,6 +959,11 @@ void master_mix_shutdown(void)
 	take_retired_outputs(mix);
 	bfree(mix->output_device_id);
 	mix->output_device_id = NULL;
+	mix->output_device_pending = false;
+	mix->output_device_open_retry = false;
+	mix->output_device_open_attempts = 0;
+	mix->output_device_failure_reported = false;
+	mix->output_device_checked = 0;
 
 	if (mix->source) {
 		obs_source_set_audio_active(mix->source, false);
@@ -1149,24 +1168,59 @@ static bool output_device_exists(const char *device_id, bool *enumeration_ok)
 	return lookup.found;
 }
 
-/* Opens a selection that is waiting for its device.
- *
- * Called from master_mix_get_levels(), i.e. from the dock's poll loop on the UI
- * thread, at most once per MASTER_MIX_DEVICE_RETRY_INTERVAL_NS: enumerating
- * audio endpoints is not free, and a device that is not there yet will not
- * appear within a few milliseconds either. The output is opened through the
- * normal setter, so a failure after all (the endpoint reappeared but is busy)
- * is reported like any other. */
-static void output_device_retry(struct master_mix *mix)
+/* Swaps in a new output (NULL stops the device output) and hands the previous
+ * one to the audio thread for disposal. UI thread only: the pointer is swapped
+ * under ctrl_mutex, and the old output is retired instead of destroyed because
+ * the audio thread may still be inside a write on it. */
+static void output_device_install(struct master_mix *mix,
+				  struct master_mix_output *next)
 {
-	if (!mix->output_device_pending)
-		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	struct master_mix_output *previous = mix->output;
+	mix->output = next;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
 
-	const uint64_t now = os_gettime_ns();
-	if (!master_mix_device_retry_due(now, mix->output_device_checked))
-		return;
-	mix->output_device_checked = now;
+	output_retire(mix, previous);
+}
 
+/* The device stopped working while it was in use.
+ *
+ * The backend notices that on the audio thread (WASAPI reports
+ * AUDCLNT_E_DEVICE_INVALIDATED for an endpoint that was unplugged or disabled,
+ * a PulseAudio stream leaves READY when its sink disappears) and latches it in
+ * the output, because nothing on the audio path may open a device. Here it
+ * becomes the same state as a selection that is not connected: the id stays,
+ * the status line says why nothing is playing, and output_device_retry() opens
+ * the device again once it is back. */
+static void output_device_lost(struct master_mix *mix)
+{
+	const char *id = mix->output_device_id ? mix->output_device_id : "";
+
+	blog(LOG_WARNING,
+	     "[Master Audio Mix] output device '%s' stopped working "
+	     "(unplugged, disabled, or the audio service restarted); keeping "
+	     "the selection and reopening it when it is back",
+	     id);
+
+	/* Stop writing to it now: every further block would only be another
+	 * failed call. Retired, not destroyed - the audio thread may still be
+	 * inside a write on it. */
+	output_device_install(mix, NULL);
+
+	mix->output_device_open_retry = true;
+	mix->output_device_open_attempts = 0;
+	mix->output_device_checked = os_gettime_ns();
+
+	report_status(MASTER_MIX_STATUS_WARNING, STATUS_TOPIC_DEVICE,
+		      MASTER_MIX_STATUS_MESSAGE_DEVICE_LOST, id, NULL, 0);
+	/* The lost message is what the user sees now; a retry that fails after
+	 * all is a different state and may say so once. */
+	mix->output_device_failure_reported = false;
+}
+
+/* A selection that waits for its device looks at the device list again. */
+static void output_device_check_missing(struct master_mix *mix)
+{
 	bool list_known = false;
 	if (!output_device_exists(mix->output_device_id, &list_known) ||
 	    !list_known)
@@ -1174,7 +1228,8 @@ static void output_device_retry(struct master_mix *mix)
 
 	/* Back. The id is copied because the setter frees and replaces the
 	 * stored string; clearing the flag first keeps a failed open (the
-	 * endpoint is there but busy) from waiting silently forever. */
+	 * endpoint is there but busy) from waiting silently forever - it turns
+	 * into a retried open instead. */
 	char *id = bstrdup(mix->output_device_id);
 	blog(LOG_INFO,
 	     "[Master Audio Mix] output device '%s' is connected again; "
@@ -1183,6 +1238,115 @@ static void output_device_retry(struct master_mix *mix)
 	mix->output_device_pending = false;
 	master_mix_set_output_device(id);
 	bfree(id);
+}
+
+/* A selection whose open failed is tried again.
+ *
+ * Called at most once per master_mix_device_open_retry_delay_ns(), because
+ * opening a device is expensive (driver init, format negotiation) and a busy
+ * endpoint may take a while to free up. */
+static void output_device_retry_failed(struct master_mix *mix)
+{
+	const char *id = mix->output_device_id;
+	if (!id || !*id) {
+		mix->output_device_open_retry = false;
+		mix->output_device_open_attempts = 0;
+		return;
+	}
+
+	/* It may have been unplugged in the meantime: then waiting for it is the
+	 * right answer, and the dock's "not connected" entry shows why nothing
+	 * is playing. */
+	bool list_known = false;
+	const bool found = output_device_exists(id, &list_known);
+	if (!found && list_known) {
+		blog(LOG_INFO,
+		     "[Master Audio Mix] output device '%s' is gone while being "
+		     "retried; waiting for it",
+		     id);
+		mix->output_device_open_retry = false;
+		mix->output_device_open_attempts = 0;
+		mix->output_device_pending = true;
+		mix->output_device_checked = os_gettime_ns();
+		report_status(MASTER_MIX_STATUS_WARNING, STATUS_TOPIC_DEVICE,
+			      MASTER_MIX_STATUS_MESSAGE_DEVICE_MISSING, id, NULL,
+			      0);
+		mix->output_device_failure_reported = false;
+		return;
+	}
+
+	struct master_mix_output *next = master_mix_output_create(id);
+	if (!next) {
+		/* The backend already logged why. Count the failure; the delay for
+		 * the next attempt grows with the count. */
+		mix->output_device_open_attempts++;
+		blog(LOG_DEBUG,
+		     "[Master Audio Mix] output device '%s' still cannot be "
+		     "opened (attempt %u)",
+		     id, mix->output_device_open_attempts + 1);
+		/* Only a state change is news. Re-posting the same failure on
+		 * every retry would bring back a status message the user just
+		 * dismissed, and the retry runs for as long as the session. */
+		if (!mix->output_device_failure_reported) {
+			report_status(MASTER_MIX_STATUS_ERROR, STATUS_TOPIC_DEVICE,
+				      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED, id, NULL,
+				      0);
+			mix->output_device_failure_reported = true;
+		}
+		return;
+	}
+
+	blog(LOG_INFO,
+	     "[Master Audio Mix] output device '%s' opened after %u failed "
+	     "attempt(s)",
+	     id, mix->output_device_open_attempts + 1);
+
+	mix->output_device_open_retry = false;
+	mix->output_device_open_attempts = 0;
+	mix->output_device_checked = 0;
+	mix->output_device_failure_reported = false;
+	status_clear_topic(STATUS_TOPIC_DEVICE);
+
+	output_device_install(mix, next);
+}
+
+/* Keeps the direct device output alive.
+ *
+ * Called from master_mix_get_levels(), i.e. from the dock's poll loop on the UI
+ * thread: a device that was missing at startup, an endpoint that was busy when
+ * it was selected and one that disappeared while it was playing all come back
+ * without the user having to pick the device again. Both looking at the device
+ * list and opening a device are throttled (see master-mix-device.h): neither
+ * is free, and a device that is not there will not appear within a few
+ * milliseconds either. */
+static void output_device_retry(struct master_mix *mix)
+{
+	/* Loss is detected on the audio thread and latched in the output; this
+	 * is the first place that sees it, and it happens at most once per
+	 * output (the dead one is replaced right away). */
+	if (mix->output && master_mix_output_lost(mix->output)) {
+		output_device_lost(mix);
+		return;
+	}
+
+	if (!mix->output_device_pending && !mix->output_device_open_retry)
+		return;
+
+	const uint64_t now = os_gettime_ns();
+	const uint64_t interval =
+		mix->output_device_pending
+			? MASTER_MIX_DEVICE_RETRY_INTERVAL_NS
+			: master_mix_device_open_retry_delay_ns(
+				  mix->output_device_open_attempts);
+	if (!master_mix_device_retry_due(now, mix->output_device_checked,
+					 interval))
+		return;
+	mix->output_device_checked = now;
+
+	if (mix->output_device_pending)
+		output_device_check_missing(mix);
+	else
+		output_device_retry_failed(mix);
 }
 
 void master_mix_set_output_device(const char *device_id)
@@ -1194,18 +1358,23 @@ void master_mix_set_output_device(const char *device_id)
 	const char *want = device_id ? device_id : "";
 	const char *have = mix->output_device_id ? mix->output_device_id : "";
 	/* Nothing to do for the same selection - unless it is not actually
-	 * open. A failed device stays selected (its id is what the profile
-	 * stores and what the status line names) but has no output object, so
-	 * picking it again retries the open. The status message tells the user
-	 * to do exactly that; without this check the equal id would return
-	 * early and the retry would do nothing. */
+	 * open. A device that could not be opened stays selected (its id is what
+	 * the profile stores and what the status line names) but has no output
+	 * object. Picking it again is then a manual retry: it does not wait for
+	 * the automatic one (see output_device_retry_failed), so it has to get
+	 * past this check. */
 	if (strcmp(want, have) == 0 && (!*want || mix->output))
 		return;
 
 	bfree(mix->output_device_id);
 	mix->output_device_id = bstrdup(want);
-	/* A new selection replaces whatever was waiting for its device. */
+	/* A new selection replaces whatever was waiting for its device or being
+	 * retried. A failure of the new selection is news again, even when it is
+	 * the same device the user just re-picked. */
 	mix->output_device_pending = false;
+	mix->output_device_open_retry = false;
+	mix->output_device_open_attempts = 0;
+	mix->output_device_failure_reported = false;
 	mix->output_device_checked = 0;
 
 	/* Is the device part of the current list? A persisted id whose device is
@@ -1252,19 +1421,24 @@ void master_mix_set_output_device(const char *device_id)
 			report_status(MASTER_MIX_STATUS_ERROR, STATUS_TOPIC_DEVICE,
 				      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED, want,
 				      NULL, 0);
+			mix->output_device_failure_reported = true;
+			/* A busy endpoint (another application holds it in
+			 * exclusive mode, a driver still initialising) is the common
+			 * reason, and it can free up at any moment: keep the
+			 * selection and repeat the open with a growing delay
+			 * instead of asking the user to pick the device again. */
+			mix->output_device_open_retry = true;
+			mix->output_device_open_attempts = 0;
+			mix->output_device_checked = os_gettime_ns();
 		} else {
 			/* The previous failure was about a device; a device
 			 * that opened now makes that message stale. */
+			mix->output_device_failure_reported = false;
 			status_clear_topic(STATUS_TOPIC_DEVICE);
 		}
 	}
 
-	pthread_mutex_lock(&mix->ctrl_mutex);
-	struct master_mix_output *previous = mix->output;
-	mix->output = next;
-	pthread_mutex_unlock(&mix->ctrl_mutex);
-
-	output_retire(mix, previous);
+	output_device_install(mix, next);
 }
 
 const char *master_mix_get_output_device(void)

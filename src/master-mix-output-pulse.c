@@ -79,6 +79,11 @@ struct master_mix_output {
 	audio_resampler_t *resampler;
 	pthread_mutex_t mutex;
 	char *device_id;
+	/* Latched by the audio thread when the stream stops working (its sink
+	 * was unplugged); read by the UI thread through
+	 * master_mix_output_lost(). Only ever false -> true, and the core
+	 * discards the whole output once it saw it. */
+	volatile bool lost;
 };
 
 struct pulseaudio_default_output {
@@ -655,6 +660,20 @@ static void do_stream_write(void *param)
 
 	pulseaudio_lock();
 
+	/* A sink that disappears leaves the stream TERMINATED (a server that
+	 * went away leaves it FAILED), and no write into it can succeed any
+	 * more. Say it once and let the core reopen the device. */
+	if (pa_stream_get_state(data->stream) != PA_STREAM_READY) {
+		if (!data->lost) {
+			blog(LOG_WARNING,
+			     "Stream for '%s' stopped; the device is opened again "
+			     "when it is back",
+			     data->device_id);
+		}
+		data->lost = true;
+		goto finish;
+	}
+
 	/* If we have grown a large buffer internally, grow the pulse buffer
 	 * to match so we can write our data out. */
 	if (mm_ring_buffer_size(&data->new_data) > data->attr.tlength * 2) {
@@ -693,8 +712,12 @@ static void do_stream_write(void *param)
 
 		mm_ring_buffer_pop_front(&data->new_data, buffer, bytesToFill);
 
-		pa_stream_write(data->stream, buffer, bytesToFill, NULL, 0LL,
-				PA_SEEK_RELATIVE);
+		if (pa_stream_write(data->stream, buffer, bytesToFill, NULL, 0LL,
+				    PA_SEEK_RELATIVE) < 0) {
+			/* The server dropped the stream under us. */
+			data->lost = true;
+			goto finish;
+		}
 	}
 finish:
 	pulseaudio_unlock();
@@ -751,7 +774,10 @@ void master_mix_output_audio(struct master_mix_output *output,
 	 * device selected, open failed) there is nothing to write. */
 	if (!output_lock_with_timeout(&output->mutex))
 		return;
-	if (!output->resampler) {
+	if (!output->resampler || output->lost) {
+		/* A lost stream is skipped for good: the core reopens the device
+		 * as a new output once it is back, and until then a write could
+		 * only fail and the internal buffer would grow without bound. */
 		pthread_mutex_unlock(&output->mutex);
 		return;
 	}
@@ -780,4 +806,9 @@ const char *master_mix_output_get_device_id(
 	const struct master_mix_output *output)
 {
 	return output ? output->device_id : NULL;
+}
+
+bool master_mix_output_lost(const struct master_mix_output *output)
+{
+	return output ? output->lost : false;
 }

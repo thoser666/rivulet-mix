@@ -52,9 +52,9 @@ The latest release is on the
 | Limiter | Optional soft limiter on the master bus: instant attack, 100 ms release, -1 dBFS threshold. It keeps a hot mix from hard-clipping, preserves the stereo image (one gain for all channels) and shows its current gain reduction in the dock. Off by default, persisted per profile. It acts on what the plugin outputs (monitoring, direct device output, the master meter); OBS' stream/record mix is unaffected unless *Trim All Sources* is on. |
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). |
 | Monitor volume | 0–100 % level of the playback paths only (OBS monitoring and the output device), applied after the limiter. The master meter, the clipping indicator and OBS' stream/record mix are unaffected — the headphone level while the master fader keeps its meaning, and the only volume that does not change the stream while *Trim All Sources* is on. |
-| Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. |
+| Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. A device that is busy or disappears is kept selected and reopened automatically. |
 | Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. Switching the scene collection while trimming is treated like a profile switch: the pre-trim volumes go back onto the sources before OBS writes the outgoing collection, so that file is saved untrimmed instead of keeping the scaled volumes with no journal entry to repair them. |
-| Status line | Shows the failures that would otherwise only reach the OBS log: an output device that could not be opened, settings that could not be saved, a trim journal that could only be applied in part, or *Trim All Sources* finding no routed source. Colour-coded by severity and dismissible. The core reports the message id plus its arguments, the dock turns that into text from `data/locale`, so the line follows the UI language like every other label. |
+| Status line | Shows the failures that would otherwise only reach the OBS log: an output device that could not be opened or stopped working, settings that could not be saved, a trim journal that could only be applied in part, or *Trim All Sources* finding no routed source. Colour-coded by severity and dismissible. The core reports the message id plus its arguments, the dock turns that into text from `data/locale`, so the line follows the UI language like every other label. |
 | Per-profile persistence | Fader, monitor volume, mute, limiter, output device and monitoring are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
 | i18n | `en-US` and `de-DE` locale files; add more in `data/locale/`. |
 
@@ -150,14 +150,23 @@ callback: driver init and format negotiation can take hundreds of
 milliseconds and would stall the whole mix. The Windows backend refuses an
 endpoint whose shared-mode format is not 32-bit float (it would write
 garbage), and the audio path only takes the output lock with a 5 ms timeout.
-If a device cannot be opened (busy), select it again to retry - the
-failure is reported in the OBS log, in the dock's status line and to the caller.
+If a device cannot be opened, the failure is reported in the OBS log, in the
+dock's status line and to the caller - and the open is repeated by itself,
+after one second and then with a growing delay of up to a minute. A busy
+endpoint (another application holding it in exclusive mode) frees up on its
+own, and a device that stays unusable must not cost the UI thread more than
+that. Selecting the device again retries immediately.
+
 A device that is not connected at startup (unplugged, or a new endpoint id after
 a re-plug, a driver reinstall or re-pairing a Bluetooth headset) keeps its saved
 selection: the *Output Device* list shows it as "Not connected" instead of
 falling back to *Off*, and the output opens by itself - the device list is
 checked once a second - as soon as the device is back. Asking the user to select
-a device that is not in the list yet cannot help.
+a device that is not in the list yet cannot help. The same holds when a device
+disappears while it is playing: the backend notices the failing writes (an
+invalidated WASAPI client, a PulseAudio stream that left `READY`), the status
+line says that the device stopped working, the selection stays and the device is
+reopened once it is back.
 
 On Linux two PulseAudio-specific traps are handled explicitly: the combo box id
 `default` is resolved to the server's actual default sink name before the
@@ -345,12 +354,13 @@ test of the Linux backend (no GPU, no desktop session needed):
    pushed;
 4. fails the job if OBS logged a module load error or an `undefined symbol`;
 5. runs a second time with `MM_TEST_DEVICE=mm_no_such_sink` and
-   `MM_TEST_EXPECT_FAILURE=1`: the device must fail to open, the failure must
-   show up as the dock's status line (the dock logs the text it displays,
-   because a headless run cannot look at it) with the device id substituted,
-   and no stream may appear on the server. That is the regression test for
-   `master_mix_output_create()` returning an object for a device it could not
-   open - the dock then had nothing to report.
+   `MM_TEST_EXPECT_FAILURE=1`: the sink is not in the server's list, so the
+   plugin must keep the selection without opening anything, report it in the
+   dock's status line (the dock logs the text it displays, because a headless
+   run cannot look at it) with the device id substituted, and put no stream on
+   the server. That is the regression test for a stored device that is gone:
+   dropping it silently and opening it anyway (which can only fail) both fail
+   here.
 
 The check is deliberately end-to-end instead of a unit test: the PulseAudio
 backend cannot be exercised without a server, and the interesting mistakes are
@@ -390,7 +400,7 @@ the entrypoint prints the SDK version it found.
 | `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the five suites through `ctest` (no SDK needed) |
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
-| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, once with a working device and once with a device that cannot be opened |
+| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, once with a working device and once with a device that is not connected |
 | `all` (default) | all five, in that order |
 
 Only the toolchain lives in the image; the checkout is bind-mounted at `/src`,

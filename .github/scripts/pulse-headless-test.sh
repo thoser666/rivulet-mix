@@ -31,12 +31,13 @@
 # Environment:
 #
 #   MM_TEST_DEVICE          device id the plugin should open (default: default)
-#   MM_TEST_EXPECT_FAILURE  set to 1 for the negative case: the device must not
-#                           open, the failure must reach the dock's status line
-#                           and no stream may appear on the server. That is the
-#                           regression test for master_mix_output_create()
-#                           handing back an object for a device it could not
-#                           open, which kept the error out of the dock.
+#   MM_TEST_EXPECT_FAILURE  set to 1 for the negative case: the device is not
+#                           in the server's sink list, so the plugin must keep
+#                           it without opening anything, report it in the dock's
+#                           status line and put no stream on the server. That
+#                           is the regression test for a stored device that is
+#                           gone - dropping it silently and opening it anyway
+#                           (which can only fail) both fail here.
 
 set -euo pipefail
 
@@ -171,27 +172,35 @@ obs_pid=$!
 
 fail=0
 if [ "${expect_failure}" = "1" ]; then
-	echo "== waiting for the failed open to be reported"
+	echo "== waiting for the missing device to be reported"
 	reported=0
 	for _ in $(seq 1 200); do
-		if grep -q 'failed to create device output' "${work}/obs.log"; then
+		if grep -q 'is not connected; keeping the selection' \
+			"${work}/obs.log"; then
 			reported=1
 			break
 		fi
 		if ! kill -0 "${obs_pid}" 2>/dev/null; then
-			echo "error: OBS exited before the failure was logged" >&2
+			echo "error: OBS exited before the device was reported" >&2
 			break
 		fi
 		sleep 0.25
 	done
 
 	if [ "${reported}" != "1" ]; then
-		echo "error: opening '${device}' did not fail" >&2
+		echo "error: the missing device '${device}' was not kept and reported" >&2
+		fail=1
+	fi
+
+	# It must not even be tried: opening a sink that is not in the list can
+	# only fail, and the retry loop would then keep attempting it forever.
+	if grep -q 'failed to create device output' "${work}/obs.log"; then
+		echo "error: the missing device was opened instead of kept" >&2
 		fail=1
 	fi
 
 	# The point of this case is the dock, not the log: the status line has
-	# to carry the error (the dock logs the text it displays). It does that
+	# to carry the message (the dock logs the text it displays). It does that
 	# from its refresh timer, one tick after the message was reported, so
 	# this waits instead of racing it.
 	# The pattern also requires the device id, so a message that lost its
@@ -213,7 +222,7 @@ if [ "${expect_failure}" = "1" ]; then
 
 	# And nothing may have been opened on the server for that device.
 	if pactl list sink-inputs 2>/dev/null | grep -q 'Master Audio Mix'; then
-		echo "error: a stream appeared for a device that cannot be opened" >&2
+		echo "error: a stream appeared for a device that is not connected" >&2
 		fail=1
 	fi
 else
@@ -279,8 +288,8 @@ if [ "${fail}" -ne 0 ]; then
 	exit 1
 fi
 
-if [ "${expect_failure}" = "1" ]; then
-	echo "== PASS: opening '${device}' failed and the dock reported it"
+	if [ "${expect_failure}" = "1" ]; then
+		echo "== PASS: the missing device '${device}' was kept and reported"
 else
 	echo "== PASS: the PulseAudio backend opened a device and pushed audio"
 fi

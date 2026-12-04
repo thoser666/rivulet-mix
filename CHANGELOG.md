@@ -16,12 +16,23 @@
 
 - A profile whose saved output device is not connected at startup (unplugged,
   or a new endpoint id after re-plugging it into another port, reinstalling the
-  driver or re-pairing a Bluetooth headset) no longer reports "Could not open the
-  output device ... select it again to retry" on every start. That advice could
-  not work: the device is not in the dock's list any more. The selection is kept
+  driver or re-pairing a Bluetooth headset) no longer reports a failed open on
+  every start. Retrying the selection could not work: the device is not in the
+  dock's list any more. The selection is kept
   instead - the Output Device list shows it as "Not connected" instead of
   falling back to "Off" - and the device is opened by itself, checked once a
   second, as soon as it is available again.
+- An output device that is present but cannot be opened (busy - another
+  application holds it in exclusive mode - or a format the backend refuses) is
+  no longer left silent until the user picks it again: the open is repeated by
+  itself after one second and then with a growing delay of up to a minute, and
+  the status line says why nothing is playing.
+- A device that disappears while it is playing is noticed instead of failing
+  silently. The backend latches the failing writes (an invalidated WASAPI
+  client, a PulseAudio stream that left `READY`), the status line reports that
+  the device stopped working, the selection stays and the output is reopened as
+  soon as the device is back. Previously every block was dropped without a
+  word, so the direct output simply stayed silent.
 
 ## 1.0.0 — 2026-12-02
 

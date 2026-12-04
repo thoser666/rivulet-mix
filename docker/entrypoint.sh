@@ -137,10 +137,10 @@ run_pulse_test() {
 	bash "$src/.github/scripts/pulse-headless-test.sh" \
 		"$module" "$src/data/locale"
 
-	# Second scenario, same daemon: a device that cannot be opened has to fail
-	# visibly (log + dock status line) instead of handing back an output that
-	# silently plays nothing.
-	echo "== headless PulseAudio test: a device that cannot be opened"
+	# Second scenario, same daemon: a device that is not in the sink list has to
+	# be kept and reported (log + dock status line) without being opened - not
+	# dropped, and not opened into an output that silently plays nothing.
+	echo "== headless PulseAudio test: a device that is not connected"
 	MM_TEST_DEVICE=mm_no_such_sink MM_TEST_EXPECT_FAILURE=1 \
 		bash "$src/.github/scripts/pulse-headless-test.sh" \
 		"$module" "$src/data/locale"
