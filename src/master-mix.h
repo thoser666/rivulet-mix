@@ -184,6 +184,14 @@ const char *master_mix_get_output_device(void);
  *  appears again. */
 bool master_mix_output_device_pending(void);
 
+/** One step of the device housekeeping: retry a selection that waits for its
+ *  device or whose open failed, and notice a device that stopped working while
+ *  it was in use. Called from the module's own timer on the UI thread - not
+ *  from the dock's meter refresh, which only runs while the dock exists and
+ *  therefore used to keep a closed dock from retrying anything. Must not be
+ *  called before master_mix_init() (no-op after master_mix_shutdown()). */
+void master_mix_device_tick(void);
+
 /** "Trim All Sources" mode: the master fader additionally scales the
  *  volume of every source that is routed to an output track
  *  (actual = base * gain), so the fader affects the real stream/record

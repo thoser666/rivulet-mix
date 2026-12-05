@@ -21,6 +21,7 @@
 #include <obs-frontend-api.h>
 
 #include "master-mix.h"
+#include "master-mix-timer.h"
 
 #ifndef MASTER_MIX_VERSION
 #define MASTER_MIX_VERSION "1.0.0"
@@ -109,6 +110,10 @@ bool obs_module_load(void)
 	}
 
 	obs_frontend_add_event_callback(frontend_event, NULL);
+	/* The device output retries on its own timer, not on the dock's meter
+	 * refresh: a closed dock must not leave a missing or busy device
+	 * unopened for the whole session. */
+	master_mix_start_device_timer();
 
 	blog(LOG_INFO, "[Master Audio Mix] loaded successfully");
 	return true;
@@ -117,6 +122,8 @@ bool obs_module_load(void)
 void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(frontend_event, NULL);
+	/* Before the bus goes away: the tick uses it. */
+	master_mix_stop_device_timer();
 	master_mix_destroy_dock();
 	master_mix_shutdown();
 	master_mix_free_settings();

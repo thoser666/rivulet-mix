@@ -38,6 +38,14 @@
 #                           is the regression test for a stored device that is
 #                           gone - dropping it silently and opening it anyway
 #                           (which can only fail) both fail here.
+#
+#   MM_TEST_LATE_DEVICE     a sink name to create *after* OBS has started. The
+#                           sink must not exist at startup: the plugin keeps
+#                           the selection and then has to notice the new sink
+#                           and open it by itself, with no user action. This is
+#                           the regression test for the device housekeeping
+#                           running on the plugin's own timer instead of the
+#                           dock's meter refresh.
 
 set -euo pipefail
 
@@ -57,6 +65,17 @@ fi
 # asks for a sink that does not exist.
 device=${MM_TEST_DEVICE:-default}
 expect_failure=${MM_TEST_EXPECT_FAILURE:-0}
+
+# The late case is the opposite of the failure case: an unknown sink has to be
+# kept first and then appear, so both together make no sense.
+late_device=${MM_TEST_LATE_DEVICE:-}
+if [ -n "${late_device}" ]; then
+	if [ "${expect_failure}" = "1" ]; then
+		echo "error: MM_TEST_LATE_DEVICE and MM_TEST_EXPECT_FAILURE exclude each other" >&2
+		exit 2
+	fi
+	device=${late_device}
+fi
 
 keep_work=0
 if [ -n "${3:-}" ]; then
@@ -100,6 +119,19 @@ cleanup() {
 	exit "${status}"
 }
 trap cleanup EXIT INT TERM
+
+# Waits for a line in the OBS log. $1 pattern, $2 attempts of 0.25 s each.
+# Fails early when OBS exited - a log that stops growing will never match.
+wait_for_log() {
+	for _ in $(seq 1 "${2:-200}"); do
+		if grep -q "$1" "${work}/obs.log" 2>/dev/null; then
+			return 0
+		fi
+		kill -0 "${obs_pid}" 2>/dev/null || return 1
+		sleep 0.25
+	done
+	return 1
+}
 
 # Private session: no system PulseAudio socket, no host OBS configuration.
 # PULSE_SERVER has to go as well - distributions that ship a session server
@@ -225,6 +257,58 @@ if [ "${expect_failure}" = "1" ]; then
 		echo "error: a stream appeared for a device that is not connected" >&2
 		fail=1
 	fi
+elif [ -n "${late_device}" ]; then
+	echo "== waiting for the plugin to keep the missing device '${late_device}'"
+	if ! wait_for_log 'is not connected; keeping the selection' 200; then
+		echo "error: the missing device '${device}' was not kept" >&2
+		fail=1
+	fi
+
+	# It must not have been opened before it existed.
+	if pactl list sink-inputs 2>/dev/null | grep -q 'Master Audio Mix'; then
+		echo "error: a stream appeared for a device that is not connected" >&2
+		fail=1
+	fi
+
+	echo "== creating the sink '${late_device}' while OBS runs"
+	pactl load-module module-null-sink sink_name="${late_device}" \
+		sink_properties=device.description=MasterMixLate >/dev/null
+
+	# No user action here and no dock involvement: the plugin's own timer has
+	# to notice the sink and open it.
+	if ! wait_for_log "output device '${late_device}' is connected again" 200; then
+		echo "error: the device that appeared later was never opened" >&2
+		fail=1
+	fi
+
+	stream=0
+	for _ in $(seq 1 200); do
+		if pactl list sink-inputs 2>/dev/null | grep -q 'Master Audio Mix'; then
+			stream=1
+			break
+		fi
+		kill -0 "${obs_pid}" 2>/dev/null || break
+		sleep 0.25
+	done
+	if [ "${stream}" != "1" ]; then
+		echo "error: no 'Master Audio Mix' stream appeared for the late device" >&2
+		fail=1
+	else
+		uncorked=0
+		for _ in $(seq 1 40); do
+			if pactl list sink-inputs | grep -q 'Corked: no'; then
+				uncorked=1
+				break
+			fi
+			sleep 0.25
+		done
+		if [ "${uncorked}" != "1" ]; then
+			echo "error: the late device's stream stayed corked (no audio pushed)" >&2
+			fail=1
+		else
+			echo "== the late device was opened and is playing"
+		fi
+	fi
 else
 	echo "== waiting for the Master Audio Mix playback stream"
 	found=0
@@ -288,8 +372,10 @@ if [ "${fail}" -ne 0 ]; then
 	exit 1
 fi
 
-	if [ "${expect_failure}" = "1" ]; then
-		echo "== PASS: the missing device '${device}' was kept and reported"
+if [ "${expect_failure}" = "1" ]; then
+	echo "== PASS: the missing device '${device}' was kept and reported"
+elif [ -n "${late_device}" ]; then
+	echo "== PASS: the device '${late_device}' appeared later and was opened by itself"
 else
 	echo "== PASS: the PulseAudio backend opened a device and pushed audio"
 fi

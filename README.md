@@ -160,8 +160,9 @@ that. Selecting the device again retries immediately.
 A device that is not connected at startup (unplugged, or a new endpoint id after
 a re-plug, a driver reinstall or re-pairing a Bluetooth headset) keeps its saved
 selection: the *Output Device* list shows it as "Not connected" instead of
-falling back to *Off*, and the output opens by itself - the device list is
-checked once a second - as soon as the device is back. Asking the user to select
+falling back to *Off*, and the output opens by itself as soon as the device is
+back: the plugin checks the device list once a second on its own timer, so a
+closed dock does not stop the retry. Asking the user to select
 a device that is not in the list yet cannot help. The same holds when a device
 disappears while it is playing: the backend notices the failing writes (an
 invalidated WASAPI client, a PulseAudio stream that left `READY`), the status
@@ -396,6 +397,13 @@ test of the Linux backend (no GPU, no desktop session needed):
    the server. That is the regression test for a stored device that is gone:
    dropping it silently and opening it anyway (which can only fail) both fail
    here.
+6. runs a third time with `MM_TEST_LATE_DEVICE=mm_late_sink`: that sink does not
+   exist when OBS starts, so the selection has to be kept first, and the sink
+   is then created while OBS runs. The plugin must notice it and open it
+   without anyone touching the dock or the device list - and push audio into
+   it. That is the regression test for the device housekeeping running on the
+   plugin's own timer instead of the dock's meter refresh, which only ever ran
+   while the dock was polling.
 
 The check is deliberately end-to-end instead of a unit test: the PulseAudio
 backend cannot be exercised without a server, and the interesting mistakes are
@@ -435,7 +443,7 @@ the entrypoint prints the SDK version it found.
 | `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the five suites through `ctest` (no SDK needed) |
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
-| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, once with a working device and once with a device that is not connected |
+| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, three times: a working device, a device that is not connected, and a device that appears while OBS runs |
 | `all` (default) | all five, in that order |
 
 Only the toolchain lives in the image; the checkout is bind-mounted at `/src`,
