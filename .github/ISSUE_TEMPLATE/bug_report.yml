@@ -1,42 +1,36 @@
 # Bug and crash report form. GitHub offers it as soon as this file is on the
 # default branch.
 #
-# It asks for the same things README.md describes under "Reporting a problem",
-# so a report filed through this form and one written by hand end up with the
-# same set of facts. The fields that decide whether a report can be worked on
-# are required; everything else is a help for the person filling it in.
+# It asks only what the log cannot: what happened and how to reproduce it. The
+# plugin version, OBS version, system, backend, device and audio format are all
+# in the log the form asks for ("[Master Audio Mix]" lines plus the OBS header),
+# so asking for them again would only invite retyped, slightly wrong answers.
 #
-# There is no upload field in a GitHub issue form, so files are attached to the
-# issue afterwards - the markdown block below says so, because a report without
-# its log is usually a round trip.
+# A GitHub issue form has no upload field, so the log is dragged into the issue
+# after it exists; the intro block says so, because a report without its log is
+# usually a round trip.
+#
+# README.md, "Reporting a problem", says the same for a report written by hand.
 
 name: Bug or crash
-description: Something crashed, went silent or did not do what the README says.
+description: A crash, a device output that stays silent, or behaviour the README does not describe.
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. The OBS log is what turns "it crashed" or "no
-        sound" into a fix: it names the plugin version, the audio format and
-        the device that was opened, and whether the output was retried.
-
-        **Attach the files after submitting.** GitHub has no upload field in
-        this form. Once the issue exists, drag the log - and the crash files,
-        if OBS itself crashed - into the "Log and crash files" box below.
-
-        **Look through the log before you attach it.** It contains your user
-        name and paths, device names and the names of your scenes and sources;
-        see README.md, "Reporting a problem", for what to remove.
+        The log answers most of this on its own. Attach it after submitting -
+        this form has no upload field - and read it through first: it contains
+        your user name and paths.
 
   - type: input
     id: plugin-version
     attributes:
       label: Master Audio Mix version
       description: >-
-        The line the plugin writes when it loads reads
-        "[Master Audio Mix] <version>". If you built it yourself, say so.
+        The "[Master Audio Mix] <version>" line at the top of the log. Say so
+        if you built the plugin yourself.
       placeholder: "1.1.0"
     validations:
       required: true
@@ -51,42 +45,14 @@ body:
       required: true
 
   - type: dropdown
-    id: os
+    id: system
     attributes:
-      label: Operating system
+      label: System
       options:
-        - Windows 11
-        - Windows 10
-        - Windows (older)
+        - Windows
         - Linux
         - macOS
         - Other
-    validations:
-      required: true
-
-  - type: dropdown
-    id: backend
-    attributes:
-      label: Output backend
-      description: >-
-        Which audio system the plugin used for the device output - the log says
-        so in the line that opens the device.
-      options:
-        - WASAPI (Windows)
-        - PulseAudio (Linux)
-        - Null (no device output, e.g. macOS)
-        - Not sure
-    validations:
-      required: true
-
-  - type: input
-    id: device
-    attributes:
-      label: Output device and audio format
-      description: >-
-        The device selected in the dock (or "Off"), and the rate and channels
-        the plugin initialised with, e.g. "48 kHz stereo, USB headset".
-      placeholder: "48 kHz stereo, Realtek speakers"
     validations:
       required: true
 
@@ -95,8 +61,8 @@ body:
     attributes:
       label: What happened
       description: >-
-        What you saw and expected. Say whether OBS itself closed, or only the
-        device output stayed silent while OBS kept running.
+        What you saw, what you expected, and whether OBS closed or only the
+        sound stopped. Quote the dock's status line if there was one.
     validations:
       required: true
 
@@ -104,39 +70,23 @@ body:
     id: steps
     attributes:
       label: How to reproduce
-      description: >-
-        The steps up to the failure, starting from OBS being open. If it does
-        not happen every time, say how often instead.
+      description: From OBS being open. If it does not happen every time, say how often.
       placeholder: |
         1. Open the Master Audio Mix dock
         2. Select the USB headset
         3. Unplug it and plug it back in
-        4. ...
     validations:
       required: true
-
-  - type: textarea
-    id: status-line
-    attributes:
-      label: Status line
-      description: >-
-        The dock's status message, if one was shown, and whether the dock was
-        open at all - the automatic device retry runs from the dock, so this
-        matters. The same text appears in the log after "status:".
-      render: text
-    validations:
-      required: false
 
   - type: textarea
     id: log
     attributes:
       label: Log and crash files
       description: >-
-        Attach the complete OBS log here (drag it into this box after the issue
-        exists), not only the lines you think are relevant - and the crash
-        files from the "crashes" folder if OBS crashed. Paste a short excerpt
-        (the "[Master Audio Mix]" lines) as text as well, so the report can be
-        read without downloading anything.
+        Drag the complete log in here after submitting, and the text log from
+        the "crashes" folder if OBS closed (the .dmp only when asked). Paste the
+        "[Master Audio Mix]" lines as text as well, so the report reads without
+        a download.
       render: text
     validations:
       required: false
@@ -147,7 +97,6 @@ body:
       label: Before submitting
       options:
         - label: >-
-            I removed personal data from the files (user name and paths, device
-            names, scene and source names, server addresses), or they contain
-            nothing personal.
+            I removed personal data from the files (user name and paths, device,
+            scene and source names, addresses) or they contain none.
           required: true
