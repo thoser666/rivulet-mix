@@ -1312,13 +1312,14 @@ static void output_device_retry_failed(struct master_mix *mix)
 
 /* Keeps the direct device output alive.
  *
- * Called from master_mix_get_levels(), i.e. from the dock's poll loop on the UI
+ * Called from master_mix_device_tick(), i.e. from the module's timer on the UI
  * thread: a device that was missing at startup, an endpoint that was busy when
  * it was selected and one that disappeared while it was playing all come back
- * without the user having to pick the device again. Both looking at the device
- * list and opening a device are throttled (see master-mix-device.h): neither
- * is free, and a device that is not there will not appear within a few
- * milliseconds either. */
+ * without the user having to pick the device again - and without the dock being
+ * open, which is what used to be the only thing that ever called this. Both
+ * looking at the device list and opening a device are throttled (see
+ * master-mix-device.h): neither is free, and a device that is not there will
+ * not appear within a few milliseconds either. */
 static void output_device_retry(struct master_mix *mix)
 {
 	/* Loss is detected on the audio thread and latched in the output; this
@@ -1557,18 +1558,27 @@ void master_mix_get_levels(struct master_mix_levels *out)
 		return;
 
 	/* Called ~30 Hz from the dock; keep the trim source list in sync
-	 * at ~1 Hz (UI thread only). */
+	 * at ~1 Hz (UI thread only). Device housekeeping is *not* done here:
+	 * that has to keep running when the dock is closed, see
+	 * master_mix_device_tick(). */
 	trim_sync_if_due(mix);
-
-	/* A stored device that was not connected when the profile was loaded is
-	 * retried here (throttled as well): the dock runs this poll for the whole
-	 * session, visible or not, so the output comes back without the user
-	 * having to touch the device list again. */
-	output_device_retry(mix);
 
 	pthread_mutex_lock(&mix->levels_mutex);
 	*out = mix->levels;
 	pthread_mutex_unlock(&mix->levels_mutex);
+}
+
+void master_mix_device_tick(void)
+{
+	struct master_mix *mix = &g_mix;
+
+	/* UI thread, from the module's timer. Guarded because the timer outlives
+	 * the frontend: OBS may exit (or the module be unloaded) between two
+	 * ticks, and every field this touches belongs to the initialised bus. */
+	if (!mix->active)
+		return;
+
+	output_device_retry(mix);
 }
 
 void master_mix_clear_status(void)

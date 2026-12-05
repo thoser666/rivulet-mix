@@ -14,8 +14,10 @@
 #   asan    the same suites under AddressSanitizer + UndefinedBehaviorSanitizer
 #           (memory errors and undefined behaviour).
 #   pulse   run .github/scripts/pulse-headless-test.sh against the module built
-#           by "plugin": private PulseAudio daemon + null sink, OBS under Xvfb,
-#           assert that the plugin's sink input appears and is uncorked.
+#           by "plugin" three times: private PulseAudio daemon + null sink, OBS
+#           under Xvfb, assert that the plugin's sink input appears and is
+#           uncorked; then the same for a device that is missing at startup and
+#           for one that only appears while OBS runs.
 #   all     plugin, tests, tsan, asan, pulse (default)
 #
 # The source is expected at /src (bind mount) and the build output goes to
@@ -142,6 +144,15 @@ run_pulse_test() {
 	# dropped, and not opened into an output that silently plays nothing.
 	echo "== headless PulseAudio test: a device that is not connected"
 	MM_TEST_DEVICE=mm_no_such_sink MM_TEST_EXPECT_FAILURE=1 \
+		bash "$src/.github/scripts/pulse-headless-test.sh" \
+		"$module" "$src/data/locale"
+
+	# Third scenario: a sink that appears while OBS is already running. The
+	# device housekeeping runs on the plugin's own timer, so it has to notice
+	# the new sink and open it without anyone touching the dock or the device
+	# list - which is exactly what a dock-bound retry could not do.
+	echo "== headless PulseAudio test: a device that appears while OBS runs"
+	MM_TEST_LATE_DEVICE=mm_late_sink \
 		bash "$src/.github/scripts/pulse-headless-test.sh" \
 		"$module" "$src/data/locale"
 }

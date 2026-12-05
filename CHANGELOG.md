@@ -33,6 +33,11 @@
   the device stopped working, the selection stays and the output is reopened as
   soon as the device is back. Previously every block was dropped without a
   word, so the direct output simply stayed silent.
+- The retries above run on the plugin's own timer instead of the dock's meter
+  refresh. With the dock closed, a device that was missing or busy was never
+  opened again and a device that stopped working went unnoticed for the whole
+  session. The dock still shows the status line, but nothing about the output
+  depends on it being open.
 
 ## 1.0.0 — 2026-12-02
 

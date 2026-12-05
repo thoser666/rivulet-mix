@@ -164,6 +164,8 @@ add_library(master-audio-mix MODULE
   ${MASTER_MIX_OUTPUT_SRC}
   src/master-mix-source.c
   src/master-mix-dock.cpp
+  src/master-mix-timer.h
+  src/master-mix-timer.cpp
 )
 
 target_compile_features(master-audio-mix PRIVATE c_std_11 cxx_std_17)
