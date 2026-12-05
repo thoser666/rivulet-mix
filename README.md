@@ -263,6 +263,56 @@ the same tree goes into `<portable root>\plugins\master-audio-mix\`.
 After a restart you will find **Docks → Master Audio Mix** in OBS. Tick
 **Monitor Master Bus** to hear the mix on your monitoring device.
 
+## Reporting a problem
+
+Reports are read from the log, so one without it usually costs a round trip.
+Use the [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml), or write the
+same facts by hand - this section is what the form asks for.
+
+**What to attach**
+
+- The complete OBS log of the session, not the lines you think are relevant.
+  **Help → Log Files → Show Log Files** opens the folder
+  (`%APPDATA%\obs-studio\logs` on Windows, `~/.config/obs-studio/logs` on
+  Linux); the newest `YYYY-MM-DD HH-MM-SS.txt` is the current session.
+- The crash files if OBS itself closed: the matching entries in the `crashes`
+  folder next to the logs. Attach the text log; a `.dmp` contains the memory of
+  the process, so only attach it when it was asked for.
+- A screenshot of the dock and its status line, if the problem is about what the
+  dock shows.
+
+The log names the plugin version
+(`[Master Audio Mix] <version>`), the format it initialised with and every
+device it opened or failed to open, so most reports need nothing else. The
+plugin's retry attempts are written at debug level; those lines only appear in a
+debug log.
+
+**What to remove before posting**
+
+The log is plain text - open it, and replace:
+
+- your user name and paths (`C:\Users\<name>`, `/home/<name>`),
+- device names that identify you (a headset model with a serial number,
+  "John's AirPods"),
+- scene, source and profile names, which show what you stream,
+- server addresses, URLs, IP addresses and stream keys.
+
+Keep the `[Master Audio Mix]` lines and the audio lines around them intact;
+that is what the report is about. When in doubt, shorten a name instead of
+deleting the line, so the sequence of events stays readable.
+
+**What the issue should say**
+
+- Plugin version, OBS version and operating system - and that the plugin was
+  self-built, if it was.
+- Whether OBS closed or only the sound went quiet, and the dock's status line
+  text if there was one.
+- Output backend and device, plus the rate and channels the plugin initialised
+  with (48 kHz stereo, …).
+- Whether the dock was open. The retry for a missing or busy device is driven by
+  the dock, so this changes what can happen.
+- Steps to reproduce, and how often it happens if it is not every time.
+
 ## Tests
 
 The logic that can be tested without OBS is split into four units, none of
