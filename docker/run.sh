@@ -4,6 +4,7 @@
 # one of the Linux checks in it with this checkout bind-mounted at /src.
 #
 #   bash docker/run.sh            # everything below, in this order
+#   bash docker/run.sh locale     # only the locale key check
 #   bash docker/run.sh plugin     # only the plugin build
 #   bash docker/run.sh tests      # only ctest
 #   bash docker/run.sh tsan       # only the ThreadSanitizer run

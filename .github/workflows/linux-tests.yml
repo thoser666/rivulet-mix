@@ -11,6 +11,13 @@
 # ThreadSanitizer (races), and under AddressSanitizer + UndefinedBehaviorSanitizer
 # (memory errors and UB), so a regression in the extracted bus/trim logic fails
 # CI instead of only showing up in a live OBS session.
+#
+# A second job, "Locale keys", checks the MasterAudioMix.* keys against both
+# locale files: a key the code uses has to exist everywhere (otherwise the dock
+# shows nothing in that language), a key no code uses is dead weight, and a
+# value with whitespace has to be quoted (OBS' text lookup would end it at the
+# first space). It needs no SDK and no build, so it runs once instead of per
+# matrix leg; release.yml runs the same check before a release is built.
 
 name: Linux Unit Tests
 
@@ -60,3 +67,13 @@ jobs:
           ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --test-dir build --output-on-failure
+
+  locale:
+    name: Locale keys
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check the locale keys against the code
+        run: perl .github/scripts/check-locale.pl

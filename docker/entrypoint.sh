@@ -2,8 +2,12 @@
 #
 # The Linux checks of this project, run inside the image built from Dockerfile.
 #
-#   master-mix-checks.sh [plugin|tests|tsan|asan|pulse|all]
+#   master-mix-checks.sh [locale|plugin|tests|tsan|asan|pulse|all]
 #
+#   locale  perl .github/scripts/check-locale.pl: every MasterAudioMix.* key
+#           the code uses exists in every file under data/locale, no locale
+#           defines a key the code never uses, and every value with whitespace
+#           is quoted. No SDK and no build needed.
 #   plugin  configure + build the real plugin target against Arch's obs-studio,
 #           with -Werror and -Wl,--no-undefined - the same flags
 #           .github/workflows/linux-plugin-build.yml uses. This is the only
@@ -18,7 +22,7 @@
 #           under Xvfb, assert that the plugin's sink input appears and is
 #           uncorked; then the same for a device that is missing at startup and
 #           for one that only appears while OBS runs.
-#   all     plugin, tests, tsan, asan, pulse (default)
+#   all     locale, plugin, tests, tsan, asan, pulse (default)
 #
 # The source is expected at /src (bind mount) and the build output goes to
 # /src/build/docker, which is git-ignored - a checkout stays clean and a plain
@@ -157,10 +161,19 @@ run_pulse_test() {
 		"$module" "$src/data/locale"
 }
 
+run_locale_check() {
+	require perl
+	echo "== checking the locale keys against the code"
+	perl "$src/.github/scripts/check-locale.pl" "$src/src" "$src/data/locale"
+}
+
 require cmake
 require ctest
 
 case "$step" in
+locale | locales)
+	run_locale_check
+	;;
 plugin | build)
 	build_plugin
 	;;
@@ -177,6 +190,7 @@ pulse)
 	run_pulse_test
 	;;
 all)
+	run_locale_check
 	build_plugin
 	run_unit_tests
 	run_sanitizer_tests thread tsan
@@ -184,7 +198,7 @@ all)
 	run_pulse_test
 	;;
 *)
-	echo "usage: $0 [plugin|tests|tsan|asan|pulse|all]" >&2
+	echo "usage: $0 [locale|plugin|tests|tsan|asan|pulse|all]" >&2
 	exit 2
 	;;
 esac

@@ -49,6 +49,15 @@ jobs:
     outputs:
       version: ${{ steps.tag.outputs.version }}
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Before anything is built: a MasterAudioMix.* key that exists in only one
+      # place ships as a raw key or a blank label, and catching that here costs
+      # one run of a text check instead of a release.
+      - name: Check the locale keys against the code
+        run: perl .github/scripts/check-locale.pl
+
       - name: Derive the version from the tag
         id: tag
         shell: bash
