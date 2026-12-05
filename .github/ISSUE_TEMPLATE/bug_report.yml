@@ -1,0 +1,153 @@
+# Bug and crash report form. GitHub offers it as soon as this file is on the
+# default branch.
+#
+# It asks for the same things README.md describes under "Reporting a problem",
+# so a report filed through this form and one written by hand end up with the
+# same set of facts. The fields that decide whether a report can be worked on
+# are required; everything else is a help for the person filling it in.
+#
+# There is no upload field in a GitHub issue form, so files are attached to the
+# issue afterwards - the markdown block below says so, because a report without
+# its log is usually a round trip.
+
+name: Bug or crash
+description: Something crashed, went silent or did not do what the README says.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. The OBS log is what turns "it crashed" or "no
+        sound" into a fix: it names the plugin version, the audio format and
+        the device that was opened, and whether the output was retried.
+
+        **Attach the files after submitting.** GitHub has no upload field in
+        this form. Once the issue exists, drag the log - and the crash files,
+        if OBS itself crashed - into the "Log and crash files" box below.
+
+        **Look through the log before you attach it.** It contains your user
+        name and paths, device names and the names of your scenes and sources;
+        see README.md, "Reporting a problem", for what to remove.
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Master Audio Mix version
+      description: >-
+        The line the plugin writes when it loads reads
+        "[Master Audio Mix] <version>". If you built it yourself, say so.
+      placeholder: "1.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: obs-version
+    attributes:
+      label: OBS Studio version
+      description: Help -> About, or the first lines of the log.
+      placeholder: "31.0.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - Windows (older)
+        - Linux
+        - macOS
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Output backend
+      description: >-
+        Which audio system the plugin used for the device output - the log says
+        so in the line that opens the device.
+      options:
+        - WASAPI (Windows)
+        - PulseAudio (Linux)
+        - Null (no device output, e.g. macOS)
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Output device and audio format
+      description: >-
+        The device selected in the dock (or "Off"), and the rate and channels
+        the plugin initialised with, e.g. "48 kHz stereo, USB headset".
+      placeholder: "48 kHz stereo, Realtek speakers"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: >-
+        What you saw and expected. Say whether OBS itself closed, or only the
+        device output stayed silent while OBS kept running.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce
+      description: >-
+        The steps up to the failure, starting from OBS being open. If it does
+        not happen every time, say how often instead.
+      placeholder: |
+        1. Open the Master Audio Mix dock
+        2. Select the USB headset
+        3. Unplug it and plug it back in
+        4. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: status-line
+    attributes:
+      label: Status line
+      description: >-
+        The dock's status message, if one was shown, and whether the dock was
+        open at all - the automatic device retry runs from the dock, so this
+        matters. The same text appears in the log after "status:".
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log and crash files
+      description: >-
+        Attach the complete OBS log here (drag it into this box after the issue
+        exists), not only the lines you think are relevant - and the crash
+        files from the "crashes" folder if OBS crashed. Paste a short excerpt
+        (the "[Master Audio Mix]" lines) as text as well, so the report can be
+        read without downloading anything.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Before submitting
+      options:
+        - label: >-
+            I removed personal data from the files (user name and paths, device
+            names, scene and source names, server addresses), or they contain
+            nothing personal.
+          required: true
