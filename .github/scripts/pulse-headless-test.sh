@@ -123,11 +123,20 @@ cleanup() {
 		# startup with a truncated log.
 		kill -TERM -"${obs_pid}" 2>/dev/null ||
 			kill -TERM "${obs_pid}" 2>/dev/null || true
-		# If anything ignores SIGTERM, escalate instead of hanging here.
-		( sleep 5 && kill -KILL -"${obs_pid}" 2>/dev/null ) &
-		killer=$!
+		# Wait for the whole group to be empty, not only for the wrapper:
+		# OBS writes its configuration while it shuts down, and a process
+		# that was still there made the rm below fail with "Directory not
+		# empty" - which, with set -e, turned a run whose assertions had all
+		# passed into a red one. If anything ignores SIGTERM, escalate
+		# instead of hanging here.
+		for _ in $(seq 1 40); do
+			kill -0 -"${obs_pid}" 2>/dev/null || break
+			sleep 0.25
+		done
+		if kill -0 -"${obs_pid}" 2>/dev/null; then
+			kill -KILL -"${obs_pid}" 2>/dev/null || true
+		fi
 		wait "${obs_pid}" 2>/dev/null || true
-		kill "${killer}" 2>/dev/null || true
 	fi
 	if [ "${pulse_started}" = "1" ]; then
 		pulseaudio --kill >/dev/null 2>&1 || true
@@ -144,7 +153,10 @@ cleanup() {
 		tail -n 20 "${work}/pulse.log" 2>/dev/null >&2 || true
 	fi
 	if [ "${keep_work}" = "0" ]; then
-		rm -rf "${work}"
+		# The exit status belongs to the assertions, not to the teardown: a
+		# work directory that cannot be removed must not decide whether the
+		# run was green.
+		rm -rf "${work}" || true
 	fi
 	exit "${status}"
 }
