@@ -419,12 +419,14 @@ test of the Linux backend (no GPU, no desktop session needed):
    plugin's own timer instead of the dock's meter refresh, which only ever ran
    while the dock was polling.
 7. runs a fourth time with `MM_TEST_LOST_DEVICE=mm_lost_sink`: the sink is
-   unloaded while the master is playing on it, so the backend has to notice the
-   stream leaving `READY`, the dock's status line has to name the device, the
-   selection has to stay - no fallback to another sink, the profile still names
-   it, the retry waits for the id - and the sink is then created again, which
-   has to reopen the device and push audio into it. That is the regression test
-   for the lost path, which had no runtime coverage before.
+   unloaded while the master is playing on it. PulseAudio does not terminate
+   the stream, it moves it to another sink and the stream stays `READY`, so the
+   backend detects the loss by comparing the stream's sink with the one it
+   opened on; the dock's status line has to name the device, the selection has
+   to stay - no fallback to another sink, the profile still names it, the retry
+   waits for the id - and the sink is then created again, which has to reopen
+   the device and push audio into it. That is the regression test for the lost
+   path, which had no runtime coverage before.
 
 The check is deliberately end-to-end instead of a unit test: the PulseAudio
 backend cannot be exercised without a server, and the interesting mistakes are

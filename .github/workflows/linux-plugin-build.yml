@@ -126,3 +126,27 @@ jobs:
           MM_TEST_DEVICE: mm_no_such_sink
           MM_TEST_EXPECT_FAILURE: '1'
         run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
+
+      # The opposite case: a sink that only appears after OBS started. The
+      # device housekeeping runs on the plugin's own timer, so the plugin has
+      # to notice the new sink and open it without anyone touching the dock or
+      # the device list - a retry bound to the dock's meter refresh would never
+      # get there with the dock closed.
+      - name: Run the late-device case in headless OBS
+        env:
+          MM_TEST_LATE_DEVICE: mm_late_sink
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
+
+      # A sink that is unloaded while the master plays on it. This is the only
+      # case that exercises the loss path at runtime, and on PulseAudio it is
+      # the only way to get there at all: the server does not terminate a
+      # stream whose sink disappears, it moves the stream to another sink and
+      # the stream stays READY, so nothing fails until the backend compares the
+      # stream's sink with the one it opened on. The run asserts the loss, the
+      # dock's status line, that nothing falls back to another sink, that the
+      # profile keeps the selection, and that the device is reopened and
+      # uncorked once the sink is created again.
+      - name: Run the lost-device case in headless OBS
+        env:
+          MM_TEST_LOST_DEVICE: mm_lost_sink
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale

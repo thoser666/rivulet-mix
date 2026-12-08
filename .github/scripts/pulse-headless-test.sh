@@ -128,13 +128,19 @@ cleanup() {
 	if [ "${pulse_started}" = "1" ]; then
 		pulseaudio --kill >/dev/null 2>&1 || true
 	fi
-	if [ "${keep_work}" = "0" ]; then
-		rm -rf "${work}"
-	elif [ "${status}" -ne 0 ]; then
+	# A failing run has to leave evidence behind: in CI nobody can re-run it
+	# with a work directory, and "the device was not detected" alone does not
+	# say whether OBS never started, the plugin never loaded or the server
+	# moved the stream somewhere unexpected. Dump before removing the work
+	# directory, so the tails are also there when there is no work directory.
+	if [ "${status}" -ne 0 ]; then
 		echo "--- obs.log (tail) ---" >&2
 		tail -n 60 "${work}/obs.log" 2>/dev/null >&2 || true
 		echo "--- pulse.log (tail) ---" >&2
 		tail -n 20 "${work}/pulse.log" 2>/dev/null >&2 || true
+	fi
+	if [ "${keep_work}" = "0" ]; then
+		rm -rf "${work}"
 	fi
 	exit "${status}"
 }
@@ -206,11 +212,13 @@ pactl load-module module-null-sink sink_name=mm_test_null \
 	sink_properties=device.description=MasterMixTest >/dev/null
 pactl set-default-sink mm_test_null
 
-# The loss case needs the module id of its own sink to unload it later, and a
-# server that terminates the stream when its sink goes away: a daemon that loads
-# module-rescue-streams would move the stream to the default sink instead, and
-# the plugin would (rightly) never see a loss. This image's default.pa does not
-# load it, so the unload is a guard for other servers rather than a setup step.
+# The loss case needs the module id of its own sink to unload it later. A
+# server that loads module-rescue-streams would rescue the stream to the default
+# sink; the backend treats that move as a loss as well (the device the user
+# selected is gone either way), but the scenario is meant to test the plain
+# case, not the rescue module, so it is unloaded when present. This image's
+# default.pa does not load it, so the unload is a guard for other servers
+# rather than a setup step.
 lost_module=
 if [ -n "${lost_device}" ]; then
 	rescue=$(pactl list modules short |
@@ -388,10 +396,11 @@ elif [ -n "${lost_device}" ]; then
 		pactl unload-module "${lost_module}" >/dev/null
 
 		# Three things have to happen, in this order: the backend notices
-		# that the stream left READY (the core then logs the lost device),
-		# the dock's status line names it, and the selection is kept - the
-		# retry finds the id missing from the sink list and waits for it
-		# instead of opening a different device.
+		# that the stream is no longer on its sink (PulseAudio moves it to
+		# another sink instead of terminating it, so nothing else fails),
+		# the dock's status line names the device, and the selection is kept
+		# - the retry finds the id missing from the sink list and waits for
+		# it instead of opening a different device.
 		if ! wait_for_log "output device '${lost_device}' stopped working" 200; then
 			echo "error: the vanished device was not detected as lost" >&2
 			fail=1
@@ -418,8 +427,18 @@ elif [ -n "${lost_device}" ]; then
 
 		# While the device is gone nothing may play: the plugin must not
 		# fall back to another sink, and the profile still has to name the
-		# device it is waiting for.
-		if stream_present; then
+		# device it is waiting for. The lost output is discarded by the core
+		# once the retry saw the id missing, so its stream can take a moment
+		# to leave the server - wait for that instead of sampling once.
+		gone=0
+		for _ in $(seq 1 40); do
+			if ! stream_present; then
+				gone=1
+				break
+			fi
+			sleep 0.25
+		done
+		if [ "${gone}" != "1" ]; then
 			echo "error: the plugin opened another device while its own was gone" >&2
 			fail=1
 		fi
