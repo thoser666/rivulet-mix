@@ -7,10 +7,14 @@
 # neither a warning nor the compiler catches it. This script fails when
 #   - the code uses a key that a locale file does not define (blank label),
 #   - a locale file defines a key the code never uses (dead translation),
-#   - a key is defined twice in one file (the second one silently wins), or
+#   - a key is defined twice in one file (the second one silently wins),
 #   - a value that needs quoting is not quoted. OBS reads locale values with
 #     its ini/text-lookup, which ends an unquoted value at the first whitespace:
-#     "Master Audio Mix" comes back as "Master" (see quote-locale.pl).
+#     "Master Audio Mix" comes back as "Master" (see quote-locale.pl), or
+#   - a translation names different %1-%4 placeholders than en-US does for the
+#     same key. The dock formats every status message with up to four .arg()
+#     calls, so a number the translation dropped leaves an empty spot in the
+#     line and one it invented stays visible as a literal "%3".
 #
 # Usage: check-locale.pl [src-dir] [locale-dir]
 #        check-locale.pl                  # defaults: src, data/locale
@@ -62,6 +66,20 @@ sub slurp {
 	my $text = <$fh>;
 	close $fh;
 	return $text // '';
+}
+
+# The %1-%4 arguments a value names, as one canonical string ("%1 %2"). The
+# order is not part of it: QString::arg() fills by number, so a German sentence
+# may put %2 before %1, and a number that appears twice gets the same argument
+# twice - both are fine. Only which numbers appear at all has to match en-US.
+sub placeholders {
+	my %seen;
+	$seen{$1} = 1 while $_[0] =~ /%([1-4])(?!\d)/g;
+	return join ' ', map {"%$_"} sort { $a <=> $b } keys %seen;
+}
+
+sub show_placeholders {
+	return $_[0] eq '' ? 'no placeholder' : $_[0];
 }
 
 # --- what the code uses ------------------------------------------------------
@@ -126,7 +144,8 @@ fatal("no locale files in '$locale_dir'") unless @locale_files;
 
 my $key_only = qr/\A(?:$key_re)\z/;
 
-my %defined;     # file => { key => 1 }
+my %values;      # file => { key => the value as written }
+my %args;        # file => { key => its placeholders, canonical }
 my %anywhere;    # key => 1, the union over all files
 
 for my $file (@locale_files) {
@@ -166,7 +185,8 @@ for my $file (@locale_files) {
 			next;
 		}
 
-		$defined{$file}{$key} = 1;
+		$values{$file}{$key} = $value;
+		$args{$file}{$key}   = placeholders($value);
 		$anywhere{$key} = 1;
 
 		# The quoting rule: OBS' lookup ends an unquoted value at the first
@@ -195,15 +215,37 @@ unless (-f "$locale_dir/en-US.ini") {
 
 for my $key (sort keys %used) {
 	for my $file (@locale_files) {
-		next if $defined{$file}{$key};
+		next if exists $values{$file}{$key};
 		complain("$file: '$key' is missing (used at $used{$key})");
 	}
 }
 
 for my $key (sort keys %anywhere) {
 	next if $used{$key};
-	my @files = grep { $defined{$_}{$key} } @locale_files;
+	my @files = grep { exists $values{$_}{$key} } @locale_files;
 	complain("'$key' is not used by the code (defined in " . join(', ', @files) . ')');
+}
+
+# --- and every translation has to name the same arguments --------------------
+#
+# Per key and against en-US, not across the whole file: a value that lost an
+# argument is still a full sentence, and the mistake is in the one line. A key
+# that only one side defines is already reported above, so it is skipped here.
+
+my $reference = "$locale_dir/en-US.ini";
+
+if (-f $reference) {
+	for my $key (sort keys %{ $values{$reference} }) {
+		my $want = $args{$reference}{$key};
+		for my $file (@locale_files) {
+			next if $file eq $reference;
+			next unless exists $values{$file}{$key};
+			my $have = $args{$file}{$key};
+			next if $have eq $want;
+			complain(sprintf "%s: '%s' uses %s, en-US uses %s - the line would drop an argument or show one too many",
+				$file, $key, show_placeholders($have), show_placeholders($want));
+		}
+	}
 }
 
 # --- result ------------------------------------------------------------------
@@ -215,6 +257,6 @@ if (@errors) {
 	exit 1;
 }
 
-printf "ok: %d MasterAudioMix.* keys - all used by the code, defined in %d locale file(s), quoted where needed\n",
+printf "ok: %d MasterAudioMix.* keys - all used by the code, defined in %d locale file(s), quoted where needed, same %%1-%%4 as en-US\n",
 	scalar(keys %used), scalar(@locale_files);
 exit 0;

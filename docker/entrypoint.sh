@@ -6,8 +6,9 @@
 #
 #   locale  perl .github/scripts/check-locale.pl: every MasterAudioMix.* key
 #           the code uses exists in every file under data/locale, no locale
-#           defines a key the code never uses, and every value with whitespace
-#           is quoted. No SDK and no build needed.
+#           defines a key the code never uses, every value with whitespace is
+#           quoted, and a value names the same %1-%4 placeholders as en-US
+#           does for that key. No SDK and no build needed.
 #   plugin  configure + build the real plugin target against Arch's obs-studio,
 #           with -Werror and -Wl,--no-undefined - the same flags
 #           .github/workflows/linux-plugin-build.yml uses. This is the only

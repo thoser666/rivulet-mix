@@ -14,9 +14,11 @@
 #
 # A second job, "Locale keys", checks the MasterAudioMix.* keys against both
 # locale files: a key the code uses has to exist everywhere (otherwise the dock
-# shows nothing in that language), a key no code uses is dead weight, and a
-# value with whitespace has to be quoted (OBS' text lookup would end it at the
-# first space). It needs no SDK and no build, so it runs once instead of per
+# shows nothing in that language), a key no code uses is dead weight, a value
+# with whitespace has to be quoted (OBS' text lookup would end it at the first
+# space), and a value has to name the same %1-%4 arguments as en-US (the status
+# line fills them by number, so a dropped one leaves a gap and an invented one
+# stays visible). It needs no SDK and no build, so it runs once instead of per
 # matrix leg; release.yml runs the same check before a release is built.
 
 name: Linux Unit Tests

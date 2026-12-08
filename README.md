@@ -361,9 +361,11 @@ bus/trim logic then fails CI instead of only showing up in a live OBS session.
 The same workflow has a second job, `Locale keys`, that runs
 `.github/scripts/check-locale.pl` once instead of per matrix leg: every
 `MasterAudioMix.*` key the code uses has to exist in every locale file, no
-locale may define a key the code never uses, and every value containing
-whitespace has to be quoted - a key that is added or renamed in one place only
-would otherwise ship as a raw key or a blank label. `release.yml` runs the same
+locale may define a key the code never uses, every value containing whitespace
+has to be quoted, and a translation has to name the same `%1`…`%4` arguments as
+`en-US` does for that key - a key that is added or renamed in one place only
+would otherwise ship as a raw key or a blank label, and a translation that loses
+an argument shows an empty spot in the status line. `release.yml` runs the same
 check in its version job, before anything is built.
 
 `.github/workflows/linux-plugin-build.yml` builds the plugin itself on the same
@@ -448,7 +450,7 @@ the entrypoint prints the SDK version it found.
 | Step | What runs |
 | --- | --- |
 | `plugin` | configure + build `master-audio-mix` against that OBS with `-Werror` and `-Wl,--no-undefined`; asserts that the PulseAudio backend was compiled |
-| `locale` | `.github/scripts/check-locale.pl`: every `MasterAudioMix.*` key the code uses exists in every locale file, no locale defines a key the code never uses, and every value containing whitespace is quoted |
+| `locale` | `.github/scripts/check-locale.pl`: every `MasterAudioMix.*` key the code uses exists in every locale file, no locale defines a key the code never uses, every value containing whitespace is quoted, and every value names the same `%1`…`%4` arguments as `en-US` |
 | `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the five suites through `ctest` (no SDK needed) |
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
@@ -550,8 +552,9 @@ git push origin v1.1.0
    (`.github/scripts/quote-locale.pl` does it for you).
 3. Run `perl .github/scripts/check-locale.pl` (or `bash docker/run.sh locale`):
    it fails on a key the code uses but the file does not define, on a key
-   nothing uses any more, on a key defined twice and on a value that needs
-   quotes. CI runs the same check.
+   nothing uses any more, on a key defined twice, on a value that needs quotes
+   and on a `%1`…`%4` placeholder `en-US` does not have on that key. CI runs the
+   same check.
 4. Reinstall the plugin's `data` folder.
 
 ## Project layout
