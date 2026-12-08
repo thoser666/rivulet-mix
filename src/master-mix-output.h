@@ -81,7 +81,9 @@ const char *master_mix_output_get_device_id(
 /**
  * True once the backend has seen its device stop working: WASAPI reported the
  * endpoint invalidated or the audio service gone, or the PulseAudio stream left
- * the READY state (its sink was unplugged).
+ * the READY state or is no longer on the sink it was opened on - PulseAudio
+ * moves a stream to another sink instead of terminating it when its sink is
+ * removed.
  *
  * Set on the audio thread, read from the UI thread, and latched until the
  * output is destroyed - a broken client never becomes usable again. The core
