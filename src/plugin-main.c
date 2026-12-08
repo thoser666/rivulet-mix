@@ -24,7 +24,10 @@
 #include "master-mix-timer.h"
 
 #ifndef MASTER_MIX_VERSION
-#define MASTER_MIX_VERSION "1.0.0"
+/* Only a build that bypasses CMake gets here. A number would be a second
+ * place to keep in sync with CMakeLists.txt - and a stale one is what the
+ * log would report - so say that the version is unknown instead. */
+#define MASTER_MIX_VERSION "unknown"
 #endif
 
 OBS_DECLARE_MODULE()

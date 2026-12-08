@@ -1,8 +1,13 @@
 ; ---------------------------------------------------------------------------
 ; Rivulet Mix (Master Audio Mix) - OBS Studio Plugin Installer
 ;
-; Build:
-;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\RivuletMixInstaller.iss
+; Build: [Files] packages an installed tree, not the checkout - only there
+; does data\manifest.json carry the version the plugin was built with. So
+; install the data tree first and pass the same version to ISCC (the
+; release workflow passes the tag's):
+;
+;   cmake --install build-msvc --prefix release\pkg\master-audio-mix
+;   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DMyAppVersion=<version> installer\RivuletMixInstaller.iss
 ;
 ; Result:
 ;   release\RivuletMix-<version>-Setup.exe
@@ -24,10 +29,12 @@
 ; ---------------------------------------------------------------------------
 
 #define MyAppName "Rivulet Mix"
-; The release workflow passes the tag's version as /DMyAppVersion=..., so the
-; default below is only what a local build without that switch gets.
+; The release workflow passes the tag's version as /DMyAppVersion=..., which
+; is then the only version this installer uses. The default below is the
+; project's development version (MASTER_MIX_VERSION in CMakeLists.txt) for a
+; local build without that switch.
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 #define PluginName "master-audio-mix"
 
@@ -73,7 +80,9 @@ german.LaunchObs=OBS Studio starten
 
 [Files]
 Source: "..\build-msvc\Release\{#PluginName}.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\data\*"; DestDir: "{app}\data"; Flags: recursesubdirs createallsubdirs ignoreversion
+; From the install tree: data\manifest.json is generated there with the
+; version this build was configured with (see the build steps above).
+Source: "..\release\pkg\master-audio-mix\data\*"; DestDir: "{app}\data"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Run]
 Filename: "{code:ObsExePath}"; WorkingDir: "{code:ObsExeDir}"; Description: "{cm:LaunchObs}"; Flags: nowait postinstall skipifsilent; Check: ObsExeExists

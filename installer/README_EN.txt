@@ -21,7 +21,7 @@ Installation
    OBS plugin directories and optionally launches OBS.
 
 The mode can also be preset on the command line:
-`RivuletMix-1.0.0-Setup.exe /CURRENTUSER` or `/ALLUSERS`.
+`RivuletMix-<version>-Setup.exe /CURRENTUSER` or `/ALLUSERS`.
 
 Using the Plugin
 ----------------

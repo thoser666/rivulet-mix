@@ -158,6 +158,19 @@ jobs:
             if ((Get-Item $file).Length -le 0) { throw "empty release file: $file" }
           }
 
+          # Not just the file name: the manifest inside the zip is generated
+          # from MASTER_MIX_VERSION, so this fails when the build was
+          # configured with a different version than the tag.
+          $zipCheck = Join-Path $env:RUNNER_TEMP "zip-$version"
+          Expand-Archive -Path "release\master-audio-mix-$version-windows-x64.zip" `
+            -DestinationPath $zipCheck -Force
+          $manifest = Get-Content `
+            (Join-Path $zipCheck "master-audio-mix\data\manifest.json") -Raw |
+            ConvertFrom-Json
+          if ($manifest.version -ne $version) {
+            throw "data/manifest.json in the zip says $($manifest.version), expected $version"
+          }
+
       - name: Upload the Windows files
         uses: actions/upload-artifact@v4
         with:
@@ -189,7 +202,8 @@ jobs:
         shell: bash
         run: |
           log="$RUNNER_TEMP/linux-build.log"
-          if bash docker/run.sh plugin > "$log" 2>&1 &&
+          if MASTER_MIX_VERSION=${{ needs.version.outputs.version }} \
+               bash docker/run.sh plugin > "$log" 2>&1 &&
              bash docker/run.sh pulse >> "$log" 2>&1; then
             tail -n 30 "$log"
           else
@@ -206,13 +220,37 @@ jobs:
         run: |
           version="${{ needs.version.outputs.version }}"
           pkg="dist/master-audio-mix"
-          mkdir -p "$pkg" release
+          tarball="release/master-audio-mix-$version-linux-x86_64.tar.gz"
+          mkdir -p "$pkg/data" release
           cp build/docker/plugin/master-audio-mix.so "$pkg/"
-          cp -r data "$pkg/data"
-          tar -czf "release/master-audio-mix-$version-linux-x86_64.tar.gz" -C dist master-audio-mix
+          # data/ comes from the checkout, its manifest does not: that one is
+          # generated from the version the build was configured with
+          # (MASTER_MIX_VERSION above), so the template stays behind.
+          cp -r data/. "$pkg/data/"
+          rm -f "$pkg/data/manifest.json.in"
+          cp build/docker/plugin/data/manifest.json "$pkg/data/manifest.json"
 
-          tar -tzf "release/master-audio-mix-$version-linux-x86_64.tar.gz"
-          test -s "release/master-audio-mix-$version-linux-x86_64.tar.gz"
+          tar -czf "$tarball" -C dist master-audio-mix
+          tar -tzf "$tarball"
+          test -s "$tarball"
+
+          # The file name proves nothing: the version has to be in what the
+          # user runs. The module logs MASTER_MIX_VERSION on load, the
+          # manifest names it to OBS.
+          rm -rf "$RUNNER_TEMP/shipped"
+          mkdir -p "$RUNNER_TEMP/shipped"
+          tar -xzf "$tarball" -C "$RUNNER_TEMP/shipped"
+          shipped=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' \
+            "$RUNNER_TEMP/shipped/master-audio-mix/data/manifest.json")
+          if [ "$shipped" != "$version" ]; then
+            echo "::error::the tarball's data/manifest.json says '$shipped', expected '$version'"
+            exit 1
+          fi
+          if ! LC_ALL=C grep -aq "$version" \
+               "$RUNNER_TEMP/shipped/master-audio-mix/master-audio-mix.so"; then
+            echo "::error::master-audio-mix.so does not contain the version $version"
+            exit 1
+          fi
 
       - name: Upload the Linux files
         uses: actions/upload-artifact@v4
