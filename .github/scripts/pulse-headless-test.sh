@@ -111,6 +111,10 @@ pulse_started=0
 
 cleanup() {
 	status=$?
+	# This runs as the EXIT trap and, on a cancelled job, as the INT/TERM trap
+	# first - and the exit below would then fire the EXIT trap a second time.
+	# Everything here (the kills, the log dump) is meant to happen once.
+	trap - EXIT INT TERM
 	if [ -n "${obs_pid}" ]; then
 		# Signal the whole process group, not just the xvfb-run wrapper:
 		# Xvfb and OBS are its children and survive a kill of the wrapper.
