@@ -12,7 +12,7 @@
 # (memory errors and UB), so a regression in the extracted bus/trim logic fails
 # CI instead of only showing up in a live OBS session.
 #
-# A second job, "Locale keys", checks the MasterAudioMix.* keys against both
+# A second job, "Locale keys and docs", checks the MasterAudioMix.* keys against both
 # locale files: a key the code uses has to exist everywhere (otherwise the dock
 # shows nothing in that language), a key no code uses is dead weight, a value
 # with whitespace has to be quoted (OBS' text lookup would end it at the first
@@ -20,6 +20,10 @@
 # line fills them by number, so a dropped one leaves a gap and an invented one
 # stays visible). It needs no SDK and no build, so it runs once instead of per
 # matrix leg; release.yml runs the same check before a release is built.
+#
+# The same job runs check-docs.pl: the OBS versions stated in README.md,
+# INSTALL.md and the release-notes template have to agree with what a release
+# ships, and prose does not compile (see the script).
 
 name: Linux Unit Tests
 
@@ -70,8 +74,8 @@ jobs:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: ctest --test-dir build --output-on-failure
 
-  locale:
-    name: Locale keys
+  text-checks:
+    name: Locale keys and docs
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
@@ -79,3 +83,6 @@ jobs:
 
       - name: Check the locale keys against the code
         run: perl .github/scripts/check-locale.pl
+
+      - name: Check the documented OBS versions
+        run: perl .github/scripts/check-docs.pl

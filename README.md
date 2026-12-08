@@ -256,6 +256,11 @@ The `RivuletMix-<version>-Setup.exe` installer writes exactly that (and removes
 any copy left in the legacy `obs-plugins\64bit` location). For a portable OBS,
 the same tree goes into `<portable root>\plugins\master-audio-mix\`.
 
+> **Unsigned build:** neither the installer nor the DLLs are code-signed, so
+> Windows SmartScreen may show "Windows protected your PC" on the first start
+> (*More info → Run anyway*). The release notes carry the SHA-256 checksum of
+> every file; `Get-FileHash <file> -Algorithm SHA256` reproduces it.
+
 > **Windows toolchain requirement:** the official Windows OBS builds use MSVC
 > and ship MSVC-built Qt6 DLLs. A MinGW/GCC build of this plugin cannot load
 > in that OBS (C++ ABI mismatch: Qt symbols are imported in GCC mangling, but
@@ -365,8 +370,8 @@ AddressSanitizer + UndefinedBehaviorSanitizer
 three runtimes). A race or memory error introduced into the extracted
 bus/trim logic then fails CI instead of only showing up in a live OBS session.
 
-The same workflow has a second job, `Locale keys`, that runs
-`.github/scripts/check-locale.pl` once instead of per matrix leg: every
+The same workflow has a second job, `Text checks`, that runs the two text
+checks once instead of per matrix leg. `.github/scripts/check-locale.pl`: every
 `MasterAudioMix.*` key the code uses has to exist in every locale file, no
 locale may define a key the code never uses, every value containing whitespace
 has to be quoted, and a translation has to name the same `%1`…`%4` arguments as
@@ -374,6 +379,14 @@ has to be quoted, and a translation has to name the same `%1`…`%4` arguments a
 would otherwise ship as a raw key or a blank label, and a translation that loses
 an argument shows an empty spot in the status line. `release.yml` runs the same
 check in its version job, before anything is built.
+
+`.github/scripts/check-docs.pl` guards the other half of that: `README.md`,
+`INSTALL.md` and the release-notes template each state which OBS version a
+release is for, and they had drifted apart (two said 33+, `INSTALL.md` still
+promised "28 or newer" while the installer only writes OBS 33's layout). The
+script fails on an OBS version below the oldest one the module runs on (30), on
+a "tested with" pin below the release floor (33), and on a file that never
+names the floor at all.
 
 `.github/workflows/linux-plugin-build.yml` builds the plugin itself on the same
 runner image, against Ubuntu's `libobs-dev` (OBS 30) plus `libpulse-dev` and
@@ -434,6 +447,11 @@ test of the Linux backend (no GPU, no desktop session needed):
    that exists on some other sink does not pass. That is the regression test for
    the lost path, which had no runtime coverage before.
 
+Each run keeps its own work directory (OBS log, PulseAudio log, the throw-away
+OBS configuration), so a failed job uploads the whole log instead of the tail
+the step prints: `pulse-logs` in this workflow, `linux-run-logs` in
+`release.yml`.
+
 The check is deliberately end-to-end instead of a unit test: the PulseAudio
 backend cannot be exercised without a server, and the interesting mistakes are
 API misuse that compiles cleanly. It found the first one: `output_start()`
@@ -462,19 +480,21 @@ contains the headers, the `libobs`/`obs-frontend-api` CMake packages and the
 against exactly the OBS that then loads it in the headless test, and the
 `LIBOBS_API_MAJOR_VER >= 33` code paths (monitoring API, plugin layout) are
 compiled on Linux too instead of only by the Windows job. The hosted CI keeps
-using Ubuntu's OBS 30 on purpose - that is the oldest version the plugin
-supports - so the two together cover the whole range. The base image rolls, so
+using Ubuntu's OBS 30 on purpose: it is the oldest OBS the module still compiles
+and runs against (the audio monitoring is compiled out below 33), so the two
+together cover the whole range a release can land in. The base image rolls, so
 the entrypoint prints the SDK version it found.
 
 | Step | What runs |
 | --- | --- |
 | `plugin` | configure + build `master-audio-mix` against that OBS with `-Werror` and `-Wl,--no-undefined`; asserts that the PulseAudio backend was compiled |
 | `locale` | `.github/scripts/check-locale.pl`: every `MasterAudioMix.*` key the code uses exists in every locale file, no locale defines a key the code never uses, every value containing whitespace is quoted, and every value names the same `%1`…`%4` arguments as `en-US` |
+| `docs` | `.github/scripts/check-docs.pl`: the OBS requirements in `README.md`, `INSTALL.md` and the release-notes template agree with what ships - nothing below OBS 30, and the release floor of 33 named in every one of them |
 | `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the six suites through `ctest` (no SDK needed) |
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
-| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, four times: a working device, a device that is not connected, a device that appears while OBS runs, and one that is unloaded while the master plays on it and comes back |
-| `all` (default) | every step above, in that order: `locale`, `plugin`, `tests`, `tsan`, `asan`, `pulse` |
+| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, four times: a working device, a device that is not connected, a device that appears while OBS runs, and one that is unloaded while the master plays on it and comes back. Every run keeps its `obs.log` and `pulse.log` in `build/docker/pulse/<run>/`, which is what a failed CI run uploads |
+| `all` (default) | every step above, in that order: `locale`, `docs`, `plugin`, `tests`, `tsan`, `asan`, `pulse` |
 
 Only the toolchain lives in the image; the checkout is bind-mounted at `/src`,
 so editing code needs no rebuild. Build output goes to `build/docker/`, which

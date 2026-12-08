@@ -13,8 +13,8 @@ Windows and Linux x86_64 builds; macOS is not supported.
 
 | Platform | Needs |
 | --- | --- |
-| Windows | Windows 10 or 11, 64-bit; OBS Studio 33.0 or newer |
-| Linux | x86_64; OBS Studio 33.0 or newer; Qt 6 and libpulse (the module links both) |
+| Windows | Windows 10 or 11, 64-bit; OBS Studio 33.0 or newer (the installer writes OBS 33's plugin layout) |
+| Linux | x86_64; OBS Studio 33.0 or newer for the full feature set - the module also builds and runs on 30 (CI tests it there), but audio monitoring needs 33; Qt 6 and libpulse (the module links both) |
 
 ### Install
 

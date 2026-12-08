@@ -5,6 +5,7 @@
 #
 #   bash docker/run.sh            # everything below, in this order
 #   bash docker/run.sh locale     # only the locale key check
+#   bash docker/run.sh docs       # only the documented OBS versions
 #   bash docker/run.sh plugin     # only the plugin build
 #   bash docker/run.sh tests      # only ctest
 #   bash docker/run.sh tsan       # only the ThreadSanitizer run
