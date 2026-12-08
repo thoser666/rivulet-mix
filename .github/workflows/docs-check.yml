@@ -1,0 +1,46 @@
+# The documented OBS versions, on Markdown-only changes.
+#
+# linux-tests.yml, linux-plugin-build.yml and msvc-build.yml all ignore '**.md'
+# on purpose: a README edit must not start three sanitizer legs or download the
+# OBS SDK. But README.md, INSTALL.md and the release-notes template are exactly
+# the files check-docs.pl checks, so before this workflow a docs-only commit ran
+# no check at all and a wrong OBS version could reach develop unnoticed.
+#
+# This is the missing half: it runs for a change to any Markdown file and for a
+# change to the script itself, and for nothing else. A change that touches code
+# as well is covered by the text-checks job in linux-tests.yml, so here the
+# check simply runs twice - it needs no SDK and takes a second.
+#
+# A push that is Markdown-only starts only this workflow, which is why it has to
+# stay this small.
+
+name: Docs Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master, develop]
+    paths:
+      - '**.md'
+      - '.github/scripts/check-docs.pl'
+      - '.github/workflows/docs-check.yml'
+  pull_request:
+    branches: [main, master, develop]
+    paths:
+      - '**.md'
+      - '.github/scripts/check-docs.pl'
+      - '.github/workflows/docs-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    name: Documented OBS versions
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check the documented OBS versions
+        run: perl .github/scripts/check-docs.pl
