@@ -301,7 +301,7 @@ reproduce the problem with one.
 
 ## Tests
 
-The logic that can be tested without OBS is split into four units, none of
+The logic that can be tested without OBS is split into five units, none of
 which depends on OBS or Qt:
 
 - `src/master-mix-dsp.c` — the DSP core (mixdown, gain/clamp, peak hold,
@@ -314,6 +314,9 @@ which depends on OBS or Qt:
 - `src/master-mix-trim.c` — the *Trim All Sources* bookkeeping: base volumes
   and the journal that repairs them after a session that ended while
   trimming.
+- `src/master-mix-device.c` — the output device policy: what a stored selection
+  does on load (open, wait for the device, or nothing), when a recheck is due,
+  and how long a failed open waits before it is repeated.
 
 Because the suites link only against those units, they build and run without
 the OBS SDK — on any Linux/macOS machine with a C compiler, and in the
@@ -325,7 +328,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` runs five suites:
+`ctest` runs six suites:
 
 | Test | Covers |
 | --- | --- |
@@ -334,6 +337,7 @@ ctest --test-dir build --output-on-failure
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
 | `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, the load policy for profile switches and resuming the mode, and the scene-collection switch (base volumes restored before OBS saves, nothing carried into the next collection) |
+| `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), and the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound) |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
 avoid VLAs and MSVC-specific extensions so the same suite runs in the
@@ -350,7 +354,7 @@ cmake -S . -B build -DMASTER_MIX_TESTS_SANITIZE=address,undefined  # ASan + UBSa
 
 ## Continuous Integration (Linux)
 
-`.github/workflows/linux-tests.yml` runs the five suites on Ubuntu 24.04
+`.github/workflows/linux-tests.yml` runs the six suites on Ubuntu 24.04
 without downloading the OBS SDK, three ways: plain with `-Werror`, under
 ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) and under
 AddressSanitizer + UndefinedBehaviorSanitizer
@@ -451,7 +455,7 @@ the entrypoint prints the SDK version it found.
 | --- | --- |
 | `plugin` | configure + build `master-audio-mix` against that OBS with `-Werror` and `-Wl,--no-undefined`; asserts that the PulseAudio backend was compiled |
 | `locale` | `.github/scripts/check-locale.pl`: every `MasterAudioMix.*` key the code uses exists in every locale file, no locale defines a key the code never uses, every value containing whitespace is quoted, and every value names the same `%1`…`%4` arguments as `en-US` |
-| `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the five suites through `ctest` (no SDK needed) |
+| `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the six suites through `ctest` (no SDK needed) |
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
 | `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, three times: a working device, a device that is not connected, and a device that appears while OBS runs |
