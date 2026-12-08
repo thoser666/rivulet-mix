@@ -169,13 +169,16 @@ client, a PulseAudio stream that left `READY` or was moved to another sink),
 the status line says that the device stopped working, the selection stays and
 the device is reopened once it is back.
 
-On Linux two PulseAudio-specific traps are handled explicitly: the combo box id
-`default` is resolved to the server's actual default sink name before the
-stream is created (`default` is not a sink, and PulseAudio rejects it), and a
+On Linux three PulseAudio-specific traps are handled explicitly: the combo box
+id `default` is resolved to the server's actual default sink name before the
+stream is created (`default` is not a sink, and PulseAudio rejects it), a
 connection only counts as started once the stream reports `READY`, because
 `pa_stream_connect_playback()` fails asynchronously and returns success for a
-sink that does not exist. Both are covered by a headless runtime test, see
-[Headless PulseAudio test](#headless-pulseaudio-test).
+sink that does not exist, and a stream that is no longer on the sink it was
+opened on counts as lost, because a removed sink does not terminate the stream -
+the server moves it to another sink, and without the comparison the mix would
+keep playing on a device nobody selected. All three are covered by a headless
+runtime test, see [Headless PulseAudio test](#headless-pulseaudio-test).
 
 Use **either** the *Output Device* combo (direct playback) **or** the
 *Monitor Master Bus* button (playback through OBS' monitoring device) —
