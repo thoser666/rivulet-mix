@@ -216,13 +216,18 @@ Close-Group
 
 if (-not $PluginVersion) {
     # Nothing was passed: use the development version CMake configured with
-    # instead of keeping a second default here that could drift.
-    $match = Select-String -Path (Join-Path $PluginBuild 'CMakeCache.txt') `
-        -Pattern '^MASTER_MIX_VERSION:STRING=(.+)$' | Select-Object -First 1
-    if (-not $match) {
-        throw "MASTER_MIX_VERSION not found in $PluginBuild\CMakeCache.txt"
+    # instead of keeping a second default here that could drift. It is a plain
+    # CMake variable, not a cache entry (a cached default would keep an old
+    # release's number in a reused build tree), so it is not in CMakeCache.txt:
+    # read the manifest CMake generated from it.
+    $Manifest = Join-Path $PluginBuild 'data\manifest.json'
+    if (-not (Test-Path -LiteralPath $Manifest)) {
+        throw "$Manifest not found - cannot read the plugin version"
     }
-    $PluginVersion = $match.Matches[0].Groups[1].Value.Trim()
+    $PluginVersion = (Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json).version
+    if (-not $PluginVersion) {
+        throw "no version in $Manifest"
+    }
     Write-Host "Plugin version: $PluginVersion (from CMakeLists.txt)"
 }
 
