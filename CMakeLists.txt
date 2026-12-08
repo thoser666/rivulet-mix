@@ -11,15 +11,25 @@ cmake_minimum_required(VERSION 3.22)
 # names. Bump the default together with the release; it is only what a plain
 # development build gets.
 # ---------------------------------------------------------------------------
-# An explicit -D wins and stays cached in the build tree - release.yml passes
-# the version from the tag that way. Without it the development version below
-# is applied on every configure, so a cache left over from an earlier release
-# cannot keep that number in a later build.
+# An explicit -D wins and is cached in the build tree, so later configures of
+# that same tree keep it - release.yml passes the version from the tag that way.
+# Without a -D the development version below is used; that one is a plain
+# variable, so bumping it takes effect on the next configure.
 if(NOT DEFINED MASTER_MIX_VERSION)
   set(MASTER_MIX_VERSION "1.1.0")
 endif()
 
-project(master-audio-mix VERSION ${MASTER_MIX_VERSION} LANGUAGES C CXX)
+# project() only takes a numeric version, so a pre-release tag's suffix
+# ("1.1.0-rc1") is cut off for it. Everything a user sees keeps the full
+# string: the plugin's load log line, data/manifest.json and the file names.
+if(NOT MASTER_MIX_VERSION MATCHES "^[0-9]+(\\.[0-9]+)+")
+  message(FATAL_ERROR
+    "MASTER_MIX_VERSION '${MASTER_MIX_VERSION}' has to start with a numeric version")
+endif()
+string(REGEX MATCH "^[0-9]+(\\.[0-9]+)+" MASTER_MIX_PROJECT_VERSION
+  "${MASTER_MIX_VERSION}")
+
+project(master-audio-mix VERSION ${MASTER_MIX_PROJECT_VERSION} LANGUAGES C CXX)
 
 # The manifest names the version to OBS, so it is generated here instead of
 # being a second file to keep in sync. The install rules at the bottom ship
@@ -197,7 +207,7 @@ add_library(master-audio-mix MODULE
 target_compile_features(master-audio-mix PRIVATE c_std_11 cxx_std_17)
 
 target_compile_definitions(master-audio-mix PRIVATE
-  MASTER_MIX_VERSION="${PROJECT_VERSION}"
+  MASTER_MIX_VERSION="${MASTER_MIX_VERSION}"
 )
 
 target_include_directories(master-audio-mix PRIVATE src)

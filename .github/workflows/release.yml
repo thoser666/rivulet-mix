@@ -314,11 +314,18 @@ jobs:
 
           # A released version needs its own CHANGELOG section: move "Unreleased"
           # to "## <version> - <date>" before tagging, the job stops otherwise.
+          # A pre-release tag documents the release it previews, so "1.1.0-rc1"
+          # may use the "## 1.1.0" section; an exact section wins when present.
           $lines = Get-Content -Path CHANGELOG.md
-          $heading = '^##\s+' + [regex]::Escape($version) + '(\s|$)'
+          $candidates = @($version)
+          if ($version -match '^(.+)-') { $candidates += $Matches[1] }
           $start = -1
-          for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match $heading) { $start = $i; break }
+          foreach ($candidate in $candidates) {
+            $heading = '^##\s+' + [regex]::Escape($candidate) + '(\s|$)'
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match $heading) { $start = $i; break }
+            }
+            if ($start -ge 0) { break }
           }
           if ($start -lt 0) {
             throw "CHANGELOG.md has no '## $version' section - add one before tagging"
