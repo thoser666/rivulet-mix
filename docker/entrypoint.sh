@@ -13,7 +13,7 @@
 #           with -Werror and -Wl,--no-undefined - the same flags
 #           .github/workflows/linux-plugin-build.yml uses. This is the only
 #           target that compiles src/master-mix-output-pulse.c.
-#   tests   configure with MASTER_MIX_TESTS_WERROR=ON, build and run the five
+#   tests   configure with MASTER_MIX_TESTS_WERROR=ON, build and run the six
 #           suites through ctest. These need no OBS SDK and no Qt.
 #   tsan    the same suites under ThreadSanitizer (races).
 #   asan    the same suites under AddressSanitizer + UndefinedBehaviorSanitizer
