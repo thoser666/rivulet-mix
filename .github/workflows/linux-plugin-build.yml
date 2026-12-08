@@ -161,3 +161,4 @@ jobs:
           name: pulse-logs
           path: ${{ runner.temp }}/pulse/**
           if-no-files-found: ignore
+          retention-days: 7

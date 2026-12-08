@@ -64,12 +64,15 @@ jobs:
             -ObsDepsVersion $env:OBS_DEPS_VERSION `
             -Configuration Release
 
+      # The repository is public, so every artifact here is downloadable by
+      # anyone: a branch build is a download for whoever pushed, not an archive.
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: master-audio-mix-windows-x64
           path: release/*.zip
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload logs on failure
         if: failure()
@@ -80,3 +83,4 @@ jobs:
             release/
             .ci-deps/*.log
           if-no-files-found: ignore
+          retention-days: 7

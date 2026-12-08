@@ -199,6 +199,8 @@ jobs:
             throw "RivuletMix-$version-Setup.exe says ProductVersion '$product', expected '$version'"
           }
 
+      # Only the publish job in this run reads these, so they live one day:
+      # what stays is the release asset, not an artifact anyone can download.
       - name: Upload the Windows files
         uses: actions/upload-artifact@v4
         with:
@@ -207,6 +209,7 @@ jobs:
             release/*.zip
             release/*-Setup.exe
           if-no-files-found: error
+          retention-days: 1
 
   linux:
     name: Linux (x86_64, OBS in Docker)
@@ -253,6 +256,7 @@ jobs:
             build/docker/pulse/**
             ${{ runner.temp }}/linux-build.log
           if-no-files-found: ignore
+          retention-days: 7
 
       # Same layout OBS 33 loads on Linux:
       #   ~/.local/share/obs-studio/plugins/master-audio-mix/master-audio-mix.so
@@ -300,6 +304,7 @@ jobs:
           name: linux-release
           path: release/*-linux-x86_64.tar.gz
           if-no-files-found: error
+          retention-days: 1
 
   # Publishing needs both platforms: the release notes carry the checksums of
   # every uploaded file, and a release missing one platform is worse than a
