@@ -453,7 +453,7 @@ the entrypoint prints the SDK version it found.
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
 | `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, three times: a working device, a device that is not connected, and a device that appears while OBS runs |
-| `all` (default) | all five, in that order |
+| `all` (default) | every step above, in that order: `locale`, `plugin`, `tests`, `tsan`, `asan`, `pulse` |
 
 Only the toolchain lives in the image; the checkout is bind-mounted at `/src`,
 so editing code needs no rebuild. Build output goes to `build/docker/`, which

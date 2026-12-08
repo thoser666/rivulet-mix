@@ -36,6 +36,9 @@ FROM archlinux:latest
 #                headers in their own package (Arch's obs-studio bundles them
 #                into libobs but the installed CMake config still demands
 #                them), so building against that config needs it too
+#   perl         the locale key check (.github/scripts/check-locale.pl); it is
+#                in base-devel's dependency chain today, but the image is the
+#                thing that runs it, so it is named here
 RUN pacman -Syu --noconfirm --needed \
       base-devel \
       cmake \
@@ -49,6 +52,7 @@ RUN pacman -Syu --noconfirm --needed \
       xorg-server-xvfb \
       xorg-xauth \
       mesa \
+      perl \
  && pacman -Scc --noconfirm
 
 # OBS runs as an unprivileged user here, the same way it runs on a desktop; a
