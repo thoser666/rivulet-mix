@@ -2,7 +2,7 @@
     "name": "master-audio-mix",
     "id": "master-audio-mix",
     "display_name": "Master Audio Mix",
-    "version": "@PROJECT_VERSION@",
+    "version": "@MASTER_MIX_VERSION@",
     "description": "Master bus for OBS Studio: post-mix level meter, master fader and mute, optional playback on a separate audio device.",
     "long_description": "Adds a master bus to OBS Studio: sums the six output track mixes, meters the real level of the final mix, and provides a master fader, mute, monitoring and direct playback on an audio device.",
     "os_arch": "windows-x64",
