@@ -386,7 +386,10 @@ release is for, and they had drifted apart (two said 33+, `INSTALL.md` still
 promised "28 or newer" while the installer only writes OBS 33's layout). The
 script fails on an OBS version below the oldest one the module runs on (30), on
 a "tested with" pin below the release floor (33), and on a file that never
-names the floor at all.
+names the floor at all. Because the workflow above ignores Markdown-only
+changes, `.github/workflows/docs-check.yml` runs that check on its own when a
+`.md` file changes - a docs-only commit still gets checked, without starting
+the sanitizer legs for a README edit.
 
 `.github/workflows/linux-plugin-build.yml` builds the plugin itself on the same
 runner image, against Ubuntu's `libobs-dev` (OBS 30) plus `libpulse-dev` and
