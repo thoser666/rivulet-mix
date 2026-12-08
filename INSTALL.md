@@ -185,6 +185,60 @@ Monitoring aus, kein Gerät).
 
 ---
 
+## Windows-Gerätepfade prüfen (manuell)
+
+Der Gerätepfad des WASAPI-Backends ist auf Windows noch **nie ausgeführt**
+worden: Die Windows-CI kompiliert und linkt ihn, aber nichts öffnet dort ein
+Gerät. Der Headless-Test im Container deckt Öffnen, Warten und Wiederöffnen nur
+für PulseAudio ab — ein Runner ohne Audio-Endgerät kann keines verlieren. Diese
+drei Fälle deshalb vor einem Release einmal von Hand durchspielen.
+
+Vorbereitung: OBS mit `obs64.exe --verbose` starten (die Wiederholungen stehen
+auf Debug-Level), **Docks → Master Audio Mix** öffnen, in **Output Device** ein
+USB-Gerät wählen und den Master darüber hörbar machen. Jede Aktion steht im Log
+(`%APPDATA%\obs-studio\logs\`) unter `[Master Audio Mix]`; die Statuszeile im
+Dock nennt dieselbe Ursache in der Oberflächensprache.
+
+### 1. USB-Gerät im Betrieb ziehen
+
+- Gerät abziehen, während der Master darüber läuft.
+- **Erwartet:** Der Ton stoppt sofort, die Statuszeile meldet, dass das Gerät
+  nicht mehr funktioniert (mit Gerätenamen), die Auswahl bleibt im Dropdown.
+  Nach dem Wiederanstecken öffnet sich das Gerät von selbst, der Ton ist wieder
+  da, die Meldung verschwindet.
+- **Im Log:** `output device '<id>' stopped working`, beim Wiederanstecken
+  `is connected again; opening it`.
+
+### 2. Gerät im Exklusivmodus belegen
+
+- Das Gerät in einer anderen Anwendung exklusiv belegen (z. B. Audacity mit
+  Host **Windows WASAPI** und gesetztem **Exclusive Mode**, oder eine DAW),
+  dann im Dock dasselbe Gerät wählen.
+- **Erwartet:** Kein Ton, die Statuszeile meldet, dass das Gerät nicht geöffnet
+  werden konnte, und der Versuch wird von selbst wiederholt: nach 1 s, 2 s, 5 s,
+  10 s, 20 s, 30 s, dann im Minutenabstand. Nach dem Freigeben öffnet sich das
+  Gerät selbst; sofort erneut im Dock gewählt, öffnet es ohne Wartezeit.
+- **Im Log:** `failed to create device output`, je Versuch
+  `still cannot be opened (attempt N)`, beim Erfolg
+  `opened after N failed attempt(s)`.
+
+### 3. Dock geschlossen lassen
+
+- Fall 1 oder 2 wiederholen, aber vorher **Docks → Master Audio Mix** abwählen
+  (Dock zu, OBS läuft weiter).
+- **Erwartet:** Das Gerät wird trotzdem wieder geöffnet — die Wartung hängt am
+  eigenen Timer des Plugins, nicht an der Meter-Aktualisierung des Docks. Nur
+  die Statuszeile ist unsichtbar, solange das Dock zu ist.
+- Das ist der Fall, in dem eine Regression auffällt, die die Wiederholung wieder
+  an das offene Dock bindet.
+
+**Als Fehler zählen:** ein steckengebliebener Zustand (Meldung bleibt nach dem
+Wiederanstecken, kein Ton), ein stiller Ausfall ohne Logzeile, ein Gerät, das
+nach dem Freigeben erst durch erneutes Auswählen öffnet, oder eine Wiederholung,
+die ohne offenes Dock ausbleibt.
+
+---
+
 ## Tests ausführen
 
 Zwei Einheiten sind bewusst OBS-frei und lassen sich daher ohne
