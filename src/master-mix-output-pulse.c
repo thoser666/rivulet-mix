@@ -79,10 +79,15 @@ struct master_mix_output {
 	audio_resampler_t *resampler;
 	pthread_mutex_t mutex;
 	char *device_id;
+	/* The sink the stream actually landed on when it was opened. "default"
+	 * is resolved to a name before connecting, and the server may still have
+	 * picked a device, so this is the only reliable thing to compare against
+	 * later (see do_stream_write). */
+	char *sink_name;
 	/* Latched by the audio thread when the stream stops working (its sink
-	 * was unplugged); read by the UI thread through
-	 * master_mix_output_lost(). Only ever false -> true, and the core
-	 * discards the whole output once it saw it. */
+	 * was unplugged) or was moved to another sink; read by the UI thread
+	 * through master_mix_output_lost(). Only ever false -> true, and the
+	 * core discards the whole output once it saw it. */
 	volatile bool lost;
 };
 
@@ -639,6 +644,15 @@ static void output_start(struct master_mix_output *output)
 
 	blog(LOG_INFO, "Started output in '%s'", device);
 
+	/* Remember where the stream really plays. A sink that is removed later
+	 * does not terminate it - PulseAudio moves the stream to another sink
+	 * and it stays READY - so this name is what tells the audio thread that
+	 * the device the user selected is gone. */
+	pulseaudio_lock();
+	const char *connected_sink = pa_stream_get_device_name(output->stream);
+	output->sink_name = connected_sink ? bstrdup(connected_sink) : NULL;
+	pulseaudio_unlock();
+
 	mm_ring_buffer_init(&output->new_data);
 
 	bfree(device);
@@ -660,15 +674,34 @@ static void do_stream_write(void *param)
 
 	pulseaudio_lock();
 
-	/* A sink that disappears leaves the stream TERMINATED (a server that
-	 * went away leaves it FAILED), and no write into it can succeed any
-	 * more. Say it once and let the core reopen the device. */
+	/* A stream that lost its server fails, and no write into it can succeed
+	 * any more. Say it once and let the core reopen the device. */
 	if (pa_stream_get_state(data->stream) != PA_STREAM_READY) {
 		if (!data->lost) {
 			blog(LOG_WARNING,
 			     "Stream for '%s' stopped; the device is opened again "
 			     "when it is back",
 			     data->device_id);
+		}
+		data->lost = true;
+		goto finish;
+	}
+
+	/* A sink that disappears does not terminate the stream: PulseAudio moves
+	 * it to another sink and it stays READY, so the writes keep succeeding.
+	 * For the plugin the selected device is gone all the same - the mix
+	 * would play on a device the user did not pick, and the dock would keep
+	 * naming the old one. Treat a stream that is no longer on its sink like
+	 * a stopped one, so the core keeps the selection and reopens the device
+	 * when it is back. */
+	const char *current_sink = pa_stream_get_device_name(data->stream);
+	if (current_sink && data->sink_name &&
+	    strcmp(current_sink, data->sink_name) != 0) {
+		if (!data->lost) {
+			blog(LOG_WARNING,
+			     "Stream for '%s' moved to '%s'; the device counts as "
+			     "gone and is reopened when it is back",
+			     data->device_id, current_sink);
 		}
 		data->lost = true;
 		goto finish;
@@ -761,6 +794,7 @@ void master_mix_output_destroy(struct master_mix_output *output)
 	 * decremented here. */
 	pthread_mutex_destroy(&output->mutex);
 	bfree(output->device_id);
+	bfree(output->sink_name);
 	bfree(output);
 }
 

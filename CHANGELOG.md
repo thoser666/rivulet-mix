@@ -28,11 +28,11 @@
   itself after one second and then with a growing delay of up to a minute, and
   the status line says why nothing is playing.
 - A device that disappears while it is playing is noticed instead of failing
-  silently. The backend latches the failing writes (an invalidated WASAPI
-  client, a PulseAudio stream that left `READY`), the status line reports that
-  the device stopped working, the selection stays and the output is reopened as
-  soon as the device is back. Previously every block was dropped without a
-  word, so the direct output simply stayed silent.
+  silently. The backend latches it (an invalidated WASAPI client, a PulseAudio
+  stream that left `READY` or was moved to another sink), the status line
+  reports that the device stopped working, the selection stays and the output is
+  reopened as soon as the device is back. Previously every block was dropped
+  without a word, so the direct output simply stayed silent.
 - The retries above run on the plugin's own timer instead of the dock's meter
   refresh. With the dock closed, a device that was missing or busy was never
   opened again and a device that stopped working went unnoticed for the whole

@@ -164,10 +164,10 @@ falling back to *Off*, and the output opens by itself as soon as the device is
 back: the plugin checks the device list once a second on its own timer, so a
 closed dock does not stop the retry. Asking the user to select
 a device that is not in the list yet cannot help. The same holds when a device
-disappears while it is playing: the backend notices the failing writes (an
-invalidated WASAPI client, a PulseAudio stream that left `READY`), the status
-line says that the device stopped working, the selection stays and the device is
-reopened once it is back.
+disappears while it is playing: the backend notices it (an invalidated WASAPI
+client, a PulseAudio stream that left `READY` or was moved to another sink),
+the status line says that the device stopped working, the selection stays and
+the device is reopened once it is back.
 
 On Linux two PulseAudio-specific traps are handled explicitly: the combo box id
 `default` is resolved to the server's actual default sink name before the
@@ -418,6 +418,13 @@ test of the Linux backend (no GPU, no desktop session needed):
    it. That is the regression test for the device housekeeping running on the
    plugin's own timer instead of the dock's meter refresh, which only ever ran
    while the dock was polling.
+7. runs a fourth time with `MM_TEST_LOST_DEVICE=mm_lost_sink`: the sink is
+   unloaded while the master is playing on it, so the backend has to notice the
+   stream leaving `READY`, the dock's status line has to name the device, the
+   selection has to stay - no fallback to another sink, the profile still names
+   it, the retry waits for the id - and the sink is then created again, which
+   has to reopen the device and push audio into it. That is the regression test
+   for the lost path, which had no runtime coverage before.
 
 The check is deliberately end-to-end instead of a unit test: the PulseAudio
 backend cannot be exercised without a server, and the interesting mistakes are
@@ -458,7 +465,7 @@ the entrypoint prints the SDK version it found.
 | `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the six suites through `ctest` (no SDK needed) |
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
-| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, three times: a working device, a device that is not connected, and a device that appears while OBS runs |
+| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, four times: a working device, a device that is not connected, a device that appears while OBS runs, and one that is unloaded while the master plays on it and comes back |
 | `all` (default) | every step above, in that order: `locale`, `plugin`, `tests`, `tsan`, `asan`, `pulse` |
 
 Only the toolchain lives in the image; the checkout is bind-mounted at `/src`,
