@@ -14,7 +14,9 @@
 #   - a translation names different %1-%4 placeholders than en-US does for the
 #     same key. The dock formats every status message with up to four .arg()
 #     calls, so a number the translation dropped leaves an empty spot in the
-#     line and one it invented stays visible as a literal "%3".
+#     line and one it invented stays visible as a literal "%3", or
+#   - a value names a number above %4 (or %0), which no .arg() call ever fills:
+#     it stays literal in every language, en-US included.
 #
 # Usage: check-locale.pl [src-dir] [locale-dir]
 #        check-locale.pl                  # defaults: src, data/locale
@@ -68,18 +70,26 @@ sub slurp {
 	return $text // '';
 }
 
-# The %1-%4 arguments a value names, as one canonical string ("%1 %2"). The
-# order is not part of it: QString::arg() fills by number, so a German sentence
-# may put %2 before %1, and a number that appears twice gets the same argument
-# twice - both are fine. Only which numbers appear at all has to match en-US.
+# The %1-%4 arguments a value names, as one printable list ("%1 %2", or
+# "no placeholder") - the form the error messages show, and the form that is
+# compared. The order is not part of it: QString::arg() fills by number, so a
+# German sentence may put %2 before %1, and a number that appears twice gets the
+# same argument twice - both are fine. Only which numbers appear has to match.
 sub placeholders {
 	my %seen;
 	$seen{$1} = 1 while $_[0] =~ /%([1-4])(?!\d)/g;
+	return 'no placeholder' unless %seen;
 	return join ' ', map {"%$_"} sort { $a <=> $b } keys %seen;
 }
 
-sub show_placeholders {
-	return $_[0] eq '' ? 'no placeholder' : $_[0];
+# Numbers that no argument ever fills. The dock passes at most four
+# (values[0..3]), so %5 and above - and %0 - stay literal in the status line, in
+# every language. This is a property of the line itself, not of a translation,
+# so it is checked in every file, en-US included.
+sub unfilled_placeholders {
+	my %seen;
+	$seen{$1} = 1 while $_[0] =~ /%(\d+)/g;
+	return map {"%$_"} grep { $_ < 1 || $_ > 4 } sort { $a <=> $b } keys %seen;
 }
 
 # --- what the code uses ------------------------------------------------------
@@ -204,11 +214,19 @@ for my $file (@locale_files) {
 		} elsif ($value =~ /\s/) {
 			complain("$where: '$key' contains whitespace but is not quoted - OBS' lookup would end it at the first space (run quote-locale.pl)");
 		}
+
+		my @unfilled = unfilled_placeholders($value);
+		complain("$where: '$key' uses " . join(', ', @unfilled) . " - the dock passes four arguments (%1-%4), so it stays literal")
+			if @unfilled;
 	}
 }
 
-unless (-f "$locale_dir/en-US.ini") {
-	complain("$locale_dir/en-US.ini is missing - it is the fallback named by OBS_MODULE_USE_DEFAULT_LOCALE");
+# en-US is the reference the other files are compared with, so it is looked for
+# once and the result is reused below.
+my $reference = "$locale_dir/en-US.ini";
+my $have_reference = -f $reference;
+unless ($have_reference) {
+	complain("$reference is missing - it is the fallback named by OBS_MODULE_USE_DEFAULT_LOCALE");
 }
 
 # --- the two sides have to be the same set -----------------------------------
@@ -232,9 +250,7 @@ for my $key (sort keys %anywhere) {
 # argument is still a full sentence, and the mistake is in the one line. A key
 # that only one side defines is already reported above, so it is skipped here.
 
-my $reference = "$locale_dir/en-US.ini";
-
-if (-f $reference) {
+if ($have_reference) {
 	for my $key (sort keys %{ $values{$reference} }) {
 		my $want = $args{$reference}{$key};
 		for my $file (@locale_files) {
@@ -243,7 +259,7 @@ if (-f $reference) {
 			my $have = $args{$file}{$key};
 			next if $have eq $want;
 			complain(sprintf "%s: '%s' uses %s, en-US uses %s - the line would drop an argument or show one too many",
-				$file, $key, show_placeholders($have), show_placeholders($want));
+				$file, $key, $have, $want);
 		}
 	}
 }

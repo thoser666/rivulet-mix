@@ -556,9 +556,10 @@ git push origin v1.1.0
    (`.github/scripts/quote-locale.pl` does it for you).
 3. Run `perl .github/scripts/check-locale.pl` (or `bash docker/run.sh locale`):
    it fails on a key the code uses but the file does not define, on a key
-   nothing uses any more, on a key defined twice, on a value that needs quotes
-   and on a `%1`…`%4` placeholder `en-US` does not have on that key. CI runs the
-   same check.
+   nothing uses any more, on a key defined twice, on a value that needs quotes,
+   on placeholders that differ from the ones `en-US` uses on that key and on a
+   number above `%4` (no `.arg()` call fills it, so it stays literal). CI runs
+   the same check.
 4. Reinstall the plugin's `data` folder.
 
 ## Project layout
