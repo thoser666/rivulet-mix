@@ -567,22 +567,53 @@ with the same MSVC/OBS SDK setup as the job above (installer +
 release in the `docker/` image, checked in a headless OBS first
 (`master-audio-mix-<version>-linux-x86_64.tar.gz`) — and publishes all three
 files on one GitHub release. A tag with a suffix (`v1.1.0-rc1`) is published as
-a pre-release. macOS is not built: the plugin has no macOS support (the output
-backend there is the null backend), so no file is published for it. Only tags
-publish; the branch jobs just upload a workflow artifact.
+a pre-release - see [Pre-releases](#pre-releases) below. macOS is not built:
+the plugin has no macOS support (the output backend there is the null backend),
+so no file is published for it. Only tags publish; the branch jobs just upload
+a workflow artifact.
 
 The release text is not the commit list: `.github/release-notes-template.md`
 holds what every version shares (downloads table, requirements, install steps,
 notes), and the job fills in the version, the SHA-256 checksums of the three
 built files and the version's own section from `CHANGELOG.md`. A tag whose
-version has no `## <version>` section in the changelog fails the job, so the
-notes are written while the changes are still fresh — move `## Unreleased` to
+version has no `## <version>` section in the changelog fails the job (for a
+pre-release the section of its base version counts, see below), so the notes are
+written while the changes are still fresh — move `## Unreleased` to
 `## <version> — <date>` before tagging.
 
 ```bash
 git tag -a v1.1.0 -m "Rivulet Mix 1.1.0"
 git push origin v1.1.0
 ```
+
+#### Pre-releases
+
+A pre-release is the same build as the release, only tagged and marked
+differently: `v1.1.0-rc1`, `v1.1.0-beta.2`. `release.yml` accepts
+`v<major>.<minor>.<patch>[-suffix]` and uses the whole version, suffix included,
+so it ends up in the file names, in `data/manifest.json` and in the string the
+module logs on load - the Windows and Linux jobs compare that against what they
+built. The publish job creates the release with `--prerelease`, so GitHub shows
+it as *Pre-release* and it never becomes the *Latest* release:
+`/releases/latest` keeps pointing at the last final version.
+
+Two things follow from the suffix:
+
+- `project(VERSION ...)` in `CMakeLists.txt` only accepts numbers, so the
+  numeric part is used there; everything a user sees keeps the full string.
+- The release notes use the changelog section of the **base version**:
+  `v1.1.0-rc1` is documented by `## 1.1.0`, because that is the release it
+  previews. An exact `## 1.1.0-rc1` section wins when it exists, and a version
+  with neither fails the job like any other.
+
+```bash
+git tag -a v1.1.0-rc1 -m "Rivulet Mix 1.1.0-rc1"
+git push origin v1.1.0-rc1
+```
+
+To redo one, delete the release before the tag is re-pushed
+(`gh release delete v1.1.0-rc1`): the publish job creates it, it does not
+replace an existing one.
 
 ## Adding a locale
 
