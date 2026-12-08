@@ -6,7 +6,7 @@ Windows and Linux x86_64 builds; macOS is not supported.
 | File | Platform | What it is |
 | --- | --- | --- |
 | `RivuletMix-{{VERSION}}-Setup.exe` | Windows | Installer for OBS 33. Installs to `C:\ProgramData\obs-studio\plugins\master-audio-mix` and needs administrator rights. |
-| `master-audio-mix-{{VERSION}}-windows-x64.zip` | Windows | Portable plugin folder. Unzip so that `plugins\master-audio-mix\` contains `master-audio-mix.dll` and `data\`. |
+| `master-audio-mix-{{VERSION}}-windows-x64.zip` | Windows | Portable plugin folder. Unzip so that `plugins\master-audio-mix\` contains `master-audio-mix.dll`, `LICENSE` and `data\`. |
 | `master-audio-mix-{{VERSION}}-linux-x86_64.tar.gz` | Linux | Plugin folder for `~/.local/share/obs-studio/plugins/`. Built against OBS 33 and run in a headless OBS before publishing. |
 
 ### Requirements
