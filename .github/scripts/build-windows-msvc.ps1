@@ -28,7 +28,9 @@ param(
     [string] $ObsDepsVersion = '2026-10-23',
     [ValidateSet('Debug', 'RelWithDebInfo', 'Release', 'MinSizeRel')]
     [string] $Configuration = 'Release',
-    [string] $PluginVersion = '1.0.0',
+    # Empty: use the development version from CMakeLists.txt
+    # (MASTER_MIX_VERSION). release.yml passes the tag's version.
+    [string] $PluginVersion = '',
     # Skip the SDK download/build (used when the SDK is already present,
     # e.g. restored from the GitHub Actions cache).
     [switch] $NoSdkBuild
@@ -197,14 +199,32 @@ Write-Group 'Configure plugin (find_package libobs / obs-frontend-api)'
 # The OBS 33 libobs package pulls in SIMDe (header-only, shipped by obs-deps),
 # so the deps prefix has to be on the plugin's search path too - find_dependency
 # runs in this project's scope.
-Invoke-Checked 'cmake' @(
+$ConfigureArgs = @(
     '-S', $ProjectRoot,
     '-B', $PluginBuild,
     '-G', 'Visual Studio 17 2022',
     '-A', 'x64',
     "-DCMAKE_PREFIX_PATH=$DepsDir;$ObsDepsDir;$QtDir"
 )
+# The version the plugin logs and the one in data/manifest.json both come
+# from this switch, so the zip's name and its contents cannot disagree.
+if ($PluginVersion) {
+    $ConfigureArgs += "-DMASTER_MIX_VERSION=$PluginVersion"
+}
+Invoke-Checked 'cmake' $ConfigureArgs
 Close-Group
+
+if (-not $PluginVersion) {
+    # Nothing was passed: use the development version CMake configured with
+    # instead of keeping a second default here that could drift.
+    $match = Select-String -Path (Join-Path $PluginBuild 'CMakeCache.txt') `
+        -Pattern '^MASTER_MIX_VERSION:STRING=(.+)$' | Select-Object -First 1
+    if (-not $match) {
+        throw "MASTER_MIX_VERSION not found in $PluginBuild\CMakeCache.txt"
+    }
+    $PluginVersion = $match.Matches[0].Groups[1].Value.Trim()
+    Write-Host "Plugin version: $PluginVersion (from CMakeLists.txt)"
+}
 
 Write-Group "Build plugin ($Configuration)"
 Invoke-Checked 'cmake' @(

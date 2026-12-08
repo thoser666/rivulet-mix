@@ -73,9 +73,20 @@ require() {
 
 build_plugin() {
 	echo "== configuring the plugin against OBS $obs_version (Release, -Werror, --no-undefined)"
+
+	# A release build names its version (release.yml passes the tag's);
+	# without it CMake uses the development version from CMakeLists.txt. It
+	# reaches the plugin's log line and data/manifest.json, which the release
+	# packages take from this build tree.
+	local version_args=()
+	if [ -n "${MASTER_MIX_VERSION:-}" ]; then
+		version_args=("-DMASTER_MIX_VERSION=$MASTER_MIX_VERSION")
+	fi
+
 	cmake -S "$src" -B "$build_root/plugin" -G Ninja \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DMASTER_MIX_BUILD_TESTS=OFF \
+		${version_args[@]+"${version_args[@]}"} \
 		-DCMAKE_PREFIX_PATH="$cmake_prefix" \
 		-DCMAKE_C_FLAGS=-Werror \
 		-DCMAKE_CXX_FLAGS=-Werror \

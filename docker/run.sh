@@ -11,6 +11,9 @@
 #   bash docker/run.sh asan       # only the ASan + UBSan run
 #   bash docker/run.sh pulse      # only the headless PulseAudio test
 #   REBUILD=1 bash docker/run.sh  # rebuild the image (after editing Dockerfile)
+#   MASTER_MIX_VERSION=1.1.0 bash docker/run.sh plugin
+#                                 # build the plugin as that version, the
+#                                 # way release.yml does with the tag's
 #
 # Works from a POSIX shell and from Git Bash on Windows. The latter needs the
 # two lines below: Git Bash rewrites the container path /src into a Windows
@@ -74,5 +77,6 @@ echo "== running '$step' in $image"
 # call. The container still runs as an unprivileged user (uid 1000).
 MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
 	docker run --rm --init --security-opt seccomp=unconfined \
+		-e MASTER_MIX_VERSION="${MASTER_MIX_VERSION:-}" \
 		-v "${source_dir}:/src" \
 		"$image" "$step"

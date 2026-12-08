@@ -1,6 +1,32 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(master-audio-mix VERSION 1.0.0 LANGUAGES C CXX)
+# ---------------------------------------------------------------------------
+# Version
+#
+# The only version written down in this repository. A release overrides it
+# from the tag (release.yml passes -DMASTER_MIX_VERSION=<tag version>) and
+# everything else follows: MASTER_MIX_VERSION in the plugin (it logs it on
+# load), project() below, data/manifest.json - generated from
+# data/manifest.json.in with it - and, through the release scripts, the file
+# names. Bump the default together with the release; it is only what a plain
+# development build gets.
+# ---------------------------------------------------------------------------
+# An explicit -D wins and stays cached in the build tree - release.yml passes
+# the version from the tag that way. Without it the development version below
+# is applied on every configure, so a cache left over from an earlier release
+# cannot keep that number in a later build.
+if(NOT DEFINED MASTER_MIX_VERSION)
+  set(MASTER_MIX_VERSION "1.1.0")
+endif()
+
+project(master-audio-mix VERSION ${MASTER_MIX_VERSION} LANGUAGES C CXX)
+
+# The manifest names the version to OBS, so it is generated here instead of
+# being a second file to keep in sync. The install rules at the bottom ship
+# this copy, and the release packages are built from that installed tree -
+# the checkout only carries the template.
+configure_file(data/manifest.json.in
+  "${CMAKE_CURRENT_BINARY_DIR}/data/manifest.json" @ONLY)
 
 # ---------------------------------------------------------------------------
 # Options
@@ -246,5 +272,11 @@ install(TARGETS master-audio-mix
 )
 
 install(DIRECTORY data/
+  DESTINATION "data"
+  # The template manifest.json is generated from, not a shipped file.
+  PATTERN "manifest.json.in" EXCLUDE
+)
+
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/data/manifest.json"
   DESTINATION "data"
 )
