@@ -4,7 +4,7 @@
 #
 # A key that exists in only one of the two places is invisible in review: the
 # dock shows the raw key in one language and nothing at all in another, and
-# neither warning nor compiler catches it. This script fails when
+# neither a warning nor the compiler catches it. This script fails when
 #   - the code uses a key that a locale file does not define (blank label),
 #   - a locale file defines a key the code never uses (dead translation),
 #   - a key is defined twice in one file (the second one silently wins), or
@@ -15,98 +15,149 @@
 # Usage: check-locale.pl [src-dir] [locale-dir]
 #        check-locale.pl                  # defaults: src, data/locale
 #
+# Exit status: 0 clean, 1 findings, 2 unusable input (no such directory, no
+# locale files). The CI jobs only care about zero or not, but the two codes
+# tell a broken checkout apart from a real finding.
+#
 # The code side is read from the string literals in src/*.c, *.h, *.cpp and
-# *.hpp, so a key that is assembled at runtime or split over two adjacent
-# literals is not found here - obs_module_text("MasterAudioMix.X") with one
-# literal is the form this check expects (and the form the code uses).
+# *.hpp. Comments and character constants are skipped while scanning: a key
+# that appears only in a comment is documentation, and a quote in a comment or
+# in '"' must not be taken for the start of a literal. One literal per key is
+# what this check expects - obs_module_text("MasterAudioMix.X"), or a helper
+# that takes the same key, as the code uses it. A key assembled at runtime or
+# split over two adjacent literals ("MasterAudioMix." "X") is invisible here.
 #
 # Nothing here needs the OBS SDK: it is a text check, which is why it runs as
-# its own job next to the build jobs (see .github/workflows/linux-tests.yml)
-# and as a step of the release job that would otherwise ship the files.
+# its own job next to the build jobs (see .github/workflows/linux-tests.yml),
+# as a step of the release job that would otherwise ship the files, and as the
+# "locale" step of the Docker image (docker/entrypoint.sh).
 
 use strict;
 use warnings;
 
 use File::Find;
 
-my $src_dir = shift // 'src';
+my $src_dir    = shift // 'src';
 my $locale_dir = shift // 'data/locale';
+
+sub fatal {
+	print STDERR "check-locale: $_[0]\n";
+	exit 2;
+}
 
 my @errors;
 sub complain {
 	push @errors, join '', @_;
 }
 
+# The one form a key has on both sides. Locale keys have to match it entirely,
+# a literal only has to contain it - that is where the two uses differ, and
+# everything else about the form stays in one place.
 my $key_re = qr/MasterAudioMix(?:\.[A-Za-z0-9_]+)+/;
 
+sub slurp {
+	my $path = shift;
+	open my $fh, '<:raw', $path or fatal("$path: $!");
+	local $/;
+	my $text = <$fh>;
+	close $fh;
+	return $text // '';
+}
+
 # --- what the code uses ------------------------------------------------------
+#
+# One pass over the file, with comments, character constants and string
+# literals consumed as they appear. Order matters: whatever is matched first is
+# stepped over, so a ' in a comment cannot open a character constant and a '"'
+# in code cannot open a literal that runs over the real key behind it.
 
-die "check-locale: '$src_dir' is not a directory\n" unless -d $src_dir;
+my $token = qr{
+	//[^\n]*                  # line comment
+	| /\* .*? \*/             # block comment
+	| '(?:\\.|[^'\\\n])*'     # character constant
+	| "(?<literal>(?:\\.|[^"\\\n])*)"
+}sx;
 
-my %used; # key => "file:line" of the first use, for the error messages
+fatal("'$src_dir' is not a directory") unless -d $src_dir;
 
+my @sources;
 find(
 	{
 		no_chdir => 1,
-		wanted => sub {
+		wanted   => sub {
 			my $path = $File::Find::name;
-			return unless -f $path;
-			return unless $path =~ /\.(?:c|h|cpp|hpp)\z/;
-
-			open my $fh, '<:raw', $path or do {
-				complain("$path: $!");
-				return;
-			};
-			local $/;
-			my $text = <$fh>;
-			close $fh;
-			$text =~ s/\r//g;
-			return if !defined $text || $text eq '';
-
-			# Only string literals count: a key named in a comment is
-			# documentation, not a label the dock can display.
-			while ($text =~ /"((?:[^"\\\n]|\\.)*)"/g) {
-				my $literal = $1;
-				my $line = 1 + (substr($text, 0, $-[0]) =~ tr/\n//);
-				while ($literal =~ /($key_re)/g) {
-					my $key = $1;
-					$used{$key} ||= "$path:$line";
-				}
-			}
+			push @sources, $path
+				if -f $path && $path =~ /\.(?:c|h|cpp|hpp)\z/;
 		},
 	},
 	$src_dir,
 );
+@sources = sort @sources;    # stable error messages, whatever the file system says
+
+my %used;    # key => 'file:line' of the first use
+
+for my $path (@sources) {
+	my $text = slurp($path);
+	my $line = 1;    # line the previous token started on
+	my $last = 0;    # offset of the previous token
+
+	while ($text =~ /$token/g) {
+		$line += (substr($text, $last, $-[0] - $last) =~ tr/\n//);
+		$last = $-[0];
+		next unless defined $+{literal};    # a comment or a character constant
+
+		my $literal = $+{literal};
+		while ($literal =~ /($key_re)/g) {
+			$used{$1} //=
+				sprintf '%s:%d', $path,
+				$line + (substr($literal, 0, $-[0]) =~ tr/\n//);
+		}
+	}
+}
 
 complain("no MasterAudioMix.* key is used under '$src_dir'") unless %used;
 
 # --- what the locale files define --------------------------------------------
 
-my @locale_files = sort glob "$locale_dir/*.ini";
-die "check-locale: no locale files in '$locale_dir'\n" unless @locale_files;
+fatal("'$locale_dir' is not a directory") unless -d $locale_dir;
 
-my %defined;    # file => { key => 1 }
-my %anywhere;   # key => 1, the union over all files
+my @locale_files = sort glob "$locale_dir/*.ini";
+fatal("no locale files in '$locale_dir'") unless @locale_files;
+
+my $key_only = qr/\A(?:$key_re)\z/;
+
+my %defined;     # file => { key => 1 }
+my %anywhere;    # key => 1, the union over all files
 
 for my $file (@locale_files) {
-	open my $fh, '<:raw', $file or die "check-locale: $file: $!\n";
+	my $text = slurp($file);
+
+	# A BOM in front of the first key makes it unreadable here, and OBS' ini
+	# parser has no use for one either - say so instead of "not a key".
+	if ($text =~ s/\A\xEF\xBB\xBF//) {
+		complain("$file: starts with a UTF-8 BOM - save it without one");
+	}
+
+	# CRLF is what the checkout has on Windows; the line ending is not what
+	# this checks, and stripping it here keeps the value rules below honest.
+	$text =~ s/\r//g;
+
 	my %seen;
 	my $line_no = 0;
 
-	while (my $line = <$fh>) {
+	for my $line (split /\n/, $text, -1) {
 		$line_no++;
-		$line =~ s/\r?\n\z//;
-		next if $line =~ /^\s*\z/;
-		next if $line =~ /^\s*[;#]/;
+		next if $line =~ /\A\s*\z/;
+		next if $line =~ /\A\s*[;#]/;
 
 		my $where = "$file:$line_no";
-		if ($line !~ /^\s*([^=\s]+)\s*=\s*(.*)\z/) {
+		if ($line !~ /\A\s*([^=\s]+)\s*=\s*(.*)\z/) {
 			complain("$where: not a key=value line");
 			next;
 		}
 		my ($key, $value) = ($1, $2);
 
-		if ($key !~ /^MasterAudioMix(?:\.[A-Za-z0-9_]+)+\z/) {
+		if ($key !~ $key_only) {
 			complain("$where: '$key' is not a MasterAudioMix.* key");
 			next;
 		}
@@ -118,20 +169,22 @@ for my $file (@locale_files) {
 		$defined{$file}{$key} = 1;
 		$anywhere{$key} = 1;
 
-		# The quoting rule: every value with whitespace in it has to be
-		# wrapped in exactly one pair of double quotes - OBS' lookup
-		# otherwise ends the value at the first space.
+		# The quoting rule: OBS' lookup ends an unquoted value at the first
+		# whitespace, so every value with whitespace in it has to be one
+		# quoted run - the same values quote-locale.pl wraps.
+		my ($inner) = $value =~ /\A"([^"]*)"\z/;
 		if ($value eq '') {
 			complain("$where: '$key' has no value");
-		} elsif ($value =~ /^"/) {
-			if ($value !~ /^"[^"]+"\z/) {
-				complain("$where: '$key' is not one quoted value (a quote inside the text, or an unbalanced one)");
+		} elsif (defined $inner) {
+			if ($inner eq '') {
+				complain("$where: '$key' is quoted but empty - OBS would show a blank label");
 			}
+		} elsif ($value =~ /\A"/) {
+			complain("$where: '$key' is not one quoted value (unbalanced, or a quote inside the text)");
 		} elsif ($value =~ /\s/) {
 			complain("$where: '$key' contains whitespace but is not quoted - OBS' lookup would end it at the first space (run quote-locale.pl)");
 		}
 	}
-	close $fh;
 }
 
 unless (-f "$locale_dir/en-US.ini") {
@@ -150,7 +203,7 @@ for my $key (sort keys %used) {
 for my $key (sort keys %anywhere) {
 	next if $used{$key};
 	my @files = grep { $defined{$_}{$key} } @locale_files;
-	complain("'$key' is not used by the code (defined in " . join(', ', @files) . ")");
+	complain("'$key' is not used by the code (defined in " . join(', ', @files) . ')');
 }
 
 # --- result ------------------------------------------------------------------
