@@ -281,6 +281,12 @@ install(TARGETS master-audio-mix
   LIBRARY DESTINATION "."
 )
 
+# GPL-2.0-or-later: every package that carries the module ships the licence
+# text next to it. The Windows zip and the installer are built from this
+# install tree, and release.yml copies the same file into the Linux tarball -
+# the checkout copy is the one source.
+install(FILES LICENSE DESTINATION ".")
+
 install(DIRECTORY data/
   DESTINATION "data"
   # The template manifest.json is generated from, not a shipped file.

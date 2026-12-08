@@ -177,6 +177,16 @@ jobs:
             throw "data/manifest.json in the zip says $($manifest.version), expected $version"
           }
 
+          # GPL-2.0-or-later: the zip is what a user unpacks and keeps, so the
+          # licence text has to sit in it, next to the DLL. The installer
+          # takes the same file from the same install tree (its .iss [Files]
+          # section names it), which is why one check covers both.
+          $license = Join-Path $zipCheck "master-audio-mix\LICENSE"
+          if (-not (Test-Path $license)) { throw "missing in the zip: $license" }
+          if (-not (Select-String -Path $license -Pattern 'GNU GENERAL PUBLIC LICENSE' -Quiet)) {
+            throw "master-audio-mix\LICENSE in the zip is not the GPL text"
+          }
+
           # The manifest is metadata for OBS; the DLL is what loads and logs the
           # version (MASTER_MIX_VERSION, a plain ASCII literal in the module).
           # A build configured with another version still gets the right file
@@ -269,6 +279,8 @@ jobs:
           tarball="release/master-audio-mix-$version-linux-x86_64.tar.gz"
           mkdir -p "$pkg/data" release
           cp build/docker/plugin/master-audio-mix.so "$pkg/"
+          # GPL-2.0-or-later: the licence text travels with the module it covers.
+          cp LICENSE "$pkg/"
           # data/ comes from the checkout, its manifest does not: that one is
           # generated from the version the build was configured with
           # (MASTER_MIX_VERSION above), so the template stays behind.
@@ -295,6 +307,14 @@ jobs:
           if ! LC_ALL=C grep -aq "$version" \
                "$RUNNER_TEMP/shipped/master-audio-mix/master-audio-mix.so"; then
             echo "::error::master-audio-mix.so does not contain the version $version"
+            exit 1
+          fi
+          # The module is GPL-2.0-or-later, so the package has to carry the
+          # licence text next to it - a user who unpacks this is distributing
+          # the module.
+          if ! LC_ALL=C grep -q "GNU GENERAL PUBLIC LICENSE" \
+               "$RUNNER_TEMP/shipped/master-audio-mix/LICENSE"; then
+            echo "::error::the tarball ships no LICENSE with the GPL text"
             exit 1
           fi
 

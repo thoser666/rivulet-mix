@@ -83,6 +83,8 @@ Source: "..\build-msvc\Release\{#PluginName}.dll"; DestDir: "{app}"; Flags: igno
 ; From the install tree: data\manifest.json is generated there with the
 ; version this build was configured with (see the build steps above).
 Source: "..\release\pkg\master-audio-mix\data\*"; DestDir: "{app}\data"; Flags: recursesubdirs createallsubdirs ignoreversion
+; GPL-2.0-or-later: the licence text travels with the DLL it covers.
+Source: "..\release\pkg\master-audio-mix\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
 Filename: "{code:ObsExePath}"; WorkingDir: "{code:ObsExeDir}"; Description: "{cm:LaunchObs}"; Flags: nowait postinstall skipifsilent; Check: ObsExeExists
