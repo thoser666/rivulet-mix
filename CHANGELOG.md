@@ -38,6 +38,11 @@
   opened again and a device that stopped working went unnoticed for the whole
   session. The dock still shows the status line, but nothing about the output
   depends on it being open.
+- The release packages carry the licence text. The plugin is GPL-2.0-or-later,
+  but the zip, the Linux tarball and the installer shipped only the module and
+  its data, so whoever unpacked one distributed it without the licence.
+  `LICENSE` now sits next to the module in all three, and the release job fails
+  when it is missing or is not the GPL text.
 
 ## 1.0.0 — 2026-12-02
 
