@@ -241,12 +241,21 @@ die ohne offenes Dock ausbleibt.
 
 ## Tests ausführen
 
-Zwei Einheiten sind bewusst OBS-frei und lassen sich daher ohne
-OBS-Installation testen:
+Die folgenden Einheiten sind bewusst OBS-frei; sie ergeben sechs Suiten und
+lassen sich ohne OBS-Installation bauen und ausführen:
 
-- `src/master-mix-dsp.c` — der DSP-Kern (Mixdown, Gain/Clamp, Peak-Hold)
+- `src/master-mix-dsp.c` — der DSP-Kern (Mixdown, Gain/Clamp, Peak-Hold,
+  Limiter, Monitor-Lautstärke)
 - `src/master-mix-ts.h` — die Timestamp-Arithmetik, mit der der gemischte Bus
   an OBS zurückgegeben wird (die Invarianten der libobs-Uhren)
+- `src/master-mix-cycle.c` — wann eine Reihe von Block-Timestamps einen
+  vollständigen OBS-Zyklus bildet und wann ein Mix als still gilt
+- `src/master-mix-trim.c` — die Buchführung von *Trim All Sources*:
+  Basis-Lautstärken, das Journal und die Reparatur nach einem Lauf, der im
+  Trim-Modus endete
+- `src/master-mix-device.c` — die Geräteauswahl: was eine gespeicherte Auswahl
+  beim Laden tut, wann eine erneute Prüfung fällig ist und wie lange ein
+  fehlgeschlagenes Öffnen wartet
 
 ```bash
 cmake -S . -B build
@@ -254,13 +263,68 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` führt drei Suites aus:
+`ctest` führt sechs Suites aus:
 
 | Test | Inhalt |
 | --- | --- |
-| `master-mix-dsp-tests` | Mehrspur-Mixdown, ungeclampter Pre-Fader-Peak (echte Clipping-Erkennung), Gain/Clamp, Mute, planares Mehrkanal-Layout, stille Mixe, Peak-Hold-Anstieg/Abfall |
+| `master-mix-dsp-tests` | Mehrspur-Mixdown, ungeclampter Pre-Fader-Peak (echte Clipping-Erkennung), Gain/Clamp, Mute, planares Mehrkanal-Layout, stille Mixe, Peak-Hold-Anstieg/Abfall, Limiter (Durchlass unter der Schwelle, sofortiger Attack pro Sample, Stereobild, Release-Erholung, ungültige Argumente), Monitor-Lautstärke |
 | `master-mix-dsp-edge-tests` | Null Kanäle, Null Frames, null Source-Pointer, null Mixes, extremes Gain |
 | `master-mix-ts-tests` | Trunkierung wie in libobs, Monotonie der Zyklusuhr, Einhaltung des 70-ms-Smoothing-Fensters von OBS, Regressionsschutz gegen die alte Formel |
+| `master-mix-cycle-tests` | Zyklusabschluss unabhängig von der Blockreihenfolge, ein Zyklus pro Timestamp, der erste Zyklus wartet nie auf Stille, Stille nach zwei verpassten Zyklen, ein später Block ersetzt die Stille, Mixes außerhalb des gültigen Bereichs |
+| `master-mix-trim-tests` | Hinzufügen/Suchen/Entfernen, Rebase relativ zum Gain, Ziel-Lautstärken, Journal (unbenannte Quellen übersprungen, doppelte Namen zusammengefasst, UUIDs erfasst), ein Eintrag pro UUID und pro Name, umbenannte Quelle über die UUID gefunden, ein wiederverwendeter Name erbt die alte Lautstärke nicht, Format-v1-Einträge fallen auf den Namen zurück, eine reine Namensquelle läuft nach drei Starts ab, Ablösung angewandter Einträge, Ladepolitik beim Profilwechsel und beim Fortsetzen des Modus, Szenensammlungs-Wechsel |
+| `master-mix-device-tests` | Ladepolitik für eine gespeicherte Auswahl (keine Auswahl, `default`, vorhandenes Gerät, fehlendes Gerät in einer nutzbaren Liste, noch keine Liste), Prüfintervall (sofort fällig, nicht vor Ablauf, nicht durch eine rückwärts laufende Uhr verschoben) und die Wartezeit vor einem erneuten Öffnen (1–2 s zu Beginn, mit jedem Fehlschlag wachsend, gedeckelt) |
 
-Ein Smoke-Test, der die gebaute DLL mit allen OBS-Runtime-DLLs lädt, findet
-sich unter `deps/load-test/` (Entwicklungs-Hilfe, nicht Teil des Installs).
+### ThreadSanitizer und AddressSanitizer
+
+Dieselben Suiten laufen zusätzlich unter Sanitizern. Das braucht GCC oder
+Clang, aber weiterhin kein OBS; jeder Lauf bekommt sein eigenes Build-
+Verzeichnis, weil die Flags beim Konfigurieren festgeschrieben werden:
+
+```bash
+cmake -S . -B build-tsan -DMASTER_MIX_TESTS_SANITIZE=thread
+cmake --build build-tsan
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan --output-on-failure
+
+cmake -S . -B build-asan -DMASTER_MIX_TESTS_SANITIZE=address,undefined
+cmake --build build-asan
+ASAN_OPTIONS=halt_on_error=1:detect_leaks=1 \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+ctest --test-dir build-asan --output-on-failure
+```
+
+Die `halt_on_error`-Variablen sind der Punkt: ohne sie meldet ein Sanitizer
+den Fund nur und der Lauf bleibt grün. Wer Warnungen als Fehler will, ergänzt
+`-DMASTER_MIX_TESTS_WERROR=ON`.
+
+### PulseAudio im laufenden OBS (Linux)
+
+Die Suiten oben testen Code ohne OBS. Der Ausgang über PulseAudio braucht
+einen echten Server und ein echtes OBS; `.github/scripts/pulse-headless-test.sh`
+startet beides ohne Desktop (privater PulseAudio-Daemon mit Null-Sink, OBS
+unter Xvfb) und prüft vier Szenarien:
+
+1. **Gerät vorhanden** — der Plugin-Stream „Master Audio Mix“ erscheint auf dem
+   Null-Sink und ist entcorkt, es fließen also wirklich Audiodaten.
+2. **Gerät nicht angeschlossen** (`MM_TEST_DEVICE=mm_no_such_sink`,
+   `MM_TEST_EXPECT_FAILURE=1`) — die Auswahl bleibt erhalten, die Statuszeile
+   nennt das Gerät, und es wird kein Stream geöffnet, statt in ein Gerät zu
+   öffnen, das nur scheitern kann.
+3. **Gerät erscheint im Betrieb** (`MM_TEST_LATE_DEVICE=mm_late_sink`) — der
+   eigene Timer des Plugins bemerkt den neuen Sink und öffnet ihn ohne Zutun;
+   Audio fließt.
+4. **Gerät verschwindet im Betrieb** (`MM_TEST_LOST_DEVICE=mm_lost_sink`) — der
+   Verlust wird erkannt, die Statuszeile nennt das Gerät, die Auswahl bleibt
+   (kein Ausweichen auf einen anderen Sink). Nach dem Neuanlegen des Sinks
+   öffnet das Plugin ihn wieder, belegt durch eine neue
+   `Started output in 'mm_lost_sink'`-Zeile im Log, und Audio fließt erneut.
+
+Am einfachsten laufen alle vier im Container, wo Server, OBS und Xvfb schon
+installiert sind:
+
+```bash
+bash docker/run.sh pulse
+```
+
+Ohne Container braucht der Test `obs`, `pulseaudio`, `pulseaudio-utils`,
+`xvfb`, `xauth` und einen GL-Treiber, der ohne GPU funktioniert (mesa
+llvmpipe).
