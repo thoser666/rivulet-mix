@@ -52,9 +52,12 @@
 #                           The plugin has to notice the loss, say so in the
 #                           dock's status line, keep the selection (no fallback
 #                           to another sink) and reopen the device when it comes
-#                           back. This is the regression test for the lost state
-#                           the backends latch and for the core's retry holding
-#                           the selection instead of dropping it.
+#                           back - into that sink again, which the plugin's own
+#                           "Started output in '<sink>'" line has to name; a
+#                           stream that merely exists somewhere does not count.
+#                           This is the regression test for the lost state the
+#                           backends latch and for the core's retry holding the
+#                           selection instead of dropping it.
 
 set -euo pipefail
 
@@ -167,6 +170,22 @@ trap cleanup EXIT INT TERM
 wait_for_log() {
 	for _ in $(seq 1 "${2:-200}"); do
 		if grep -q "$1" "${work}/obs.log" 2>/dev/null; then
+			return 0
+		fi
+		kill -0 "${obs_pid}" 2>/dev/null || return 1
+		sleep 0.25
+	done
+	return 1
+}
+
+# Waits until the log holds at least $2 lines matching $1; $3 attempts of
+# 0.25 s. For a message the log already contains once: the first open of a
+# device logs the same "Started output in '<sink>'" as its reopen, so "the line
+# is there" would be true before anything happened.
+wait_for_log_count() {
+	for _ in $(seq 1 "${3:-200}"); do
+		count=$(grep -c "$1" "${work}/obs.log" 2>/dev/null || true)
+		if [ "${count:-0}" -ge "${2}" ]; then
 			return 0
 		fi
 		kill -0 "${obs_pid}" 2>/dev/null || return 1
@@ -464,6 +483,16 @@ elif [ -n "${lost_device}" ]; then
 			fail=1
 		fi
 
+		# How often the plugin said it opened the device so far. The first open
+		# logged the same line, so the reopen below has to be one line more -
+		# "the line is there" would already be true at this point.
+		opened_before=$(grep -c "Started output in '${lost_device}'" \
+			"${work}/obs.log" 2>/dev/null || true)
+		if [ "${opened_before:-0}" -lt 1 ]; then
+			echo "error: the plugin never logged 'Started output in' for the first stream" >&2
+			fail=1
+		fi
+
 		echo "== creating the sink '${lost_device}' again"
 		lost_module=$(pactl load-module module-null-sink \
 			sink_name="${lost_device}" \
@@ -473,6 +502,11 @@ elif [ -n "${lost_device}" ]; then
 		# plugin's own timer, opened, and fed with audio again.
 		if ! wait_for_log "output device '${lost_device}' is connected again" 400; then
 			echo "error: the device that came back was never reopened" >&2
+			fail=1
+		elif ! wait_for_log_count "Started output in '${lost_device}'" \
+			$((opened_before + 1)) 200; then
+			echo "error: the stopped output was not reopened in '${lost_device}'" >&2
+			echo "(the log has no new 'Started output in' line for it)" >&2
 			fail=1
 		elif ! wait_for_stream 200; then
 			echo "error: no 'Master Audio Mix' stream appeared after the device came back" >&2

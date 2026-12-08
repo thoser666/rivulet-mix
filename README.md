@@ -428,8 +428,11 @@ test of the Linux backend (no GPU, no desktop session needed):
    opened on; the dock's status line has to name the device, the selection has
    to stay - no fallback to another sink, the profile still names it, the retry
    waits for the id - and the sink is then created again, which has to reopen
-   the device and push audio into it. That is the regression test for the lost
-   path, which had no runtime coverage before.
+   the device and push audio into it. The reopen has to land in that sink: the
+   plugin's own `Started output in '<sink>'` line has to name it again, and the
+   check counts the lines because the first open logged the same one - a stream
+   that exists on some other sink does not pass. That is the regression test for
+   the lost path, which had no runtime coverage before.
 
 The check is deliberately end-to-end instead of a unit test: the PulseAudio
 backend cannot be exercised without a server, and the interesting mistakes are
