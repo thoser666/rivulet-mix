@@ -177,6 +177,28 @@ jobs:
             throw "data/manifest.json in the zip says $($manifest.version), expected $version"
           }
 
+          # The manifest is metadata for OBS; the DLL is what loads and logs the
+          # version (MASTER_MIX_VERSION, a plain ASCII literal in the module).
+          # A build configured with another version still gets the right file
+          # names, so look at the bytes.
+          $dll = Join-Path $zipCheck "master-audio-mix\master-audio-mix.dll"
+          if (-not (Test-Path $dll)) { throw "missing in the zip: $dll" }
+          $text = [System.Text.Encoding]::ASCII.GetString(
+            [System.IO.File]::ReadAllBytes($dll))
+          if (-not $text.Contains($version)) {
+            throw "master-audio-mix.dll in the zip does not contain the version $version"
+          }
+
+          # Inno writes AppVersion - the tag's version passed as /DMyAppVersion -
+          # into the exe's version resource. Without this an installer built
+          # from a different version would pass as long as the file name fits.
+          # Inno pads the version strings to a fixed width, so trim first; it
+          # sets no FileVersion, which is why only ProductVersion is checked.
+          $product = (Get-Item "release\RivuletMix-$version-Setup.exe").VersionInfo.ProductVersion.Trim()
+          if ($product -ne $version) {
+            throw "RivuletMix-$version-Setup.exe says ProductVersion '$product', expected '$version'"
+          }
+
       - name: Upload the Windows files
         uses: actions/upload-artifact@v4
         with:
