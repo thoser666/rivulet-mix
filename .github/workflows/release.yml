@@ -58,6 +58,12 @@ jobs:
       - name: Check the locale keys against the code
         run: perl .github/scripts/check-locale.pl
 
+      # A release is where a wrong requirement hurts: the three documents that
+      # state the supported OBS version have to agree, and none may promise an
+      # older one than the plugin runs on.
+      - name: Check the documented OBS versions
+        run: perl .github/scripts/check-docs.pl
+
       - name: Derive the version from the tag
         id: tag
         shell: bash
@@ -211,6 +217,20 @@ jobs:
             echo "::error::Linux build or PulseAudio test failed (see above)"
             exit 1
           fi
+
+      # A failed headless run is only diagnosable from its logs, and the step
+      # above prints just the tail of them: docker/entrypoint.sh gives each of
+      # the four pulse runs a work directory under build/docker/pulse/, which
+      # the bind mount brings back to this checkout.
+      - name: Upload the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-run-logs
+          path: |
+            build/docker/pulse/**
+            ${{ runner.temp }}/linux-build.log
+          if-no-files-found: ignore
 
       # Same layout OBS 33 loads on Linux:
       #   ~/.local/share/obs-studio/plugins/master-audio-mix/master-audio-mix.so

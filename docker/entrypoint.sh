@@ -2,13 +2,17 @@
 #
 # The Linux checks of this project, run inside the image built from Dockerfile.
 #
-#   master-mix-checks.sh [locale|plugin|tests|tsan|asan|pulse|all]
+#   master-mix-checks.sh [locale|docs|plugin|tests|tsan|asan|pulse|all]
 #
 #   locale  perl .github/scripts/check-locale.pl: every MasterAudioMix.* key
 #           the code uses exists in every file under data/locale, no locale
 #           defines a key the code never uses, every value with whitespace is
 #           quoted, and a value names the same %1-%4 placeholders as en-US
 #           does for that key. No SDK and no build needed.
+#   docs    perl .github/scripts/check-docs.pl: the OBS versions in README.md,
+#           INSTALL.md and the release-notes template may not claim an OBS
+#           older than the 30 the module runs on, and each of them has to name
+#           the 33 a release is built for. No SDK and no build needed.
 #   plugin  configure + build the real plugin target against Arch's obs-studio,
 #           with -Werror and -Wl,--no-undefined - the same flags
 #           .github/workflows/linux-plugin-build.yml uses. This is the only
@@ -24,7 +28,7 @@
 #           uncorked; then the same for a device that is missing at startup, for
 #           one that only appears while OBS runs, and for one that is unloaded
 #           while the master plays on it and comes back.
-#   all     locale, plugin, tests, tsan, asan, pulse (default)
+#   all     locale, docs, plugin, tests, tsan, asan, pulse (default)
 #
 # The source is expected at /src (bind mount) and the build output goes to
 # /src/build/docker, which is git-ignored - a checkout stays clean and a plain
@@ -151,10 +155,17 @@ run_pulse_test() {
 	fi
 
 	echo "== headless PulseAudio test (OBS $(command -v obs))"
+
+	# One directory per run, kept after the run: the script only dumps the
+	# log tails to stderr, and a failed CI run uploads these instead. The
+	# path is inside the build tree, so it lands on the bind-mounted
+	# checkout and not inside the container.
+	local pulse_work=$build_root/pulse
+	mkdir -p "$pulse_work"
 	# The script sets up its own HOME/XDG dirs and unsets PULSE_SERVER, so it
 	# cannot pick up anything from the container environment.
 	bash "$src/.github/scripts/pulse-headless-test.sh" \
-		"$module" "$src/data/locale"
+		"$module" "$src/data/locale" "$pulse_work/main"
 
 	# Second scenario, own private daemon like every run: a device that is not in
 	# the sink list has to be kept and reported (log + dock status line) without
@@ -163,7 +174,7 @@ run_pulse_test() {
 	echo "== headless PulseAudio test: a device that is not connected"
 	MM_TEST_DEVICE=mm_no_such_sink MM_TEST_EXPECT_FAILURE=1 \
 		bash "$src/.github/scripts/pulse-headless-test.sh" \
-		"$module" "$src/data/locale"
+		"$module" "$src/data/locale" "$pulse_work/missing"
 
 	# Third scenario: a sink that appears while OBS is already running. The
 	# device housekeeping runs on the plugin's own timer, so it has to notice
@@ -172,7 +183,7 @@ run_pulse_test() {
 	echo "== headless PulseAudio test: a device that appears while OBS runs"
 	MM_TEST_LATE_DEVICE=mm_late_sink \
 		bash "$src/.github/scripts/pulse-headless-test.sh" \
-		"$module" "$src/data/locale"
+		"$module" "$src/data/locale" "$pulse_work/late"
 
 	# Fourth scenario: the sink is unloaded while the master plays on it. The
 	# backend has to latch the loss, the core has to keep the selection and wait,
@@ -181,7 +192,7 @@ run_pulse_test() {
 	echo "== headless PulseAudio test: a device that disappears while OBS runs"
 	MM_TEST_LOST_DEVICE=mm_lost_sink \
 		bash "$src/.github/scripts/pulse-headless-test.sh" \
-		"$module" "$src/data/locale"
+		"$module" "$src/data/locale" "$pulse_work/lost"
 }
 
 run_locale_check() {
@@ -190,12 +201,21 @@ run_locale_check() {
 	perl "$src/.github/scripts/check-locale.pl" "$src/src" "$src/data/locale"
 }
 
+run_doc_check() {
+	require perl
+	echo "== checking the documented OBS versions"
+	perl "$src/.github/scripts/check-docs.pl"
+}
+
 require cmake
 require ctest
 
 case "$step" in
 locale | locales)
 	run_locale_check
+	;;
+docs | doc)
+	run_doc_check
 	;;
 plugin | build)
 	build_plugin
@@ -214,6 +234,7 @@ pulse)
 	;;
 all)
 	run_locale_check
+	run_doc_check
 	build_plugin
 	run_unit_tests
 	run_sanitizer_tests thread tsan

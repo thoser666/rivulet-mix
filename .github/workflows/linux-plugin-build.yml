@@ -113,7 +113,7 @@ jobs:
       # that the "Master Audio Mix" sink input appears and is uncorked (i.e.
       # audio is really being pushed). See the script header for the details.
       - name: Run the PulseAudio backend in headless OBS
-        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale "$RUNNER_TEMP/pulse/main"
 
       # The negative case: a device the plugin cannot open must reach the dock's
       # status line instead of producing an output object that silently plays
@@ -125,7 +125,7 @@ jobs:
         env:
           MM_TEST_DEVICE: mm_no_such_sink
           MM_TEST_EXPECT_FAILURE: '1'
-        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale "$RUNNER_TEMP/pulse/missing"
 
       # The opposite case: a sink that only appears after OBS started. The
       # device housekeeping runs on the plugin's own timer, so the plugin has
@@ -135,7 +135,7 @@ jobs:
       - name: Run the late-device case in headless OBS
         env:
           MM_TEST_LATE_DEVICE: mm_late_sink
-        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale "$RUNNER_TEMP/pulse/late"
 
       # A sink that is unloaded while the master plays on it. This is the only
       # case that exercises the loss path at runtime, and on PulseAudio it is
@@ -149,4 +149,15 @@ jobs:
       - name: Run the lost-device case in headless OBS
         env:
           MM_TEST_LOST_DEVICE: mm_lost_sink
-        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale "$RUNNER_TEMP/pulse/lost"
+
+      # The script dumps both log tails to stderr when it fails, but a tail is
+      # rarely the whole story: with a work directory (the third argument above)
+      # it keeps obs.log and pulse.log, and this uploads them.
+      - name: Upload the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-logs
+          path: ${{ runner.temp }}/pulse/**
+          if-no-files-found: ignore

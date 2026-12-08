@@ -39,7 +39,9 @@ Plugin mit MSVC gebaut (siehe unten).
 
 ## Voraussetzungen
 
-- OBS Studio **28 oder neuer** (getestet mit 32.2.1)
+- OBS Studio **33 oder neuer** (Installationslayout des Installers und
+  Audio-Monitoring; das Modul selbst baut und läuft unter Linux ab OBS 30,
+  siehe README)
 - Ein MSVC-Build des Plugins (siehe „Mit MSVC bauen")
 
 ---
@@ -117,6 +119,11 @@ nicht mehr.
 
 Da ProgramData maschinenweit ist, läuft das Setup immer mit Admin-Rechten
 (UAC-Abfrage).
+
+Der Installer ist **nicht signiert**: Windows SmartScreen kann beim ersten
+Start „Windows protected your PC“ zeigen - *Weitere Informationen → Trotzdem
+ausführen*. Die SHA-256-Prüfsummen der Dateien stehen in den Release-Notes
+(`Get-FileHash <Datei> -Algorithm SHA256`).
 
 ### Manuell
 
