@@ -46,6 +46,15 @@
 #                           the regression test for the device housekeeping
 #                           running on the plugin's own timer instead of the
 #                           dock's meter refresh.
+#
+#   MM_TEST_LOST_DEVICE     a sink name that exists at startup and is unloaded
+#                           while the master plays on it, then created again.
+#                           The plugin has to notice the loss, say so in the
+#                           dock's status line, keep the selection (no fallback
+#                           to another sink) and reopen the device when it comes
+#                           back. This is the regression test for the lost state
+#                           the backends latch and for the core's retry holding
+#                           the selection instead of dropping it.
 
 set -euo pipefail
 
@@ -75,6 +84,17 @@ if [ -n "${late_device}" ]; then
 		exit 2
 	fi
 	device=${late_device}
+fi
+
+# The loss case starts with the device present (it has to play first) and takes
+# it away in the middle of the run, so it excludes the other two modes.
+lost_device=${MM_TEST_LOST_DEVICE:-}
+if [ -n "${lost_device}" ]; then
+	if [ "${expect_failure}" = "1" ] || [ -n "${late_device}" ]; then
+		echo "error: MM_TEST_LOST_DEVICE excludes MM_TEST_EXPECT_FAILURE and MM_TEST_LATE_DEVICE" >&2
+		exit 2
+	fi
+	device=${lost_device}
 fi
 
 keep_work=0
@@ -133,6 +153,35 @@ wait_for_log() {
 	return 1
 }
 
+# True while the plugin has a sink input on the server.
+stream_present() {
+	pactl list sink-inputs 2>/dev/null | grep -q 'Master Audio Mix'
+}
+
+# Waits for that sink input to appear; $1 attempts of 0.25 s, like wait_for_log.
+wait_for_stream() {
+	for _ in $(seq 1 "${1:-200}"); do
+		if stream_present; then
+			return 0
+		fi
+		kill -0 "${obs_pid}" 2>/dev/null || return 1
+		sleep 0.25
+	done
+	return 1
+}
+
+# Waits until the server reports the stream as uncorked, i.e. the plugin has
+# pushed a full target buffer of real audio blocks into it.
+wait_for_uncorked() {
+	for _ in $(seq 1 "${1:-40}"); do
+		if pactl list sink-inputs 2>/dev/null | grep -q 'Corked: no'; then
+			return 0
+		fi
+		sleep 0.25
+	done
+	return 1
+}
+
 # Private session: no system PulseAudio socket, no host OBS configuration.
 # PULSE_SERVER has to go as well - distributions that ship a session server
 # (WSLg, a desktop session) point it at *their* socket, and the test would then
@@ -156,6 +205,23 @@ pactl info >/dev/null
 pactl load-module module-null-sink sink_name=mm_test_null \
 	sink_properties=device.description=MasterMixTest >/dev/null
 pactl set-default-sink mm_test_null
+
+# The loss case needs the module id of its own sink to unload it later, and a
+# server that terminates the stream when its sink goes away: a daemon that loads
+# module-rescue-streams would move the stream to the default sink instead, and
+# the plugin would (rightly) never see a loss. This image's default.pa does not
+# load it, so the unload is a guard for other servers rather than a setup step.
+lost_module=
+if [ -n "${lost_device}" ]; then
+	rescue=$(pactl list modules short |
+		awk -F'\t' '$2 == "module-rescue-streams" { print $1 }')
+	if [ -n "${rescue}" ]; then
+		pactl unload-module "${rescue}" >/dev/null
+	fi
+	lost_module=$(pactl load-module module-null-sink \
+		sink_name="${lost_device}" \
+		sink_properties=device.description=MasterMixLost)
+fi
 
 echo "== installing the plugin into a throw-away OBS configuration"
 config_root="${XDG_CONFIG_HOME}/obs-studio"
@@ -309,6 +375,80 @@ elif [ -n "${late_device}" ]; then
 			echo "== the late device was opened and is playing"
 		fi
 	fi
+elif [ -n "${lost_device}" ]; then
+	echo "== waiting for the stream on '${lost_device}'"
+	if ! wait_for_stream 200; then
+		echo "error: no 'Master Audio Mix' stream appeared on '${lost_device}'" >&2
+		fail=1
+	elif ! wait_for_uncorked 40; then
+		echo "error: the stream on '${lost_device}' stayed corked (no audio pushed)" >&2
+		fail=1
+	else
+		echo "== unloading the sink '${lost_device}' while the master plays on it"
+		pactl unload-module "${lost_module}" >/dev/null
+
+		# Three things have to happen, in this order: the backend notices
+		# that the stream left READY (the core then logs the lost device),
+		# the dock's status line names it, and the selection is kept - the
+		# retry finds the id missing from the sink list and waits for it
+		# instead of opening a different device.
+		if ! wait_for_log "output device '${lost_device}' stopped working" 200; then
+			echo "error: the vanished device was not detected as lost" >&2
+			fail=1
+		fi
+
+		shown=0
+		for _ in $(seq 1 40); do
+			if grep -q "\\[Master Audio Mix\\] status: .*${lost_device}" \
+				"${work}/obs.log"; then
+				shown=1
+				break
+			fi
+			sleep 0.25
+		done
+		if [ "${shown}" != "1" ]; then
+			echo "error: the dock never showed a status message for the lost device" >&2
+			fail=1
+		fi
+
+		if ! wait_for_log 'is gone while being retried; waiting for it' 200; then
+			echo "error: the lost device was not kept as a waiting selection" >&2
+			fail=1
+		fi
+
+		# While the device is gone nothing may play: the plugin must not
+		# fall back to another sink, and the profile still has to name the
+		# device it is waiting for.
+		if stream_present; then
+			echo "error: the plugin opened another device while its own was gone" >&2
+			fail=1
+		fi
+		if ! grep -q "\"output_device\":\"${lost_device}\"" \
+			"${profile_dir}/master-audio-mix.json"; then
+			echo "error: the lost device was dropped from the profile" >&2
+			fail=1
+		fi
+
+		echo "== creating the sink '${lost_device}' again"
+		lost_module=$(pactl load-module module-null-sink \
+			sink_name="${lost_device}" \
+			sink_properties=device.description=MasterMixLost)
+
+		# No user action: the pending selection has to be noticed by the
+		# plugin's own timer, opened, and fed with audio again.
+		if ! wait_for_log "output device '${lost_device}' is connected again" 400; then
+			echo "error: the device that came back was never reopened" >&2
+			fail=1
+		elif ! wait_for_stream 200; then
+			echo "error: no 'Master Audio Mix' stream appeared after the device came back" >&2
+			fail=1
+		elif ! wait_for_uncorked 40; then
+			echo "error: the reopened stream stayed corked (no audio pushed)" >&2
+			fail=1
+		else
+			echo "== the device came back and the master plays on it again"
+		fi
+	fi
 else
 	echo "== waiting for the Master Audio Mix playback stream"
 	found=0
@@ -376,6 +516,8 @@ if [ "${expect_failure}" = "1" ]; then
 	echo "== PASS: the missing device '${device}' was kept and reported"
 elif [ -n "${late_device}" ]; then
 	echo "== PASS: the device '${late_device}' appeared later and was opened by itself"
+elif [ -n "${lost_device}" ]; then
+	echo "== PASS: the device '${lost_device}' was lost, kept and reopened"
 else
 	echo "== PASS: the PulseAudio backend opened a device and pushed audio"
 fi

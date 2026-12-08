@@ -19,10 +19,11 @@
 #   asan    the same suites under AddressSanitizer + UndefinedBehaviorSanitizer
 #           (memory errors and undefined behaviour).
 #   pulse   run .github/scripts/pulse-headless-test.sh against the module built
-#           by "plugin" three times: private PulseAudio daemon + null sink, OBS
+#           by "plugin" four times: private PulseAudio daemon + null sink, OBS
 #           under Xvfb, assert that the plugin's sink input appears and is
-#           uncorked; then the same for a device that is missing at startup and
-#           for one that only appears while OBS runs.
+#           uncorked; then the same for a device that is missing at startup, for
+#           one that only appears while OBS runs, and for one that is unloaded
+#           while the master plays on it and comes back.
 #   all     locale, plugin, tests, tsan, asan, pulse (default)
 #
 # The source is expected at /src (bind mount) and the build output goes to
@@ -158,6 +159,15 @@ run_pulse_test() {
 	# list - which is exactly what a dock-bound retry could not do.
 	echo "== headless PulseAudio test: a device that appears while OBS runs"
 	MM_TEST_LATE_DEVICE=mm_late_sink \
+		bash "$src/.github/scripts/pulse-headless-test.sh" \
+		"$module" "$src/data/locale"
+
+	# Fourth scenario: the sink is unloaded while the master plays on it. The
+	# backend has to latch the loss, the core has to keep the selection and wait,
+	# and the sink is then created again - the plugin has to reopen it and push
+	# audio into it, with no dock and no user action.
+	echo "== headless PulseAudio test: a device that disappears while OBS runs"
+	MM_TEST_LOST_DEVICE=mm_lost_sink \
 		bash "$src/.github/scripts/pulse-headless-test.sh" \
 		"$module" "$src/data/locale"
 }
