@@ -1,0 +1,41 @@
+# Windows hand pass
+
+CI compiles the DLL for Windows but never loads it in OBS, so this is the check
+that only a machine with OBS and real audio output can do. Do it on Windows with
+OBS 33 and the package the release will publish, once per release.
+
+Write down what you used - plugin version, OBS version, audio device - and the
+result of each step. A failed step stops the release: note what you saw, attach
+the log, fix first, then start the pass again.
+
+## Setup
+
+1. Install `RivuletMix-<version>-Setup.exe`, or copy the package so that
+   `C:\ProgramData\obs-studio\plugins\master-audio-mix\` holds
+   `master-audio-mix.dll` and `data\locale\`. A portable OBS takes the same tree
+   in `<portable root>\plugins\master-audio-mix\`.
+2. Start OBS 33 and open the log: **Help -> Log Files -> View Current Log**.
+3. Open **Docks -> Master Audio Mix**.
+4. Have one source playing (a microphone or a music file) on a track you hear,
+   and one place to listen on: the **Output Device** combo (direct playback) or
+   **Monitor Master Bus**, never both - that plays the master twice.
+
+## The steps
+
+| # | Step | What to do | Passes when |
+| --- | --- | --- | --- |
+| 1 | Load | Start OBS with the package in place and open the dock. | *Docks* lists **Master Audio Mix** and the dock opens with its controls. The log has a `[Master Audio Mix] <version>` line and no `Failed to load module`. |
+| 2 | Meter | Play the source. Move the master fader from 0 % to 100 % and back. | The master meter follows the fader, its peak hold falls back after a moment, and tracks 1-6 show the sources routed to them. Nothing stays pinned at the top. |
+| 3 | Mute | Click **Mute** while it plays, wait, click it again. | The playback path goes silent and the master meter falls to zero (the peak hold may take a moment). The button stays lit while muted, and the state is still set after an OBS restart. |
+| 4 | Limiter | Turn the source up and the fader to 150 % so the bus is hot, then tick **Limiter**. | The dock shows `Limiter -<n> dB` while it holds the bus, the sound stays clean instead of crackling, and the master meter sits at about -1 dBFS. Untick it: the label goes and the bus is no longer held. The setting is still there after a restart. |
+| 5 | Device change | Select a USB headset as the **Output Device**, play something, then unplug the headset. Plug it back after a few seconds. | Unplugged: the status line says the device stopped working, the combo keeps the device (shown as *Not connected*), OBS keeps running and the rest of the mix does not stop. Plugged back: it plays again within a few seconds without selecting it again. |
+| 6 | Device change (switch) | With the headset playing, select a different output device. | The sound moves to the new device immediately, with no error in the log and no gap longer than a moment. |
+
+Steps 5 and 6 also cover the case where the device is opened twice - select the
+headset again after a re-plug to see that the second open works.
+
+## When a step fails
+
+Do not tag the release. Write the step number, what you did, what you saw, the
+status line text and the OBS log next to it; the log carries the plugin version,
+the device and the failure in its `[Master Audio Mix]` lines.
