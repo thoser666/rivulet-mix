@@ -261,7 +261,11 @@ the same tree goes into `<portable root>\plugins\master-audio-mix\`.
 > **Unsigned build:** neither the installer nor the DLLs are code-signed, so
 > Windows SmartScreen may show "Windows protected your PC" on the first start
 > (*More info → Run anyway*). The release notes carry the SHA-256 checksum of
-> every file; `Get-FileHash <file> -Algorithm SHA256` reproduces it.
+> every file; `Get-FileHash <file> -Algorithm SHA256` reproduces it. Each file
+> also carries a **build provenance attestation**, signed by the release
+> workflow itself: `gh attestation verify <file> --repo thoser666/rivulet-mix`
+> proves that this exact file came out of this repository's release run and
+> not from anyone else's build.
 
 > **Windows toolchain requirement:** the official Windows OBS builds use MSVC
 > and ship MSVC-built Qt6 DLLs. A MinGW/GCC build of this plugin cannot load
