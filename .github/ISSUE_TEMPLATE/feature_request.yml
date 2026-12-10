@@ -1,0 +1,63 @@
+# Feature and question form. The bug form asks for a log and a reproducer; a
+# request for a feature has neither, so it needs its own form - otherwise it is
+# filled in as a bug and the missing log looks like a bad report.
+#
+# No security pointer in the body: the intro block has one, and a security
+# report belongs in SECURITY.md, not in a public issue (see bug_report.yml).
+#
+# README.md, "Reporting a problem", covers bugs; this form is for the rest.
+
+name: Feature or question
+description: Something the plugin should do, or a question about using it.
+title: "[Idea]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a crash, a silent device or behaviour the README does not describe,
+        use **Bug or crash** instead - it asks for the log.
+
+        **A security problem does not belong in a public issue.** Report it
+        privately, as
+        [SECURITY.md](https://github.com/thoser666/rivulet-mix/blob/develop/SECURITY.md)
+        describes.
+
+  - type: textarea
+    id: goal
+    attributes:
+      label: What do you want to do
+      description: >-
+        The task, not the button. "Hear the master bus on two devices at once"
+        says more than "add a second output".
+    validations:
+      required: true
+
+  - type: textarea
+    id: today
+    attributes:
+      label: How you do it today
+      description: >-
+        The workaround, or why there is none. This is what decides whether the
+        feature is worth the audio path it touches.
+    validations:
+      required: true
+
+  - type: input
+    id: obs-version
+    attributes:
+      label: OBS Studio version (optional)
+      description: Help -> About. Useful when the request is about a dock or a menu.
+      placeholder: "33.0.3"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: before
+    attributes:
+      label: Before submitting
+      options:
+        - label: I read the README and this is not described there.
+          required: true
+        - label: This is not a security report.
+          required: true

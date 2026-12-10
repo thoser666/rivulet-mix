@@ -1,0 +1,73 @@
+# Architecture: the audio path
+
+A short map of what runs where, so a change can be placed before it is written.
+The README explains what the plugin does for a user; this is the inside.
+
+## Threads
+
+| Thread | Owns | Never does |
+| --- | --- | --- |
+| OBS audio thread | the raw mix callbacks (tracks 1-6), the master bus, gain/mute, the limiter, the meters, the timestamp of the bus | open a device, touch Qt, wait on a lock longer than 5 ms |
+| UI thread (Qt) | the dock, the device list, opening and closing the output device, settings | read audio buffers directly |
+| device retry timer | reopening a device that is missing or busy, once a second | open a device while the audio thread is inside a write |
+
+The dock reads a level snapshot at about 30 Hz; the audio thread only writes it
+under a mutex. That is the whole contract between the two.
+
+## Modules
+
+Each file has one job, and the ones without OBS in them are unit-tested.
+
+| File | Job |
+| --- | --- |
+| `src/plugin-main.c` | module load: registers the source, initialises the bus, hooks the frontend events, starts the device timer |
+| `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, limiter, meters, monitoring source, per-profile settings, trim journal, status line, device retry |
+| `src/master-mix-source.c` | the private `master_audio_mix_source` that carries the bus into OBS' monitoring |
+| `src/master-mix-dsp.c` | mixdown, gain and clamp, peak hold, the limiter - no OBS types |
+| `src/master-mix-ts.h` | the timestamp arithmetic that feeds the bus back into OBS, including the 40 ms lead |
+| `src/master-mix-cycle.c` | which audio cycle a block belongs to |
+| `src/master-mix-trim.c` | *Trim All Sources*: which source had which volume, and the journal that repairs them after a crash |
+| `src/master-mix-device.c` | the device list and the saved selection |
+| `src/master-mix-timer.h` | the retry timer |
+| `src/master-mix-output.h` | the backend interface: open, write, stop, lost |
+| `src/master-mix-output-win.c` | WASAPI backend, push mode, 100 ms shared buffer |
+| `src/master-mix-output-pulse.c` | PulseAudio/PipeWire backend |
+| `src/master-mix-output-null.c` | the no-op backend for platforms without one |
+
+## The path of one block
+
+```
+6 raw mix callbacks (tracks 1-6, 48 kHz float)
+  -> per-track capture buffers          -> track meters
+  -> sum                                -> pre-fader peak -> clipping indicator
+  -> master gain / mute
+  -> limiter (optional, -1 dBFS)
+  -> clamp to +-1
+  -> post-fader peak                    -> master meter + peak hold
+  -> monitor volume (playback only)
+       -> device output (resample, backend write)
+       -> private source -> OBS monitoring
+```
+
+## Invariants that cost a bug when broken
+
+- The bus timestamp carries a **40 ms lead** ahead of `audio_ts`. Without it OBS
+  enters `add_audio_buffering()` every cycle, and in OBS 31.1.1 that function
+  publishes an uninitialised `ts.end` for every audio source in the process.
+  The derivation is in `src/master-mix-ts.h` and `tests/test_master_mix_ts.c`.
+- A device is **opened on the UI thread**, never in the callback: driver init
+  can take hundreds of milliseconds and would stall the whole mix.
+- The audio path takes the output lock with a **5 ms timeout** and drops the
+  block instead of stalling when the device runs behind.
+- The bus source is **private**: a public source that is in no scene trips OBS'
+  source-leak detection at shutdown.
+- *Trim All Sources* writes the pre-trim volumes to a journal **before** OBS
+  saves the scene, because OBS saves the scaled volumes first.
+
+## Where the tests are
+
+`tests/` holds one suite per OBS-free module (DSP, timestamps, cycle, trim,
+device list). The plugin build and the headless PulseAudio run are in
+`docker/` and in `linux-plugin-build.yml`; the Windows build is in
+`msvc-build.yml`. What neither can do - load the DLL in OBS and move the fader -
+is `docs/WINDOWS-HAND-PASS.md`.

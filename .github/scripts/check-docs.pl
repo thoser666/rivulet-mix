@@ -18,9 +18,16 @@
 #   - a document never names the release floor at all, so a reader has to guess
 #     which OBS the provided installer is for.
 #
-# Usage: check-docs.pl [file...]
+# Two more rules run in the default mode, because they are the same kind of
+# check - a document that describes the code has to keep up with it:
+#   - docs/ARCHITECTURE.md names every src/master-mix-*.c and *.h module,
+#   - docs/INSTALLER-CHECK.md and installer/RivuletMixInstaller.iss agree
+#     that the legacy obs-plugins4bit copy is removed.
+#
+# Usage: check-docs.pl [--root <dir>] [file...]
 #        check-docs.pl    # defaults: README.md, INSTALL.md,
-#                         #           .github/release-notes-template.md
+#                         #           .github/release-notes-template.md,
+#                         #           plus the two rules above
 #
 # Exit status: 0 clean, 1 findings, 2 unreadable input - the same split
 # check-locale.pl uses.
@@ -32,6 +39,7 @@
 use strict;
 use warnings;
 use FindBin;
+use Getopt::Long qw(GetOptions);
 
 # The oldest OBS the module still compiles and runs against, and the version a
 # release is built, installed and tested with. Keep them in step with
@@ -40,6 +48,8 @@ my $OLDEST = 30;
 my $FLOOR = 33;
 
 my $root = "$FindBin::Bin/../..";
+GetOptions('root=s' => \$root) or die "usage: $0 [--root <dir>] [file...]
+";
 my @files = @ARGV
     ? @ARGV
     : ("$root/README.md", "$root/INSTALL.md", "$root/.github/release-notes-template.md");
@@ -88,6 +98,13 @@ for my $file (@files) {
 	}
 }
 
+# The documents that describe the code, checked against the code. Only in the
+# default run: a caller that passes files wants the version rules for those.
+if (!@ARGV) {
+	check_architecture($root);
+	check_installer($root);
+}
+
 if ($findings) {
 	print STDERR "$findings finding(s)\n";
 	exit 1;
@@ -95,3 +112,72 @@ if ($findings) {
 
 print "docs OK: no OBS below $OLDEST, every file names $FLOOR or newer\n";
 exit 0;
+
+sub read_text {
+	my ($path) = @_;
+	open my $fh, '<', $path or return undef;
+	local $/;
+	my $text = <$fh>;
+	close $fh;
+	return $text;
+}
+
+# Every module has a row in the map, so a new file cannot be added without a
+# place in the picture - and a renamed one cannot leave a stale row behind.
+sub check_architecture {
+	my ($root) = @_;
+	my $doc = "$root/docs/ARCHITECTURE.md";
+	my $text = read_text($doc);
+	if (!defined $text) {
+		finding('docs/ARCHITECTURE.md', 'missing - the audio path has no map');
+		return;
+	}
+
+	# One row per unit: the .c file, or the .h file when the module is
+	# header-only (the timestamp arithmetic and the timer are). A header that
+	# belongs to a .c is covered by that row.
+	my %units;
+	for my $file (glob("$root/src/master-mix-*.c")) {
+		my $name = $file;
+		$name =~ s{.*/}{};
+		$units{$name} = 1;
+	}
+	for my $file (glob("$root/src/master-mix-*.h")) {
+		my $name = $file;
+		$name =~ s{.*/}{};
+		(my $source = $name) =~ s{\.h$}{.c};
+		$units{$name} = 1 unless -e "$root/src/$source";
+	}
+	my @modules = sort keys %units;
+	for my $module (@modules) {
+		finding('docs/ARCHITECTURE.md', "does not name $module")
+		    unless index($text, $module) >= 0;
+	}
+}
+
+# The checklist says the installer removes the legacy copy that OBS 33 still
+# accepts. If the script stops doing it, the checklist is a lie and a user runs
+# an old DLL; if the checklist stops saying it, nobody tests it.
+sub check_installer {
+	my ($root) = @_;
+	my $doc = "$root/docs/INSTALLER-CHECK.md";
+	my $iss = "$root/installer/RivuletMixInstaller.iss";
+	my $legacy = 'obs-plugins\64bit';
+
+	my $doc_text = read_text($doc);
+	my $iss_text = read_text($iss);
+	if (!defined $doc_text) {
+		finding('docs/INSTALLER-CHECK.md', 'missing - the installer has no checklist');
+		return;
+	}
+	if (!defined $iss_text) {
+		finding('installer/RivuletMixInstaller.iss', 'missing');
+		return;
+	}
+
+	finding('docs/INSTALLER-CHECK.md', "does not mention $legacy")
+	    unless index($doc_text, $legacy) >= 0;
+	finding('installer/RivuletMixInstaller.iss',
+		"no longer removes $legacy - the checklist claims it does")
+	    unless index($iss_text, $legacy) >= 0;
+}

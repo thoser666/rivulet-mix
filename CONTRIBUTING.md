@@ -37,10 +37,17 @@ without a full SDK.
 The release guards need no Docker - Bash, Perl and git only:
 
 ```bash
-perl .github/scripts/check-obs-versions.pl   # the pinned OBS versions agree
-bash .github/scripts/test-check-hand-pass.sh # the hand-pass gate, on fixtures
+perl .github/scripts/check-obs-versions.pl      # the pinned OBS versions agree
+perl .github/scripts/check-issue-forms.pl       # the issue forms GitHub parses
+bash .github/scripts/test-check-hand-pass.sh    # the hand-pass gate, on fixtures
 bash .github/scripts/test-check-obs-versions.sh
+bash .github/scripts/test-check-docs.sh         # the docs-vs-code rules
+bash .github/scripts/test-check-issue-forms.sh
 ```
+
+`check-docs.pl` also compares `docs/ARCHITECTURE.md` with `src/` and
+`docs/INSTALLER-CHECK.md` with the installer script, so a new module or a
+removed legacy-copy step fails the text checks.
 
 ## How this repository is written
 

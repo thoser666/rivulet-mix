@@ -103,6 +103,11 @@ to read, so they are written down here:
   headphones have to follow while the master meter and the clipping
   indicator stay where they were. The percentage mapping is unit-tested;
   the level in your ears is not.
+- **Installer check.** [INSTALLER-CHECK.md](INSTALLER-CHECK.md) tests the
+  package around the DLL: fresh install, upgrade over the previous version,
+  the legacy `obs-plugins\64bit` copy, uninstall and the portable zip. The
+  hand pass tests the plugin; this tests what the installer writes and
+  removes.
 
 Run the dry run below before the tag, so the workflow itself is known to work.
 
