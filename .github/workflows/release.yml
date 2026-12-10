@@ -85,7 +85,9 @@ jobs:
           else
             tag="${GITHUB_REF_NAME}"
           fi
-          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
+          # The suffix may carry several separators: v1.1.0-beta.2 and
+          # v1.2.0-beta-1 are both fine, a trailing or doubled one is not.
+          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?)$ ]]; then
             echo "::error::Tag '$tag' is not v<major>.<minor>.<patch>[-suffix]"
             exit 1
           fi
