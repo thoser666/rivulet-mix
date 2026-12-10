@@ -87,9 +87,10 @@ Three of these cannot be automated, so they are written down here:
 - All six checks are green on `develop`, and `CHANGELOG.md` has a section
   for the version - the publish job stops without it.
 - **Windows hand pass in OBS 33.** CI compiles the DLL but never loads it.
-  Put the package into `C:\ProgramData\obs-studio\plugins\`, start OBS 33,
-  open *Docks -> Master Audio Mix*, play something and check the meter, the
-  mute button, the limiter and the direct output device.
+  The steps and what counts as passed are in
+  [WINDOWS-HAND-PASS.md](WINDOWS-HAND-PASS.md): load the DLL, meter, mute,
+  limiter, device change. Write down the versions you used and the result of
+  each step; a failed step stops the release.
 - **Listen to the monitor volume.** Set it to 100 %, 50 % and 0 %. The
   headphones have to follow while the master meter and the clipping
   indicator stay where they were. The percentage mapping is unit-tested;
