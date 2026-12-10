@@ -1,0 +1,109 @@
+# Weekly build against the newest OBS Studio, not the pinned SDK.
+#
+# msvc-build.yml and release.yml build against obs-studio 33.0.3, pinned on
+# purpose: a release must not move. That also means no job notices when OBS'
+# plugin API changes, until a user reports it. This one asks GitHub for the
+# newest obs-studio release (a beta counts, that is the early warning) and the
+# newest obs-deps release, and builds the plugin against that SDK.
+#
+# It publishes nothing and gates nothing: there is no pull_request trigger, so
+# it is no required check, and the artifact stays in the run. A red run here is
+# the message - look at it before the next OBS release reaches users.
+#
+# A week without a new OBS does not build: the resolve job compares the answer
+# with the versions msvc-build.yml pins and skips the build with a notice.
+
+name: OBS Next (weekly)
+
+on:
+  schedule:
+    # Monday 04:17 UTC: after a weekend of releases, before the work week.
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      obs_studio_version:
+        description: 'OBS Studio tag, for example 33.1.0-beta1 (empty: newest)'
+        required: false
+        default: ''
+      obs_deps_version:
+        description: 'obs-deps tag, for example 2026-10-23 (empty: newest)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: Resolve the newest OBS
+    runs-on: ubuntu-24.04
+    outputs:
+      obs_studio: ${{ steps.resolve.outputs.obs_studio }}
+      obs_studio_hash: ${{ steps.resolve.outputs.obs_studio_hash }}
+      obs_deps: ${{ steps.resolve.outputs.obs_deps }}
+      obs_deps_hash: ${{ steps.resolve.outputs.obs_deps_hash }}
+      qt6_hash: ${{ steps.resolve.outputs.qt6_hash }}
+      new: ${{ steps.resolve.outputs.new }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # Reads the versions and the SHA256 of the three archives from the release
+      # assets, so a new OBS needs no edit in this repository. The pinned
+      # comparison reads msvc-build.yml, which is why the checkout is here.
+      - name: Resolve versions and digests
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_OBS: ${{ inputs.obs_studio_version }}
+          INPUT_DEPS: ${{ inputs.obs_deps_version }}
+        run: bash .github/scripts/resolve-obs-next.sh "$INPUT_OBS" "$INPUT_DEPS" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (MSVC x64, OBS ${{ needs.resolve.outputs.obs_studio }})
+    needs: resolve
+    if: needs.resolve.outputs.new == 'true'
+    runs-on: windows-2022
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # The same cache shape as msvc-build.yml, keyed on this OBS version: the
+      # SDK for a beta is built once and reused while the beta is the newest.
+      - name: Restore OBS SDK cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: |
+            .ci-deps/cmake
+            .ci-deps/include
+            .ci-deps/lib
+            .ci-deps/bin
+            .ci-deps/obs-deps-${{ needs.resolve.outputs.obs_deps }}-x64
+            .ci-deps/obs-deps-qt6-${{ needs.resolve.outputs.obs_deps }}-x64
+          key: obs-sdk-next-${{ runner.os }}-${{ needs.resolve.outputs.obs_studio }}-${{ needs.resolve.outputs.obs_deps }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
+
+      - name: Build plugin with MSVC against the newest OBS SDK
+        shell: pwsh
+        run: |
+          .github/scripts/build-windows-msvc.ps1 `
+            -ObsStudioVersion '${{ needs.resolve.outputs.obs_studio }}' `
+            -ObsDepsVersion '${{ needs.resolve.outputs.obs_deps }}' `
+            -ObsStudioHash '${{ needs.resolve.outputs.obs_studio_hash }}' `
+            -ObsDepsHash '${{ needs.resolve.outputs.obs_deps_hash }}' `
+            -Qt6Hash '${{ needs.resolve.outputs.qt6_hash }}' `
+            -Configuration Release
+
+      # No artifact: the build is the check, and a public repository would make
+      # a beta build downloadable for no reason. The logs are what a red run
+      # needs.
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: obs-next-build-logs-${{ needs.resolve.outputs.obs_studio }}
+          path: |
+            release/
+            .ci-deps/*.log
+          if-no-files-found: ignore
+          retention-days: 7
