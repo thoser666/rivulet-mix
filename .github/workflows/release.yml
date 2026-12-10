@@ -50,7 +50,7 @@ jobs:
       version: ${{ steps.tag.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       # Before anything is built: a MasterAudioMix.* key that exists in only one
       # place ships as a raw key or a blank label, and catching that here costs
@@ -83,7 +83,7 @@ jobs:
     runs-on: windows-2022
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       # Only the SDK itself is cached: the OBS install prefix (cmake/, include/,
       # lib/, bin/) and the prebuilt obs-deps/Qt6 prefixes. The plugin build
@@ -92,7 +92,7 @@ jobs:
       # The v2 prefix is part of the key so the old monolithic .ci-deps archive
       # (which contained the build tree) is never restored again.
       - name: Restore OBS SDK cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4.3.0
         with:
           path: |
             .ci-deps/cmake
@@ -212,7 +212,7 @@ jobs:
       # Only the publish job in this run reads these, so they live one day:
       # what stays is the release asset, not an artifact anyone can download.
       - name: Upload the Windows files
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: windows-release
           path: |
@@ -227,7 +227,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       # docker/ is the same image the Linux checks use locally: Arch's
       # obs-studio package (the current OBS release, 33.0.3) with headers, CMake
@@ -259,7 +259,7 @@ jobs:
       # the bind mount brings back to this checkout.
       - name: Upload the logs of a failed run
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: linux-run-logs
           path: |
@@ -319,7 +319,7 @@ jobs:
           fi
 
       - name: Upload the Linux files
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: linux-release
           path: release/*-linux-x86_64.tar.gz
@@ -335,16 +335,16 @@ jobs:
     runs-on: windows-2022
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
 
       - name: Download the Windows files
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: windows-release
           path: release
 
       - name: Download the Linux files
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           name: linux-release
           path: release
