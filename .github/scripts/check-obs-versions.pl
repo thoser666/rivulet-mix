@@ -22,23 +22,19 @@ use Getopt::Long qw(GetOptions);
 my $root = '.';
 GetOptions('root=s' => \$root) or die "usage: $0 [--root <dir>]\n";
 
-my @sources = (
-    {
-        file  => '.github/workflows/msvc-build.yml',
-        label => 'msvc-build.yml',
+my @sources;
+for my $workflow (qw(msvc-build.yml release.yml)) {
+    push @sources, {
+        file  => ".github/workflows/$workflow",
+        label => $workflow,
         keys  => {
             obs  => qr/(?m)^\s*OBS_STUDIO_VERSION:\s*'([^']+)'/,
             deps => qr/(?m)^\s*OBS_DEPS_VERSION:\s*'([^']+)'/,
         },
-    },
-    {
-        file  => '.github/workflows/release.yml',
-        label => 'release.yml',
-        keys  => {
-            obs  => qr/(?m)^\s*OBS_STUDIO_VERSION:\s*'([^']+)'/,
-            deps => qr/(?m)^\s*OBS_DEPS_VERSION:\s*'([^']+)'/,
-        },
-    },
+    };
+}
+
+push @sources,
     {
         file  => '.github/scripts/build-windows-msvc.ps1',
         label => 'build-windows-msvc.ps1 ($Pinned*)',
@@ -57,11 +53,11 @@ my @sources = (
             obs  => qr/(?m)^\s*\[string\] \$ObsStudioVersion\s*=\s*'([^']+)'/,
             deps => qr/(?m)^\s*\[string\] \$ObsDepsVersion\s*=\s*'([^']+)'/,
         },
-    },
-);
+    };
 
 my @errors;
 my %seen;    # key -> [[label, value], ...]
+my %files;   # every file that was read
 
 for my $source (@sources) {
     my $path = "$root/$source->{file}";
@@ -80,6 +76,7 @@ for my $source (@sources) {
             next;
         }
         push @{ $seen{$key} }, [ $source->{label}, $value ];
+        $files{ $source->{file} } = 1;
     }
 }
 
@@ -104,8 +101,9 @@ if (@errors) {
 
 my $obs  = $seen{obs}[0][1];
 my $deps = $seen{deps}[0][1];
-printf "obs versions OK: %s / %s in %d places\n",
-    $obs, $deps, scalar(@{ $seen{obs} }) + scalar(@{ $seen{deps} });
+printf "obs versions OK: %s / %s in %d files
+",
+    $obs, $deps, scalar(keys %files);
 exit 0;
 
 sub read_file {

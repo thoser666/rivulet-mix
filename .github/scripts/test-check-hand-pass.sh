@@ -122,7 +122,51 @@ r=$(new_repo)
 expect_error 'empty repository' "$r" 1.1.1 'is missing at the tagged commit'
 rm -rf "$r"
 
-# 9. No argument is a wrong call, not a missing record.
+# 9. The installer script is part of the package: a change after the pass counts.
+r=$(new_repo)
+tested=$(git -C "$r" rev-parse HEAD)
+write_record "$r" 1.1.1 "$tested"
+commit_all "$r" 'record'
+mkdir -p "$r/installer"
+printf 'x\n' > "$r/installer/RivuletMixInstaller.iss"
+commit_all "$r" 'installer after the pass'
+expect_error 'installer changed after the pass' "$r" 1.1.1 'installer/RivuletMixInstaller.iss'
+rm -rf "$r"
+
+# 10. So is anything under cmake/, which the build includes. The file behind it
+# does not matter to the check - only the path - and a plain .txt keeps this
+# test independent of what a machine's filters do with a .cmake extension.
+r=$(new_repo)
+tested=$(git -C "$r" rev-parse HEAD)
+write_record "$r" 1.1.1 "$tested"
+commit_all "$r" 'record'
+mkdir -p "$r/cmake"
+printf 'module\n' > "$r/cmake/module.txt"
+commit_all "$r" 'cmake file after the pass'
+expect_error 'cmake file changed after the pass' "$r" 1.1.1 'cmake/module.txt'
+rm -rf "$r"
+
+# 11. A shallow clone has no history, so the tested commit cannot be resolved.
+# The message has to name that cause, not blame the record: this is how the
+# release job used to check out (fetch-depth: 1) before the gate needed history.
+r=$(new_repo)
+tested=$(git -C "$r" rev-parse HEAD)
+write_record "$r" 1.1.1 "$tested"
+commit_all "$r" 'record'
+shallow=$(mktemp -d)/clone
+url="file://$r"
+if command -v cygpath >/dev/null 2>&1; then
+  url="file://$(cygpath -m "$r")"
+fi
+if git clone -q --depth 1 "$url" "$shallow" 2>/dev/null; then
+  expect_error 'shallow clone' "$shallow" 1.1.1 'no history'
+  rm -rf "$shallow"
+else
+  printf 'SKIP shallow clone: git could not clone a local path here\n'
+fi
+rm -rf "$r"
+
+# 12. No argument is a wrong call, not a missing record.
 if bash "$script" >/dev/null 2>&1; then
   fail_case 'no version' 'accepted a call without a version'
 else
