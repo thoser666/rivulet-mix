@@ -1,0 +1,25 @@
+# Keeps the GitHub Actions in .github/workflows/ current.
+#
+# The workflows name a commit SHA instead of a tag (see docs/RELEASE.md), so
+# nothing moves on its own. Without this file the pins would stay at whatever
+# was current the day they were written, which turns a hardening step into
+# stale actions. Dependabot reads the `# v4.4.0` comment next to each SHA and
+# proposes the next release of the same major version.
+#
+# One pull request per week, with every action bump grouped into it: each pull
+# request runs all six required checks, and four separate bumps would run them
+# four times for the same review.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
