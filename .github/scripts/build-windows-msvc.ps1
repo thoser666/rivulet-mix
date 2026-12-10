@@ -26,6 +26,12 @@ param(
     [string] $ObsStudioVersion = '33.0.3',
     # Pinned obs-deps release date; provides prebuilt deps + Qt6 for Windows.
     [string] $ObsDepsVersion = '2026-10-23',
+    # SHA256 of the three archives, for a version that is not the pinned one
+    # (obs-next.yml passes the digests of the release assets). Empty: the pinned
+    # hash below, which only belongs to the pinned versions.
+    [string] $ObsStudioHash = '',
+    [string] $ObsDepsHash = '',
+    [string] $Qt6Hash = '',
     [ValidateSet('Debug', 'RelWithDebInfo', 'Release', 'MinSizeRel')]
     [string] $Configuration = 'Release',
     # Empty: use the development version from CMakeLists.txt
@@ -62,9 +68,34 @@ $ReleaseDir = Join-Path $ProjectRoot 'release'
 # SHA256 checksums for the pinned versions. The hashes are the ones published
 # with the obs-deps release and the OBS Studio release assets, so the source
 # archive is byte-stable (the auto-generated refs/tags zips are not).
-$ObsStudioHash = '784879e4ce0c5cc69a34bb6ae0ed7f0a7c5fad59950ba04c3b43614f1df41a0c'
-$ObsDepsHash = '7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe'
-$Qt6Hash = '78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47'
+#
+# Another version ships different archives, so it has to bring its own hashes.
+# obs-next.yml reads them from the release assets (GitHub publishes a digest per
+# asset), which is why a weekly run against a new OBS needs no edit here.
+$PinnedObsStudioVersion = '33.0.3'
+$PinnedObsDepsVersion = '2026-10-23'
+$PinnedObsStudioHash = '784879e4ce0c5cc69a34bb6ae0ed7f0a7c5fad59950ba04c3b43614f1df41a0c'
+$PinnedObsDepsHash = '7508972a867a0ef68c26cd8bdba61fd999edd0a92fa9eb9585774de9bf51bfbe'
+$PinnedQt6Hash = '78cd7a138464bb6edcdd3b85fcd63a5a7c69e369629963f3bc395bab74fb3f47'
+
+if (-not $ObsStudioHash) {
+    if ($ObsStudioVersion -ne $PinnedObsStudioVersion) {
+        throw "No -ObsStudioHash for obs-studio $ObsStudioVersion - only $PinnedObsStudioVersion has a pinned hash"
+    }
+    $ObsStudioHash = $PinnedObsStudioHash
+}
+if (-not $ObsDepsHash) {
+    if ($ObsDepsVersion -ne $PinnedObsDepsVersion) {
+        throw "No -ObsDepsHash for obs-deps $ObsDepsVersion - only $PinnedObsDepsVersion has a pinned hash"
+    }
+    $ObsDepsHash = $PinnedObsDepsHash
+}
+if (-not $Qt6Hash) {
+    if ($ObsDepsVersion -ne $PinnedObsDepsVersion) {
+        throw "No -Qt6Hash for obs-deps $ObsDepsVersion - only $PinnedObsDepsVersion has a pinned hash"
+    }
+    $Qt6Hash = $PinnedQt6Hash
+}
 
 $SdkReady = (Test-Path (Join-Path $DepsDir 'cmake\libobsConfig.cmake')) -and
     (Test-Path (Join-Path $DepsDir 'cmake\obs-frontend-apiConfig.cmake')) -and

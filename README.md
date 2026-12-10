@@ -565,6 +565,14 @@ plugin is built against, update `OBS_STUDIO_VERSION` and `OBS_DEPS_VERSION`
 in the workflow (and the matching SHA256 hashes in
 `.github/scripts/build-windows-msvc.ps1`).
 
+Those versions are pinned on purpose, so nothing here notices when OBS changes
+its plugin API. `.github/workflows/obs-next.yml` covers that: every Monday it
+asks GitHub for the newest obs-studio release (a beta counts, that is the early
+warning) and the newest obs-deps release, reads the SHA256 of the three
+archives from the release assets, and builds the plugin against that SDK. A week
+with no new release builds nothing, and a red run is the message. It publishes
+nothing, uploads no artifact and is no required check.
+
 > The artifact is the *installable* Windows build. The MinGW build in
 > "Development fallback" above is only for local development and testing —
 > it cannot load in the official MSVC-built Windows OBS (C++ ABI mismatch).
