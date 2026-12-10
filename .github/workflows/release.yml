@@ -57,6 +57,10 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      # The CHANGELOG section that documents it, and whether the release is a
+      # pre-release - both decided by the script below.
+      base: ${{ steps.tag.outputs.base }}
+      pre_release: ${{ steps.tag.outputs.pre_release }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -85,15 +89,13 @@ jobs:
           else
             tag="${GITHUB_REF_NAME}"
           fi
-          # The suffix may carry several separators: v1.1.0-beta.2 and
-          # v1.2.0-beta-1 are both fine, a trailing or doubled one is not.
-          if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?)$ ]]; then
-            echo "::error::Tag '$tag' is not v<major>.<minor>.<patch>[-suffix]"
-            exit 1
-          fi
-          version="${BASH_REMATCH[1]}"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Releasing version $version from tag $tag"
+          # The tag rules live in one place - the version, the CHANGELOG
+          # section it documents and the pre-release flag all come from there -
+          # and the text-checks job tests that script against a table, so a dry
+          # run is the backstop and not the only check.
+          out=$(bash .github/scripts/version-from-tag.sh "$tag")
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+          echo "Releasing version $(printf '%s\n' "$out" | sed -n 's/^version=//p') from tag $tag"
 
   windows:
     name: Windows (MSVC, OBS SDK)
@@ -384,17 +386,17 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ needs.version.outputs.version }}"
+          $base = "${{ needs.version.outputs.base }}"
           $tag = "${{ github.ref_name }}"
 
           # A released version needs its own CHANGELOG section: move "Unreleased"
           # to "## <version> - <date>" before tagging, the job stops otherwise.
           # A pre-release tag documents the release it previews, so "1.1.0-rc1"
           # may use the "## 1.1.0" section; an exact section wins when present.
+          # Both names come from version-from-tag.sh, not from a second regex.
           $lines = Get-Content -Path CHANGELOG.md
           $candidates = @($version)
-          # Cut at the first hyphen, after the patch number: "1.1.0-beta-1"
-          # is documented by "## 1.1.0", not by "## 1.1.0-beta".
-          if ($version -match '^([0-9]+\.[0-9]+\.[0-9]+)-') { $candidates += $Matches[1] }
+          if ($base -ne $version) { $candidates += $base }
           $start = -1
           foreach ($candidate in $candidates) {
             $heading = '^##\s+' + [regex]::Escape($candidate) + '(\s|$)'
@@ -498,8 +500,9 @@ jobs:
             "release/LICENSE"
           )
 
-          # Pre-release tags (v1.1.0-rc1) stay marked as such.
-          if [ "${version%%-*}" != "$version" ]; then
+          # Pre-release tags (v1.1.0-rc1) stay marked as such; the flag comes
+          # from version-from-tag.sh.
+          if [ "${{ needs.version.outputs.pre_release }}" = "true" ]; then
             gh release create "$tag" "${files[@]}" \
               --title "Rivulet Mix $version" \
               --notes-file release-notes.md --verify-tag --prerelease
