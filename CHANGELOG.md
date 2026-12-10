@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 — 2026-12-08
+## 1.1.0 — 2026-12-10
 
 ### Added
 
@@ -11,6 +11,12 @@
   particular with *Trim All Sources*, where the master fader sets the stream
   level and the bus gain is fixed at unity, so there was no way to turn the
   monitoring down at all. Persisted per profile like the other controls.
+- **Checked downloads.** Every release now carries `SHA256SUMS` next to the
+  three packages and `LICENSE`, plus a build provenance attestation for all of
+  them. `sha256sum -c SHA256SUMS` verifies the files, and
+  `gh attestation verify <file> --repo thoser666/rivulet-mix` shows that this
+  build came out of this repository's release run and was not repacked or
+  rebuilt by someone else. The packages themselves stay unsigned.
 
 ### Fixed
 
