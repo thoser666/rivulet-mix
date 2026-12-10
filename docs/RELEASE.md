@@ -82,10 +82,16 @@ The Windows build without a full SDK:
 
 ## Before you tag a release
 
-Three of these cannot be automated, so they are written down here:
+CI reports most of this, but two things cannot run themselves and one is a run
+to read, so they are written down here:
 
 - All six checks are green on `develop`, and `CHANGELOG.md` has a section
   for the version - the publish job stops without it.
+- **Look at the newest `OBS Next` run** (Actions -> OBS Next (weekly)). It
+  builds against the newest OBS Studio, a beta included. Green means the next
+  OBS release compiles this module unchanged. Red means find out first whether
+  OBS changed its plugin API or the build here broke - a red run is no blocker
+  by itself, an unexplained one is.
 - **Windows hand pass in OBS 33.** CI compiles the DLL but never loads it.
   The steps and what counts as passed are in
   [WINDOWS-HAND-PASS.md](WINDOWS-HAND-PASS.md): load the DLL, meter, mute,
