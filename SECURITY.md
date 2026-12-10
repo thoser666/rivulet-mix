@@ -58,7 +58,7 @@ fix ships as a new version, with a note in `CHANGELOG.md`.
 | --- | --- |
 | I confirm that I received the report | within 3 days |
 | First assessment: in scope or not, and a rough plan | within 10 days |
-| Fix or a workaround | target 30 days for a memory-safety issue, 90 days for anything else |
+| Fix or a workaround | target 30 days |
 | Public advisory and credit | with the release that fixes it, or 90 days after the report, whichever comes first |
 
 These are targets, not promises - this is a spare-time project. If a date
