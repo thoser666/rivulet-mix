@@ -61,6 +61,10 @@ not both.
 - macOS is not supported: there is no macOS build, so no file is published for
   it.
 - The binaries are not code-signed, so Windows SmartScreen may show a warning.
+  Each file does carry a build provenance attestation instead:
+  `gh attestation verify <file> --repo thoser666/rivulet-mix` shows that it
+  was built by this repository's release workflow, from the tag, and
+  compares the digest with the file you have.
 
 ### Checksums
 
