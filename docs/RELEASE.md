@@ -110,6 +110,11 @@ makes it a pre-release. A release tag cannot be moved or deleted
 afterwards, and the release is public the moment the job finishes - so the
 hand pass comes first.
 
+Which names are accepted, which `CHANGELOG.md` section a tag documents and
+whether it counts as a pre-release is decided in one place,
+`.github/scripts/version-from-tag.sh`. The "Locale keys and docs" job tests it
+against a table of tags, so a dry run is the backstop and not the only check.
+
 ## Try the release without a tag (dry run)
 
 A published tag cannot be taken back: an immutable release locks the tag name

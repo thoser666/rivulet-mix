@@ -24,6 +24,12 @@
 # The same job runs check-docs.pl: the OBS versions stated in README.md,
 # INSTALL.md and the release-notes template have to agree with what a release
 # ships, and prose does not compile (see the script).
+#
+# And it runs the table test for version-from-tag.sh: which tag names a release
+# accepts, which CHANGELOG section a tag maps to and whether it is a
+# pre-release. Those rules used to live in release.yml, where only a live dry
+# run exercised them - two bugs got through that way. The release job calls the
+# same script, so the dry run is a backstop now.
 
 name: Linux Unit Tests
 
@@ -88,3 +94,6 @@ jobs:
 
       - name: Check the documented OBS versions
         run: perl .github/scripts/check-docs.pl
+
+      - name: Check the version derivation from a tag
+        run: bash .github/scripts/test-version-from-tag.sh
