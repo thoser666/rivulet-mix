@@ -14,6 +14,10 @@
 #
 # Exit 1 when a release has no archive for the build (a beta without a sources
 # tarball, say) - then there is nothing to test and the run should say so.
+#
+# stdout is only the key=value pairs, because the caller redirects it into
+# $GITHUB_OUTPUT; notices and errors go to stderr, where GitHub still reads the
+# ::notice:: and ::error:: commands.
 set -euo pipefail
 
 workflow=.github/workflows/msvc-build.yml
@@ -47,11 +51,11 @@ deps_hash=$(asset_digest obs-deps "$deps" "windows-deps-$deps-x64.zip")
 qt6_hash=$(asset_digest obs-deps "$deps" "windows-deps-qt6-$deps-x64.zip")
 
 if [ -z "$obs_hash" ]; then
-  echo "::error::obs-studio $obs has no release or no OBS-Studio-$obs-Sources.tar.gz - cannot build the SDK"
+  echo "::error::obs-studio $obs has no release or no OBS-Studio-$obs-Sources.tar.gz - cannot build the SDK" >&2
   exit 1
 fi
 if [ -z "$deps_hash" ] || [ -z "$qt6_hash" ]; then
-  echo "::error::obs-deps $deps has no release or no windows-deps-$deps-x64.zip / windows-deps-qt6-$deps-x64.zip"
+  echo "::error::obs-deps $deps has no release or no windows-deps-$deps-x64.zip / windows-deps-qt6-$deps-x64.zip" >&2
   exit 1
 fi
 
@@ -60,9 +64,9 @@ pinned_deps=$(pinned OBS_DEPS_VERSION)
 new=true
 if [ "$obs" = "$pinned_obs" ] && [ "$deps" = "$pinned_deps" ]; then
   new=false
-  echo "::notice::Nothing newer than the pinned obs-studio $obs / obs-deps $deps - no build this week"
+  echo "::notice::Nothing newer than the pinned obs-studio $obs / obs-deps $deps - no build this week" >&2
 else
-  echo "::notice::Newest is obs-studio $obs (pinned $pinned_obs) and obs-deps $deps (pinned $pinned_deps)"
+  echo "::notice::Newest is obs-studio $obs (pinned $pinned_obs) and obs-deps $deps (pinned $pinned_deps)" >&2
 fi
 
 printf 'obs_studio=%s\n' "$obs"
