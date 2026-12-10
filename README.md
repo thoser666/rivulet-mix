@@ -285,6 +285,11 @@ the plugin opened, and that is what a report is about. Use the
 [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml), or write the same
 facts by hand.
 
+**A security problem is not a bug report.** If OBS can be made to crash on
+purpose, the audio output can be corrupted, or the installer or the release
+pipeline can be abused, do not open an issue: report it privately, as
+[SECURITY.md](SECURITY.md) describes.
+
 **What to attach**
 
 - The complete OBS log of the session, not the lines that look relevant.
