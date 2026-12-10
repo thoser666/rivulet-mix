@@ -23,6 +23,15 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # A dry run does the whole job - both builds, the checksums and the
+  # attestation - and stops short of creating a release. Nothing is published
+  # and no tag is created, so no tag name is used up. See docs/RELEASE.md.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build, for example 1.1.0 (no release is created)'
+        required: true
+        default: '1.1.0'
 
 permissions:
   contents: write
@@ -67,8 +76,15 @@ jobs:
       - name: Derive the version from the tag
         id: tag
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          tag="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="v${INPUT_VERSION}"
+            echo "::notice::Dry run for $tag - no release will be created"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
           if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
             echo "::error::Tag '$tag' is not v<major>.<minor>.<patch>[-suffix]"
             exit 1
@@ -462,6 +478,8 @@ jobs:
         with:
           subject-path: release/*
       - name: Create the GitHub release
+        # A dry run (workflow_dispatch) stops after the attestation.
+        if: github.event_name == 'push'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
