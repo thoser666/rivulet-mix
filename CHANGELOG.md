@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Release gate for the Windows hand pass.** A tag fails before either
+  platform is built unless `docs/hand-pass/<version>.md` exists and nothing in
+  `src/`, `CMakeLists.txt` or `data/` changed since the commit that record
+  names. A dry run stays possible without it, because it builds the package the
+  pass is done on.
+- **One check for the pinned OBS versions.** The two workflow files, the
+  `$Pinned*` constants and the parameter defaults in
+  `build-windows-msvc.ps1` have to agree; a half-done version bump now fails a
+  text check instead of the next tag.
+
 ## 1.1.0 — 2026-12-10
 
 ### Added

@@ -95,10 +95,10 @@ to read, so they are written down here:
 - **Windows hand pass in OBS 33.** CI compiles the DLL but never loads it.
   The steps and what counts as passed are in
   [WINDOWS-HAND-PASS.md](WINDOWS-HAND-PASS.md): load the DLL, meter, mute,
-  limiter, device change. Write down the versions you used and the result of
-  each step; a failed step stops the release. A check that would stop a tag
-  without that record is proposed in
-  [PROPOSAL-HAND-PASS-GATE.md](PROPOSAL-HAND-PASS-GATE.md).
+  limiter, device change. The result goes into `docs/hand-pass/<version>.md`;
+  a tag without that file, or with `src/`, `CMakeLists.txt` or `data/` changed
+  after the commit it names, fails the version job before anything is built.
+  A dry run is exempt, because it produces the package the pass is done on.
 - **Listen to the monitor volume.** Set it to 100 %, 50 % and 0 %. The
   headphones have to follow while the master meter and the clipping
   indicator stay where they were. The percentage mapping is unit-tested;

@@ -1,6 +1,10 @@
 # Proposal: make an open Windows hand pass block the release
 
-Status: proposal. Nothing in `release.yml` is built for this yet.
+Status: implemented. Option A below is what was built:
+`.github/scripts/check-hand-pass.sh` in the version job of `release.yml`, with
+the file format in [hand-pass/README.md](hand-pass/README.md) and fixture tests
+in `.github/scripts/test-check-hand-pass.sh`. A dry run is exempt, since it
+produces the package the pass is done on. Options B-D stay unbuilt.
 
 ## The problem
 

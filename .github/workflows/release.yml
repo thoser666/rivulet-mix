@@ -97,6 +97,18 @@ jobs:
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
           echo "Releasing version $(printf '%s\n' "$out" | sed -n 's/^version=//p') from tag $tag"
 
+      # The one release step no job can do: a person has to load the DLL in OBS
+      # and move the fader. The pass is required, not remembered - a tag without
+      # its record, or with source changes after the commit the record names,
+      # stops here, before either platform is built.
+      #
+      # A dry run is exempt on purpose: it exists to produce the package that the
+      # pass is then done on.
+      - name: Require the Windows hand pass record
+        if: github.event_name == 'push'
+        shell: bash
+        run: bash .github/scripts/check-hand-pass.sh '${{ steps.tag.outputs.version }}'
+
   windows:
     name: Windows (MSVC, OBS SDK)
     needs: version

@@ -39,3 +39,14 @@ headset again after a re-plug to see that the second open works.
 Do not tag the release. Write the step number, what you did, what you saw, the
 status line text and the OBS log next to it; the log carries the plugin version,
 the device and the failure in its `[Master Audio Mix]` lines.
+
+## Record the result
+
+Commit `docs/hand-pass/<version>.md` before the tag, with the date, the OBS
+version, the device, the package and the commit that was tested, and one line
+per step. [hand-pass/README.md](hand-pass/README.md) has the format to copy.
+
+The release job reads that file. Without it, or when `src/`, `CMakeLists.txt` or
+`data/` changed after the commit it names, the tag fails before anything is
+built - so the pass is a step in the process, not a note in someone's memory.
+A dry run is exempt: it produces the package the pass is done on.
