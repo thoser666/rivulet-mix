@@ -1,0 +1,119 @@
+# Getting a change into `develop`
+
+`develop` takes every change through a pull request. A direct push is rejected
+by the server. You do not need to remember this file, but you do need a branch.
+
+## The rule
+
+- **Pull requests only.** `develop` is covered by the ruleset
+  *develop: CI checks before merge* (id 29019194). It requires six checks on the
+  pull request head and has **no bypass** — not for the owner either.
+- A direct push fails before anything is written:
+  `GH013 … - 6 of 6 required status checks are expected`. The checks cannot run
+  for a commit that the remote does not have yet, so the push can never pass.
+- The ruleset *develop: no force push, no deletion* (id 29019193) blocks
+  `git push --force` to `develop` and deleting the branch.
+- **Tags are not affected.** Pushing a new `v*` tag still starts `release.yml`
+  and publishes the release. Existing release tags cannot be moved or deleted
+  (*v\* release tags* ruleset, id 29018726).
+- The pull request does not have to be up to date with `develop` before the
+  merge (`strict_required_status_checks_policy: false`), so no rebase loop.
+
+## The six required checks
+
+| Check | Workflow | What a red run means |
+| --- | --- | --- |
+| `Build (MSVC x64, OBS SDK)` | `msvc-build.yml` | The Windows plugin no longer builds against OBS 33, or a test fails |
+| `Build (GCC, libobs-dev, PulseAudio)` | `linux-plugin-build.yml` | The Linux plugin or the PulseAudio backend no longer builds (`-Werror`, `-Wl,--no-undefined`) |
+| `Tests (plain)` | `linux-tests.yml` | A unit test fails, with `-Werror` |
+| `Tests (tsan)` | `linux-tests.yml` | ThreadSanitizer reports a race |
+| `Tests (asan-ubsan)` | `linux-tests.yml` | ASan or UBSan reports a memory error or undefined behaviour |
+| `Locale keys and docs` | `linux-tests.yml` | A `MasterAudioMix.*` key is missing, unused or unquoted, or the OBS versions in the docs disagree with what ships |
+
+`Documented OBS versions` also runs, but only when a `.md` file or
+`check-docs.pl` changed, and it is **not** required. `Locale keys and docs`
+runs `check-docs.pl` as well, so the check happens either way.
+
+**A documentation-only change runs all six checks too.** Until 2026-12-10 the
+three code workflows ignored `**.md` on `pull_request`. A pull request that
+touched only markdown therefore started just one check and stayed unmergeable
+for good ("5 of 6 required status checks are expected"). The `pull_request`
+trigger now has no path filter; the `push` trigger still has one.
+
+## The flow
+
+```bash
+git switch -c fix/what-i-change   # from the current develop state
+# ... edit, then run the checks locally (below) ...
+git add paths/you/changed          # never `git add -A` in this repository
+git commit
+git push -u <your-remote> fix/what-i-change
+gh pr create --base develop --fill   # uses .github/PULL_REQUEST_TEMPLATE.md
+gh pr checks --watch
+gh pr merge --squash --delete-branch
+```
+
+`gh pr merge --auto --squash` queues the merge instead: GitHub merges the pull
+request by itself as soon as all six checks are green. That saves a wait.
+
+The merge commit is created on the server and needs no checks of its own. Only
+the pull request head is measured.
+
+## Running the checks before you push
+
+The Linux side needs Docker only. `bash docker/run.sh` builds the image once and
+runs everything; each step can also run alone:
+
+```bash
+bash docker/run.sh            # locale, docs, plugin build, tests, tsan, asan, pulse
+bash docker/run.sh plugin     # the GCC build against the distribution OBS
+bash docker/run.sh tests      # ctest, plain and with -Werror
+bash docker/run.sh tsan       # ThreadSanitizer
+bash docker/run.sh asan        # AddressSanitizer + UndefinedBehaviorSanitizer
+bash docker/run.sh locale      # .github/scripts/check-locale.pl
+bash docker/run.sh docs        # .github/scripts/check-docs.pl
+```
+
+The Windows build without a full SDK:
+
+```powershell
+.github/scripts/build-windows-msvc.ps1
+```
+
+## Emergency: turn the rule off
+
+There is no bypass, so a check that hangs or a broken runner can block every
+change. Disable the ruleset for the one push that has to happen, then enable it
+again at once:
+
+```bash
+gh api repos/thoser666/rivulet-mix/rulesets --jq '.[] | "\(.id) \(.name) \(.enforcement)"'
+
+gh api -X PATCH repos/thoser666/rivulet-mix/rulesets/29019194 -F enforcement=disabled
+git push <your-remote> HEAD:develop
+gh api -X PATCH repos/thoser666/rivulet-mix/rulesets/29019194 -F enforcement=active
+```
+
+Rules:
+
+- Use it for infrastructure only — a check that cannot start, or a merge that
+  has to go out while a runner is down. Never to skip a red check: fix the
+  failure, or restart the job (`gh run rerun <id> --failed`).
+- Check afterwards that the ruleset is `active` again:
+  `gh api repos/thoser666/rivulet-mix/rulesets/29019194 --jq .enforcement`.
+- The change is logged in the ruleset's history (Settings → Rules → the
+  ruleset → History), with your account and the time.
+
+## If a pull request stays "expected" forever
+
+The required check names must match what the workflow reports. If a job is
+renamed in a workflow file, the ruleset still waits for the old name and every
+pull request hangs. Read the names the ruleset wants:
+
+```bash
+gh api repos/thoser666/rivulet-mix/rulesets/29019194 \
+  --jq '.rules[].parameters.required_status_checks[].context'
+```
+
+and update them in the same pull request that renames the job — set the ruleset
+to `disabled` while that pull request is open, then `active` again.
