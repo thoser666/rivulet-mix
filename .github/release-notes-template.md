@@ -8,6 +8,7 @@ Windows and Linux x86_64 builds; macOS is not supported.
 | `RivuletMix-{{VERSION}}-Setup.exe` | Windows | Installer for OBS 33. Installs to `C:\ProgramData\obs-studio\plugins\master-audio-mix` and needs administrator rights. |
 | `master-audio-mix-{{VERSION}}-windows-x64.zip` | Windows | Portable plugin folder. Unzip so that `plugins\master-audio-mix\` contains `master-audio-mix.dll`, `LICENSE` and `data\`. |
 | `master-audio-mix-{{VERSION}}-linux-x86_64.tar.gz` | Linux | Plugin folder for `~/.local/share/obs-studio/plugins/`. Built against OBS 33 and run in a headless OBS before publishing. |
+| `SHA256SUMS` | all | SHA-256 of the three packages and of `LICENSE`. Put the four files in one directory and run `sha256sum -c SHA256SUMS`. |
 
 ### Requirements
 
@@ -72,6 +73,9 @@ SHA-256  master-audio-mix-{{VERSION}}-windows-x64.zip
 
 SHA-256  master-audio-mix-{{VERSION}}-linux-x86_64.tar.gz
 {{SHA256_LINUX}}
+
+SHA-256  LICENSE
+{{SHA256_LICENSE}}
 ```
 
 Full changelog: [CHANGELOG.md](https://github.com/thoser666/rivulet-mix/blob/{{TAG}}/CHANGELOG.md)
