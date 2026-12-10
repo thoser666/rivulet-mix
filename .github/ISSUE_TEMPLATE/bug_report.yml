@@ -24,6 +24,11 @@ body:
         this form has no upload field - and read it through first: it contains
         your user name and paths.
 
+        **A security problem does not belong in a public issue.** If OBS can be
+        made to crash on purpose, if the audio output can be corrupted, or if
+        the installer or the release pipeline can be abused, report it
+        privately instead: [SECURITY.md](https://github.com/thoser666/rivulet-mix/blob/develop/SECURITY.md).
+
   - type: input
     id: plugin-version
     attributes:
