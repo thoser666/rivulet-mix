@@ -396,6 +396,7 @@ jobs:
             Replace('{{SHA256_SETUP}}', (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_ZIP}}', (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_LINUX}}', (Get-FileHash -Path $tarball -Algorithm SHA256).Hash.ToLowerInvariant())
+            Replace('{{SHA256_LICENSE}}', (Get-FileHash -Path 'LICENSE' -Algorithm SHA256).Hash.ToLowerInvariant())
 
           # One line ending for the whole body (the template and the changelog
           # section do not have to agree), no BOM: gh sends the file as is.
@@ -422,6 +423,24 @@ jobs:
             if ((Get-Item $file).Length -le 0) { throw "empty release file: $file" }
           }
 
+      # The notes list the checksums for a reader; this file is the same list
+      # for a program: put the four files in one directory and run
+      # `sha256sum -c SHA256SUMS`. The licence text ships with the release, so
+      # it is part of the list.
+      - name: Write SHA256SUMS
+        shell: bash
+        run: |
+          version="${{ needs.version.outputs.version }}"
+          cd release
+          cp ../LICENSE LICENSE
+          sha256sum LICENSE \
+            "RivuletMix-$version-Setup.exe" \
+            "master-audio-mix-$version-linux-x86_64.tar.gz" \
+            "master-audio-mix-$version-windows-x64.zip" > SHA256SUMS
+          cat SHA256SUMS
+          # A wrong hash or a wrong name fails here, before the release exists.
+          sha256sum -c SHA256SUMS
+
       - name: Create the GitHub release
         shell: bash
         env:
@@ -433,6 +452,7 @@ jobs:
             "release/RivuletMix-$version-Setup.exe"
             "release/master-audio-mix-$version-windows-x64.zip"
             "release/master-audio-mix-$version-linux-x86_64.tar.gz"
+            "release/SHA256SUMS"
           )
 
           # Pre-release tags (v1.1.0-rc1) stay marked as such.
