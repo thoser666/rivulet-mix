@@ -45,6 +45,12 @@ void master_mix_dsp_clamp(float *bus, int channels, size_t frames);
 void master_mix_dsp_apply_gain(float *bus, int channels, size_t frames,
 			       float gain);
 
+/** Maps the dock's 0-100 % monitor volume to the linear gain of the
+ *  playback stage. Anything outside that range is clamped, so neither a
+ *  slider nor a hand-edited profile can ask for a boost above the
+ *  mastered bus (it would sit behind the limiter and clip again). */
+float master_mix_dsp_monitor_gain_from_percent(int percent);
+
 /** Peak magnitude of a planar bus. 0 for no channels, no frames or no
  *  buffer. */
 float master_mix_dsp_peak(const float *bus, int channels, size_t frames);

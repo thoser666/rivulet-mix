@@ -80,6 +80,34 @@ The Windows build without a full SDK:
 .github/scripts/build-windows-msvc.ps1
 ```
 
+## Before you tag a release
+
+Three of these cannot be automated, so they are written down here:
+
+- All six checks are green on `develop`, and `CHANGELOG.md` has a section
+  for the version - the publish job stops without it.
+- **Windows hand pass in OBS 33.** CI compiles the DLL but never loads it.
+  Put the package into `C:\ProgramData\obs-studio\plugins\`, start OBS 33,
+  open *Docks -> Master Audio Mix*, play something and check the meter, the
+  mute button, the limiter and the direct output device.
+- **Listen to the monitor volume.** Set it to 100 %, 50 % and 0 %. The
+  headphones have to follow while the master meter and the clipping
+  indicator stay where they were. The percentage mapping is unit-tested;
+  the level in your ears is not.
+
+Then, from `develop`:
+
+```bash
+git tag -a v1.1.0 -m "RivuletMix 1.1.0"
+git push origin v1.1.0
+```
+
+The tag starts `release.yml`: it builds both platforms, writes
+`SHA256SUMS`, and creates the release. A suffix in the tag (`v1.1.0-rc1`)
+makes it a pre-release. A release tag cannot be moved or deleted
+afterwards, and the release is public the moment the job finishes - so the
+hand pass comes first.
+
 ## Emergency: turn the rule off
 
 There is no bypass, so a check that hangs or a broken runner can block every

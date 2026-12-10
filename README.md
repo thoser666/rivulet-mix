@@ -189,7 +189,9 @@ limiter and leaves the master meter, the clipping indicator and OBS'
 stream/record mix untouched. It is mainly there for *Trim All Sources*: in that
 mode the master fader sets the level that goes into the stream and the bus gain
 is fixed at unity, so without it there would be no way to turn the headphones
-down without changing the stream.
+down without changing the stream. 100 % plays the mastered bus unchanged and
+0 % is a silent monitor path; the range has no boost on purpose, because a gain
+above the limiter would only clip again.
 
 ### Feedback warning
 
@@ -340,7 +342,7 @@ ctest --test-dir build --output-on-failure
 
 | Test | Covers |
 | --- | --- |
-| `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak (real clipping detection), gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay, limiter (below-threshold passthrough, instant attack per sample, stereo image, release recovery, invalid arguments), monitor volume gain (unity, halving, full mute, invalid arguments) |
+| `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak (real clipping detection), gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay, limiter (below-threshold passthrough, instant attack per sample, stereo image, release recovery, invalid arguments), monitor volume (the documented playback order: the level snapshot and the limiter come first, so the meter does not move when the headphones are turned down; the 0–100 % slider mapping and its clamp; unity, halving, full mute, invalid arguments) |
 | `master-mix-dsp-edge-tests` | Zero channels, zero frames, null source pointers, zero mixes, extreme gain |
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
