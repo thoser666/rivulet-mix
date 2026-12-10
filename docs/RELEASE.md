@@ -96,7 +96,9 @@ to read, so they are written down here:
   The steps and what counts as passed are in
   [WINDOWS-HAND-PASS.md](WINDOWS-HAND-PASS.md): load the DLL, meter, mute,
   limiter, device change. Write down the versions you used and the result of
-  each step; a failed step stops the release.
+  each step; a failed step stops the release. A check that would stop a tag
+  without that record is proposed in
+  [PROPOSAL-HAND-PASS-GATE.md](PROPOSAL-HAND-PASS-GATE.md).
 - **Listen to the monitor volume.** Set it to 100 %, 50 % and 0 %. The
   headphones have to follow while the master meter and the clipping
   indicator stay where they were. The percentage mapping is unit-tested;
