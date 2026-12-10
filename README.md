@@ -286,10 +286,10 @@ After a restart you will find **Docks → Master Audio Mix** in OBS. Tick
 
 Attach the log: it names the plugin version, the audio format and every device
 the plugin opened, and that is what a report is about. Use the
-[bug report form](.github/ISSUE_TEMPLATE/bug_report.yml), or write the same
-facts by hand. For a feature or a question, use the
-[feature form](.github/ISSUE_TEMPLATE/feature_request.yml) - it asks for no log,
-because there is none to attach.
+[bug report form](https://github.com/thoser666/rivulet-mix/issues/new?template=bug_report.yml),
+or write the same facts by hand. For a feature or a question, use the
+[feature form](https://github.com/thoser666/rivulet-mix/issues/new?template=feature_request.yml)
+- it asks for no log, because there is none to attach.
 
 **A security problem is not a bug report.** If OBS can be made to crash on
 purpose, the audio output can be corrupted, or the installer or the release
