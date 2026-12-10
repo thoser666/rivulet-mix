@@ -404,7 +404,7 @@ jobs:
             Replace('{{CHANGELOG}}', $section).
             Replace('{{SHA256_SETUP}}', (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_ZIP}}', (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()).
-            Replace('{{SHA256_LINUX}}', (Get-FileHash -Path $tarball -Algorithm SHA256).Hash.ToLowerInvariant())
+            Replace('{{SHA256_LINUX}}', (Get-FileHash -Path $tarball -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_LICENSE}}', (Get-FileHash -Path 'LICENSE' -Algorithm SHA256).Hash.ToLowerInvariant())
 
           # One line ending for the whole body (the template and the changelog
