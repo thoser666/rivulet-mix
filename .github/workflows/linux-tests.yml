@@ -34,7 +34,9 @@ on:
     paths-ignore: ['**.md']
   pull_request:
     branches: [main, master, develop]
-    paths-ignore: ['**.md']
+    # Deliberately no path filter: these checks are required on develop, and a
+    # required check that never starts leaves every markdown-only PR
+    # unmergeable ("3 of 6 required status checks are expected").
 
 permissions:
   contents: read
