@@ -392,7 +392,9 @@ jobs:
           # may use the "## 1.1.0" section; an exact section wins when present.
           $lines = Get-Content -Path CHANGELOG.md
           $candidates = @($version)
-          if ($version -match '^(.+)-') { $candidates += $Matches[1] }
+          # Cut at the first hyphen, after the patch number: "1.1.0-beta-1"
+          # is documented by "## 1.1.0", not by "## 1.1.0-beta".
+          if ($version -match '^([0-9]+\.[0-9]+\.[0-9]+)-') { $candidates += $Matches[1] }
           $start = -1
           foreach ($candidate in $candidates) {
             $heading = '^##\s+' + [regex]::Escape($candidate) + '(\s|$)'
