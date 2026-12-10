@@ -34,6 +34,14 @@ bash docker/run.sh tests    # just the unit tests
 Each step also runs alone; `README.md` lists them and the Windows build
 without a full SDK.
 
+The release guards need no Docker - Bash, Perl and git only:
+
+```bash
+perl .github/scripts/check-obs-versions.pl   # the pinned OBS versions agree
+bash .github/scripts/test-check-hand-pass.sh # the hand-pass gate, on fixtures
+bash .github/scripts/test-check-obs-versions.sh
+```
+
 ## How this repository is written
 
 - C11 and C++17. Warnings are errors: `/W4 /WX` with MSVC, `-Werror` with GCC.

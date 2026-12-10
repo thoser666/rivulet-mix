@@ -30,6 +30,11 @@
 # pre-release. Those rules used to live in release.yml, where only a live dry
 # run exercised them - two bugs got through that way. The release job calls the
 # same script, so the dry run is a backstop now.
+#
+# Finally it runs the two release guards: check-obs-versions.pl against this
+# repository, and the fixture tests for that check and for check-hand-pass.sh,
+# the gate that fails a tag without a recorded Windows hand pass. Both fail a
+# tag at the worst possible moment, so they are tested where it is cheap.
 
 name: Linux Unit Tests
 
@@ -97,3 +102,13 @@ jobs:
 
       - name: Check the version derivation from a tag
         run: bash .github/scripts/test-version-from-tag.sh
+
+      - name: Check the pinned OBS versions agree
+        run: perl .github/scripts/check-obs-versions.pl
+
+      # Both guards run in the release job against the real tree; here they are
+      # exercised against fixtures, so a wrong rule shows up before a tag does.
+      - name: Check the release guards
+        run: |
+          bash .github/scripts/test-check-hand-pass.sh
+          bash .github/scripts/test-check-obs-versions.sh

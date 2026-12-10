@@ -62,8 +62,13 @@ jobs:
       base: ${{ steps.tag.outputs.base }}
       pre_release: ${{ steps.tag.outputs.pre_release }}
     steps:
+      # Full history: the hand-pass gate compares the tested commit with the
+      # tag, and the default depth of 1 cannot resolve either. The other jobs
+      # build and do not need it.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
 
       # Before anything is built: a MasterAudioMix.* key that exists in only one
       # place ships as a raw key or a blank label, and catching that here costs
@@ -96,6 +101,18 @@ jobs:
           out=$(bash .github/scripts/version-from-tag.sh "$tag")
           printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
           echo "Releasing version $(printf '%s\n' "$out" | sed -n 's/^version=//p') from tag $tag"
+
+      # The one release step no job can do: a person has to load the DLL in OBS
+      # and move the fader. The pass is required, not remembered - a tag without
+      # its record, or with source changes after the commit the record names,
+      # stops here, before either platform is built.
+      #
+      # A dry run is exempt on purpose: it exists to produce the package that the
+      # pass is then done on.
+      - name: Require the Windows hand pass record
+        if: github.event_name == 'push'
+        shell: bash
+        run: bash .github/scripts/check-hand-pass.sh '${{ steps.tag.outputs.version }}'
 
   windows:
     name: Windows (MSVC, OBS SDK)
