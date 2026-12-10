@@ -1,0 +1,108 @@
+# CodeQL for the C and C++ sources.
+#
+# What the compiler and the tests cannot see: a length taken from the wrong
+# field, a buffer indexed with a value that can be negative, a memcpy that
+# copies one element too many. The sanitizer jobs only find what a test run
+# happens to execute - the ring buffer, the DSP edge cases and the timestamp
+# arithmetic have paths no unit test reaches. CodeQL reads those paths instead
+# of running them.
+#
+# The build is the Linux one from linux-plugin-build.yml: the same Ubuntu
+# libobs-dev package (OBS 30), the same CMake line, so the PulseAudio backend is
+# part of the analyzed code. CodeQL needs a real build for C/C++ - it observes
+# the compiler, and a source-only scan of C code misses the types it reasons
+# with. `build-mode: manual` plus the configure/build steps below is that build.
+#
+# One limit inherited from the Linux build: headers behind
+# LIBOBS_API_MAJOR_VER >= 33 (the monitoring API switch) are not compiled here,
+# so queries against those lines are not answered. The MSVC job compiles them.
+#
+# The workflow is not a required check on develop. It starts out as information:
+# a CodeQL result needs a reviewer who decides whether it is a real finding, and
+# a required check that fails on a false positive blocks every pull request.
+# Once it has run clean a few times, add "Analyze (C/C++)" to the required
+# checks in the develop ruleset.
+#
+# The two codeql-action steps are pinned by commit SHA like every other action
+# (see docs/RELEASE.md); Dependabot reads the `# v4.39.6` comments and proposes
+# the next release of the same major version.
+
+name: CodeQL
+
+on:
+  push:
+    branches: [develop]
+    paths-ignore: ['**.md']
+  pull_request:
+    branches: [develop]
+    paths-ignore: ['**.md']
+  # Weekly, so a new query pack or a changed OBS header is covered without a
+  # commit. Monday, like the dependency update.
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A pull request that is pushed to while an analysis runs does not need the old
+# result; cancel it instead of paying for both.
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (C/C++)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    permissions:
+      contents: read
+      # Upload of the SARIF result to the code scanning tab.
+      security-events: write
+      # Needed by the runner to read its own workflow data (CodeQL docs).
+      actions: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        with:
+          languages: c-cpp
+          build-mode: manual
+
+      # The same packages as linux-plugin-build.yml. libobs-dev brings the CMake
+      # config packages for OBS::libobs and OBS::obs-frontend-api; qt6-base-dev
+      # is for the dock, libpulse-dev for the backend that only Linux compiles.
+      - name: Install OBS SDK, PulseAudio and Qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build gcc g++ pkg-config \
+            libobs-dev libpulse-dev qt6-base-dev
+
+      # The same line as the Linux build, minus the flags that only exist to
+      # fail that job: -Werror and -Wl,--no-undefined are build checks, not
+      # analysis inputs, and a warning turned into an error would stop CodeQL
+      # before it sees the rest of the tree.
+      #
+      # Tests stay ON (the default): their fixtures index buffers and pass
+      # lengths the same way the plugin does, and the edge-case suite is where
+      # a broken bound shows up first.
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_PREFIX_PATH=/usr/lib/x86_64-linux-gnu/cmake
+
+      # The default target: the plugin module and the unit tests.
+      - name: Build
+        run: cmake --build build
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+        with:
+          category: "/language:c-cpp"

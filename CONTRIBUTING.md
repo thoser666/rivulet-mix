@@ -60,6 +60,11 @@ removed legacy-copy step fails the text checks.
 - Documentation is English (`README.md`, `docs/`), `INSTALL.md` is German.
   The OBS version statements have to agree; `check-docs.pl` enforces that.
 - A commit message says why the change is needed. The diff already says what.
+- CodeQL runs over the C and C++ sources (`.github/workflows/codeql.yml`) with
+  the Linux build as its build step. It is information, not a required check:
+  a result needs a person who decides whether it is real. The buffer and length
+  path - ring buffer, DSP edges, timestamp arithmetic - is what it is there
+  for, because no test reaches all of those paths.
 
 ## Releases
 

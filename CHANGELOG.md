@@ -24,6 +24,11 @@
 - **Architecture note.** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) maps the
   threads, the modules and the path of one audio block; the text checks fail
   when a module has no row in it.
+- **CodeQL for C and C++.** `.github/workflows/codeql.yml` analyzes the plugin
+  with the Linux build against `libobs-dev` as its build step, so the ring
+  buffer, the DSP edge cases and the timestamp arithmetic are read statically
+  as well - the sanitizer jobs only find what a test run executes. Weekly and
+  on every push, not yet a required check.
 
 ## 1.1.0 — 2026-12-10
 
