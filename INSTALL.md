@@ -140,6 +140,34 @@ Für Portable-OBS denselben Baum unter `<Portable-Root>\plugins\` anlegen.
 
 ---
 
+## Downloads prüfen
+
+Auf der Release-Seite liegen neben den Paketen `SHA256SUMS` und `LICENSE`. Alle
+fünf Dateien in einen Ordner legen, dann die Prüfsummen vergleichen:
+
+```bash
+# Linux
+sha256sum -c SHA256SUMS
+```
+
+```bash
+# Windows: Git Bash (ist bei Git für Windows dabei), im Download-Ordner
+sha256sum -c SHA256SUMS
+```
+
+Danach die Herkunft einer Datei:
+
+```bash
+gh attestation verify RivuletMix-<version>-Setup.exe --repo thoser666/rivulet-mix
+```
+
+`gh` ist die GitHub CLI (`winget install --id GitHub.cli` unter Windows,
+`sudo apt install gh` unter Debian/Ubuntu). Die Attestation bestätigt, dass
+genau diese Bytes im Release-Lauf dieses Repos gebaut wurden. Signiert sind die
+Pakete nicht.
+
+---
+
 ## Nach dem Start
 
 1. OBS starten.
