@@ -433,7 +433,7 @@ jobs:
           }
 
       # The notes list the checksums for a reader; this file is the same list
-      # for a program: put the four files in one directory and run
+      # for a program: put the five files in one directory and run
       # `sha256sum -c SHA256SUMS`. The licence text ships with the release, so
       # it is part of the list.
       - name: Write SHA256SUMS
@@ -473,6 +473,7 @@ jobs:
             "release/master-audio-mix-$version-windows-x64.zip"
             "release/master-audio-mix-$version-linux-x86_64.tar.gz"
             "release/SHA256SUMS"
+            "release/LICENSE"
           )
 
           # Pre-release tags (v1.1.0-rc1) stay marked as such.
