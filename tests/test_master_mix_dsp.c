@@ -365,6 +365,97 @@ static void test_apply_gain_survives_bad_arguments(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* Monitor volume: the playback order and the slider mapping               */
+/* ---------------------------------------------------------------------- */
+
+static void test_monitor_volume_follows_the_documented_order(void)
+{
+	/* The audio thread does: sum (meter snapshot) -> limiter -> clamp ->
+	 * level snapshot -> monitor volume -> playback. A hot mix therefore
+	 * reports a clipping meter and a limited bus, and turning the monitor
+	 * volume down changes the playback only, never the meter and never the
+	 * limiter's protection. */
+	const float t0[2] = {1.5f, -1.5f};
+	const float *mixes[1] = {t0};
+	float bus[2];
+	float pre = 0.0f, post = 0.0f;
+	struct master_mix_limiter limiter;
+
+	master_mix_dsp_sum(bus, mixes, 1, 1, 2, 1.0f, &pre, &post);
+	CHECK_NEAR(pre, 1.5f, 1e-6);   /* the real mix, for the clip light */
+	CHECK_NEAR(bus[0], 1.5f, 1e-6); /* unclamped, so the limiter sees it */
+
+	master_mix_limiter_init(&limiter, 0.5f, 100.0f, 48000);
+	master_mix_limiter_process(&limiter, bus, 1, 2);
+	master_mix_dsp_clamp(bus, 1, 2);
+	/* Instant attack: the first frame lands exactly on the threshold.
+	 * The second one releases a hair (0.02 %), which is the one-pole
+	 * release and not a leak past the threshold. */
+	CHECK_NEAR(bus[0], 0.5f, 1e-6);
+	CHECK(fabsf(bus[1]) > 0.5f && fabsf(bus[1]) < 0.5005f);
+
+	const float metered = master_mix_dsp_peak(bus, 1, 2);
+	CHECK(metered < 0.5005f); /* the limiter held the hot mix */
+
+	/* Half monitor volume: the playback halves, the snapshot does not
+	 * change, and the playback can never be louder than the metered bus. */
+	master_mix_dsp_apply_gain(bus, 1, 2, 0.5f);
+	CHECK_NEAR(bus[0], 0.25f, 1e-6);
+	CHECK_NEAR(fabsf(bus[1]), metered * 0.5f, 1e-6);
+	CHECK(master_mix_dsp_peak(bus, 1, 2) <= metered);
+}
+
+static void test_monitor_gain_from_percent(void)
+{
+	/* The two ends of the slider, and the range clamp that keeps a
+	 * persisted or dragged-out value from becoming a boost. */
+	CHECK_NEAR(master_mix_dsp_monitor_gain_from_percent(0), 0.0f, 1e-6);
+	CHECK_NEAR(master_mix_dsp_monitor_gain_from_percent(50), 0.5f, 1e-6);
+	CHECK_NEAR(master_mix_dsp_monitor_gain_from_percent(100), 1.0f, 1e-6);
+	CHECK_NEAR(master_mix_dsp_monitor_gain_from_percent(-40), 0.0f, 1e-6);
+	CHECK_NEAR(master_mix_dsp_monitor_gain_from_percent(250), 1.0f, 1e-6);
+}
+
+static void test_monitor_gain_from_percent_is_monotonic(void)
+{
+	/* Every step of the slider has to be audible: no dead zone at the
+	 * bottom, no gap, and never more than the mastered bus. */
+	float last = -1.0f;
+	for (int percent = 0; percent <= 100; percent += 10) {
+		const float gain =
+			master_mix_dsp_monitor_gain_from_percent(percent);
+		CHECK(gain > last);
+		CHECK(gain >= 0.0f && gain <= 1.0f);
+		last = gain;
+	}
+}
+
+static void test_monitor_gain_from_percent_end_to_end(void)
+{
+	const float original[4] = {0.75f, -0.5f, 0.25f, -0.125f};
+	float bus[4];
+
+	/* 100 % is the bus itself, byte for byte. */
+	memcpy(bus, original, sizeof(bus));
+	master_mix_dsp_apply_gain(bus, 1, 4,
+				  master_mix_dsp_monitor_gain_from_percent(100));
+	CHECK(memcmp(bus, original, sizeof(bus)) == 0);
+
+	/* 50 % is exactly half. */
+	master_mix_dsp_apply_gain(bus, 1, 4,
+				  master_mix_dsp_monitor_gain_from_percent(50));
+	CHECK_NEAR(bus[0], 0.375f, 1e-6);
+	CHECK_NEAR(bus[3], -0.0625f, 1e-6);
+
+	/* 0 % is silence, not a tiny rest that would still reach the
+	 * headphones. */
+	master_mix_dsp_apply_gain(bus, 1, 4,
+				  master_mix_dsp_monitor_gain_from_percent(0));
+	CHECK(bus[0] == 0.0f && bus[1] == 0.0f && bus[2] == 0.0f &&
+	      bus[3] == 0.0f);
+}
+
+/* ---------------------------------------------------------------------- */
 
 int main(void)
 {
@@ -387,6 +478,10 @@ int main(void)
 	test_limiter_survives_bad_arguments();
 	test_apply_gain_scales_in_place();
 	test_apply_gain_survives_bad_arguments();
+	test_monitor_volume_follows_the_documented_order();
+	test_monitor_gain_from_percent();
+	test_monitor_gain_from_percent_is_monotonic();
+	test_monitor_gain_from_percent_end_to_end();
 
 	printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;

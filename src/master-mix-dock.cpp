@@ -41,6 +41,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "master-mix-dsp.h"
 #include "master-mix.h"
 
 /* Meter widget */
@@ -459,7 +460,8 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		});
 	connect(m_monitorSlider, &QSlider::valueChanged, this,
 		[this](int value) {
-			master_mix_set_monitor_gain(value / 100.0f);
+			master_mix_set_monitor_gain(
+				master_mix_dsp_monitor_gain_from_percent(value));
 			m_monitorValueLabel->setText(
 				QStringLiteral("%1%").arg(value));
 			scheduleSave();

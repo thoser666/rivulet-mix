@@ -112,6 +112,15 @@ void master_mix_dsp_apply_gain(float *bus, int channels, size_t frames,
 		bus[i] *= gain;
 }
 
+float master_mix_dsp_monitor_gain_from_percent(int percent)
+{
+	if (percent < 0)
+		percent = 0;
+	else if (percent > 100)
+		percent = 100;
+	return (float)percent / 100.0f;
+}
+
 float master_mix_dsp_peak(const float *bus, int channels, size_t frames)
 {
 	float peak = 0.0f;
