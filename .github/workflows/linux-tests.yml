@@ -112,3 +112,15 @@ jobs:
         run: |
           bash .github/scripts/test-check-hand-pass.sh
           bash .github/scripts/test-check-obs-versions.sh
+
+      # The issue forms are YAML GitHub parses on its own: a broken one is not
+      # offered at all, and the bug form has to keep its SECURITY.md pointer.
+      - name: Check the issue forms
+        run: perl .github/scripts/check-issue-forms.pl
+
+      # check-docs.pl also compares docs/ARCHITECTURE.md with src/ and the
+      # installer checklist with the .iss; both rot silently without a test.
+      - name: Check the docs checks
+        run: |
+          bash .github/scripts/test-check-docs.sh
+          bash .github/scripts/test-check-issue-forms.sh

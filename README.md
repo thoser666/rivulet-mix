@@ -68,6 +68,10 @@ regardless.
 
 ## How it works
 
+The inside - threads, modules, the path of one audio block and the invariants
+that cost a bug when broken - is mapped in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ```
 6 output track mixes (48 kHz, float)
         │  obs_add_raw_audio_callback(0..5)
@@ -283,7 +287,9 @@ After a restart you will find **Docks → Master Audio Mix** in OBS. Tick
 Attach the log: it names the plugin version, the audio format and every device
 the plugin opened, and that is what a report is about. Use the
 [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml), or write the same
-facts by hand.
+facts by hand. For a feature or a question, use the
+[feature form](.github/ISSUE_TEMPLATE/feature_request.yml) - it asks for no log,
+because there is none to attach.
 
 **A security problem is not a bug report.** If OBS can be made to crash on
 purpose, the audio output can be corrupted, or the installer or the release

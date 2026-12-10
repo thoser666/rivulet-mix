@@ -13,6 +13,17 @@
   `$Pinned*` constants and the parameter defaults in
   `build-windows-msvc.ps1` have to agree; a half-done version bump now fails a
   text check instead of the next tag.
+- **Installer check.** [docs/INSTALLER-CHECK.md](docs/INSTALLER-CHECK.md) tests
+  the package around the DLL: fresh install, upgrade, the legacy
+  `obs-plugins\64bit` copy, uninstall and the portable zip. The text checks
+  fail when the installer stops removing that copy while the checklist still
+  claims it does.
+- **Feature form.** `.github/ISSUE_TEMPLATE/feature_request.yml` for ideas and
+  questions, which have no log to attach. `check-issue-forms.pl` keeps both
+  forms valid and keeps the security pointer in the bug form.
+- **Architecture note.** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) maps the
+  threads, the modules and the path of one audio block; the text checks fail
+  when a module has no row in it.
 
 ## 1.1.0 — 2026-12-10
 

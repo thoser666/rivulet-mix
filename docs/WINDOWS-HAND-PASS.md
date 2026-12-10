@@ -4,6 +4,9 @@ CI compiles the DLL for Windows but never loads it in OBS, so this is the check
 that only a machine with OBS and real audio output can do. Do it on Windows with
 OBS 33 and the package the release will publish, once per release.
 
+The package around the DLL - what the installer writes, removes and leaves
+behind - is [INSTALLER-CHECK.md](INSTALLER-CHECK.md).
+
 Write down what you used - plugin version, OBS version, audio device - and the
 result of each step. A failed step stops the release: note what you saw, attach
 the log, fix first, then start the pass again.
