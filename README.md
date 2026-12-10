@@ -591,6 +591,13 @@ the plugin has no macOS support (the output backend there is the null backend),
 so no file is published for it. Only tags publish; the branch jobs just upload
 a workflow artifact.
 
+Each release also carries `master-audio-mix-<version>.cdx.json`, a CycloneDX
+SBOM written by `.github/scripts/write-sbom.ps1` from the versions the job was
+given: the obs-studio SDK and the obs-deps release (Qt 6, FFmpeg and SIMDe are
+inside it), plus the SHA-256 of every released file. It is listed in
+`SHA256SUMS` and covered by the attestation like the other files. It records
+what the build used; it does not scan the DLL's imports.
+
 The release text is not the commit list: `.github/release-notes-template.md`
 holds what every version shares (downloads table, requirements, install steps,
 notes), and the job fills in the version, the SHA-256 checksums of the three

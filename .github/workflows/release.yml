@@ -378,6 +378,24 @@ jobs:
           name: linux-release
           path: release
 
+      # An SBOM answers one question: a CVE was published for a library this
+      # module uses - is this release affected? It therefore names the build
+      # inputs (the OBS SDK version and the obs-deps release, which carries
+      # Qt 6, FFmpeg and SIMDe) and the SHA-256 of every file below. Written
+      # before SHA256SUMS so that file can list it too; it cannot list itself.
+      - name: Write the CycloneDX SBOM
+        shell: pwsh
+        run: |
+          $version = "${{ needs.version.outputs.version }}"
+          .github/scripts/write-sbom.ps1 `
+            -Version $version `
+            -Tag '${{ github.ref_name }}' `
+            -Commit '${{ github.sha }}' `
+            -ObsStudio $env:OBS_STUDIO_VERSION `
+            -ObsDeps $env:OBS_DEPS_VERSION `
+            -ReleaseDir release `
+            -Out "release/master-audio-mix-$version.cdx.json"
+
       # The release body comes from .github/release-notes-template.md (downloads,
       # requirements, install, notes) filled with the tag's CHANGELOG section and
       # the checksums of the files that were just built - not from the commit
@@ -420,6 +438,7 @@ jobs:
           $zip = "release/master-audio-mix-$version-windows-x64.zip"
           $setup = "release/RivuletMix-$version-Setup.exe"
           $tarball = "release/master-audio-mix-$version-linux-x86_64.tar.gz"
+          $sbom = "release/master-audio-mix-$version.cdx.json"
           $notes = (Get-Content -Path .github/release-notes-template.md -Raw).
             Replace('{{VERSION}}', $version).
             Replace('{{TAG}}', $tag).
@@ -427,7 +446,8 @@ jobs:
             Replace('{{SHA256_SETUP}}', (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_ZIP}}', (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_LINUX}}', (Get-FileHash -Path $tarball -Algorithm SHA256).Hash.ToLowerInvariant()).
-            Replace('{{SHA256_LICENSE}}', (Get-FileHash -Path 'LICENSE' -Algorithm SHA256).Hash.ToLowerInvariant())
+            Replace('{{SHA256_LICENSE}}', (Get-FileHash -Path 'LICENSE' -Algorithm SHA256).Hash.ToLowerInvariant()).
+            Replace('{{SHA256_SBOM}}', (Get-FileHash -Path $sbom -Algorithm SHA256).Hash.ToLowerInvariant())
 
           # One line ending for the whole body (the template and the changelog
           # section do not have to agree), no BOM: gh sends the file as is.
@@ -447,6 +467,7 @@ jobs:
             "release\RivuletMix-$version-Setup.exe"
             "release\master-audio-mix-$version-windows-x64.zip"
             "release\master-audio-mix-$version-linux-x86_64.tar.gz"
+            "release/master-audio-mix-$version.cdx.json"
           )
           Get-ChildItem release
           foreach ($file in $files) {
@@ -455,9 +476,9 @@ jobs:
           }
 
       # The notes list the checksums for a reader; this file is the same list
-      # for a program: put the five files in one directory and run
+      # for a program: put the six files in one directory and run
       # `sha256sum -c SHA256SUMS`. The licence text ships with the release, so
-      # it is part of the list.
+      # it is part of the list, and so is the SBOM.
       - name: Write SHA256SUMS
         shell: bash
         run: |
@@ -465,6 +486,7 @@ jobs:
           cd release
           cp ../LICENSE LICENSE
           sha256sum LICENSE \
+            "master-audio-mix-$version.cdx.json" \
             "RivuletMix-$version-Setup.exe" \
             "master-audio-mix-$version-linux-x86_64.tar.gz" \
             "master-audio-mix-$version-windows-x64.zip" > SHA256SUMS
@@ -496,6 +518,7 @@ jobs:
             "release/RivuletMix-$version-Setup.exe"
             "release/master-audio-mix-$version-windows-x64.zip"
             "release/master-audio-mix-$version-linux-x86_64.tar.gz"
+            "release/master-audio-mix-$version.cdx.json"
             "release/SHA256SUMS"
             "release/LICENSE"
           )

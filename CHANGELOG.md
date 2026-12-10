@@ -17,6 +17,11 @@
   `gh attestation verify <file> --repo thoser666/rivulet-mix` shows that this
   build came out of this repository's release run and was not repacked or
   rebuilt by someone else. The packages themselves stay unsigned.
+- **SBOM.** Every release carries `master-audio-mix-<version>.cdx.json`, a
+  CycloneDX software bill of materials: the OBS SDK version and the obs-deps
+  release the module is built against (Qt 6, FFmpeg and SIMDe ship inside
+  that release), plus the SHA-256 of every file. When a CVE is published for
+  one of those libraries, this says which release to look at.
 
 ### Fixed
 
