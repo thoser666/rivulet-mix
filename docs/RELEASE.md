@@ -95,6 +95,8 @@ Three of these cannot be automated, so they are written down here:
   indicator stay where they were. The percentage mapping is unit-tested;
   the level in your ears is not.
 
+Run the dry run below before the tag, so the workflow itself is known to work.
+
 Then, from `develop`:
 
 ```bash
@@ -107,6 +109,40 @@ The tag starts `release.yml`: it builds both platforms, writes
 makes it a pre-release. A release tag cannot be moved or deleted
 afterwards, and the release is public the moment the job finishes - so the
 hand pass comes first.
+
+## Try the release without a tag (dry run)
+
+A published tag cannot be taken back: an immutable release locks the tag name
+for good, so a typo costs that version number. Run the workflow by hand first.
+It builds both platforms, writes `SHA256SUMS`, attests the files and stops
+before the release - no release, no tag, no tag name used up.
+
+No rule has to be opened for this. The tag ruleset guards tags, and a dry run
+creates none.
+
+GitHub UI: **Actions -> Release -> Run workflow**, choose the branch (normally
+`develop`), enter the version and start. From the command line:
+
+```bash
+gh workflow run Release --ref develop -f version=1.1.0
+gh run list --workflow Release --limit 1
+gh run watch <run-id>
+```
+
+- `version` is what lands in the file names and in `data/manifest.json`. The
+  release notes come from the `## <version>` section of `CHANGELOG.md`; a
+  version without a section stops the run, exactly as a real tag would.
+- The step *Create the GitHub release* is skipped. Everything before it runs,
+  the attestation included, so a broken workflow file or a missing licence
+  shows up here instead of on the first real tag.
+- The packages stay as workflow artifacts (`windows-release`,
+  `linux-release`) and expire after the repository's retention period.
+- To check the attestation of a dry run, download the artifact and run
+  `gh attestation verify <file> --repo thoser666/rivulet-mix`. The builder
+  then names the branch (`release.yml@refs/heads/develop`), not a tag.
+
+What a dry run does not cover: the release page, the published notes and the
+immutable-release rules. Those run for the first time with the first real tag.
 
 ## Emergency: turn the rule off
 
