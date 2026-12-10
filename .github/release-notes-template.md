@@ -8,7 +8,8 @@ Windows and Linux x86_64 builds; macOS is not supported.
 | `RivuletMix-{{VERSION}}-Setup.exe` | Windows | Installer for OBS 33. Installs to `C:\ProgramData\obs-studio\plugins\master-audio-mix` and needs administrator rights. |
 | `master-audio-mix-{{VERSION}}-windows-x64.zip` | Windows | Portable plugin folder. Unzip so that `plugins\master-audio-mix\` contains `master-audio-mix.dll`, `LICENSE` and `data\`. |
 | `master-audio-mix-{{VERSION}}-linux-x86_64.tar.gz` | Linux | Plugin folder for `~/.local/share/obs-studio/plugins/`. Built against OBS 33 and run in a headless OBS before publishing. |
-| `SHA256SUMS` | all | SHA-256 of the three packages and of `LICENSE`. Put all five files in one directory and run `sha256sum -c SHA256SUMS`. |
+| `master-audio-mix-{{VERSION}}.cdx.json` | all | CycloneDX SBOM: the OBS SDK and obs-deps release this build uses, plus the SHA-256 of every file here. That is what to read when a CVE is published for a library OBS ships. |
+| `SHA256SUMS` | all | SHA-256 of the three packages, the SBOM and `LICENSE`. Put all six files in one directory and run `sha256sum -c SHA256SUMS`. |
 
 ### Requirements
 
@@ -80,6 +81,9 @@ SHA-256  master-audio-mix-{{VERSION}}-linux-x86_64.tar.gz
 
 SHA-256  LICENSE
 {{SHA256_LICENSE}}
+
+SHA-256  master-audio-mix-{{VERSION}}.cdx.json
+{{SHA256_SBOM}}
 ```
 
 Full changelog: [CHANGELOG.md](https://github.com/thoser666/rivulet-mix/blob/{{TAG}}/CHANGELOG.md)
