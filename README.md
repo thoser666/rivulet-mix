@@ -502,8 +502,10 @@ against exactly the OBS that then loads it in the headless test, and the
 compiled on Linux too instead of only by the Windows job. The hosted CI keeps
 using Ubuntu's OBS 30 on purpose: it is the oldest OBS the module still compiles
 and runs against (the audio monitoring is compiled out below 33), so the two
-together cover the whole range a release can land in. The base image rolls, so
-the entrypoint prints the SDK version it found.
+together cover the whole range a release can land in. The base image is pinned
+by tag and digest in `docker/Dockerfile`, so a rebuild starts from the same
+filesystem; `pacman -Syu` in the image still takes the packages the Arch
+mirrors have that day, so the entrypoint prints the SDK version it found.
 
 | Step | What runs |
 | --- | --- |
