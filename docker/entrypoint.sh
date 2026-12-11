@@ -62,8 +62,10 @@ if [ -z "$cmake_prefix" ]; then
 	exit 2
 fi
 
-# Prints which OBS the plugin is compiled against - the image is rolling, so
-# this is the one line that says what a green run actually means.
+# Prints which OBS the plugin is compiled against - the base image is pinned
+# in docker/Dockerfile, but pacman takes the packages the Arch mirrors have on
+# the day of the build, so this is the one line that says what a green run
+# actually means.
 obs_version=$(sed -n 's/^set(PACKAGE_VERSION "\(.*\)")/\1/p' \
 	"$cmake_prefix/libobs/libobsConfigVersion.cmake" 2>/dev/null | head -n 1)
 echo "== OBS SDK ${obs_version:-unknown} (CMake packages in $cmake_prefix)"
