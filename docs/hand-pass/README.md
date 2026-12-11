@@ -48,8 +48,13 @@ rules on real history and fail when the gate does not reject.
   that names that tag's commit, then the real changes between that tag and the
   branch have to make the gate reject the tag. `v1.1.0` is no use here: nothing
   in the binaries changed after it, and the job says so instead of rejecting.
+- `accept-record` also uses `tag` (`v1.1.0` by default). It commits a record
+  that names that tag's commit; nothing in the binaries changed since, so the
+  gate has to accept it. A gate that rejects every tag would be as bad as one
+  that accepts every tag. Once a source change lands after that tag, the job
+  stops and points at a newer tag.
 
-Both jobs run the script from the branch, not from the tag.
+All jobs run the script from the branch, not from the tag.
 
 ## What is not required
 
