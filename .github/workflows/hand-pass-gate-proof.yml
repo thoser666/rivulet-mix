@@ -1,0 +1,113 @@
+# Proves the hand-pass gate on a real tag, on purpose, through the rejection.
+#
+# check-hand-pass.sh is tested against fixtures in linux-tests.yml, but its real
+# path - a tag without a record - only runs when the first tag is pushed, and a
+# mistake there costs a release. This job runs the script on the tree of a tag
+# that has no record and fails when the gate does not reject it.
+#
+# The tag is older than the gate: v1.1.0 has no .github/scripts/check-hand-pass.sh
+# in its tree. So the job does not run the tag's copy of the script - it checks
+# the branch out with full history, adds the tag as a second worktree, and runs
+# the current script with --repo pointed at that worktree. That is the same
+# script the release job runs, against a real published tag.
+#
+# It is manual and expects a rejection: run it on a tag that is published but
+# has no docs/hand-pass/<version>.md. On a tag that has a record the job fails,
+# which is not a bug - pick such a tag only when you want to see the other side.
+#
+# v1.1.0 was published before the gate existed and has no record, so it is the
+# default.
+
+name: Hand Pass Gate Proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Published tag without a hand pass record, for example v1.1.0'
+        required: true
+        default: 'v1.1.0'
+
+permissions:
+  contents: read
+
+jobs:
+  reject:
+    name: Gate rejects ${{ inputs.tag }}
+    runs-on: ubuntu-24.04
+    steps:
+      # Full history and all tags: the gate needs the record's commit, and the
+      # tag worktree below is cut from this clone. The release job checks out
+      # this way for the same reason.
+      - name: Checkout the branch with full history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag and cut its worktree
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version=${TAG#v}
+
+          if [ "$(git rev-parse --is-shallow-repository)" != "false" ]; then
+            echo "::error::This checkout has no full history, so the gate cannot be proven here."
+            exit 1
+          fi
+          # fetch-depth: 0 brings the tags along, but the job does not depend
+          # on that: fetch the one tag it needs when it is missing.
+          if ! git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null; then
+            git fetch -q --tags origin "refs/tags/$TAG:refs/tags/$TAG" || true
+          fi
+          if ! git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null; then
+            echo "::error::The tag $TAG is not in this clone. Check the tag name."
+            exit 1
+          fi
+          echo "script: $(git rev-parse HEAD) (this branch)"
+          echo "tag:    $(git rev-parse "refs/tags/$TAG^{commit}")"
+
+          # The job proves a rejection, so the input must be a tag without a
+          # record; otherwise the run would blame the gate for the input.
+          if git cat-file -e "refs/tags/$TAG:docs/hand-pass/$version.md" 2>/dev/null; then
+            echo "::error::$TAG has docs/hand-pass/$version.md, so the gate can accept it. This job needs a tag without a record."
+            exit 1
+          fi
+
+          rm -rf "$RUNNER_TEMP/tag-$version"
+          git worktree add --detach "$RUNNER_TEMP/tag-$version" "refs/tags/$TAG"
+          echo "worktree HEAD: $(git -C "$RUNNER_TEMP/tag-$version" rev-parse HEAD)"
+          if [ "$(git -C "$RUNNER_TEMP/tag-$version" rev-parse HEAD)" != "$(git rev-parse "refs/tags/$TAG^{commit}")" ]; then
+            echo "::error::The worktree is not at $TAG, so the gate would check another commit."
+            exit 1
+          fi
+
+      # Exit 1 with an ::error:: line is the contract the release job relies on;
+      # exit 2 (wrong call) or a crash is not a rejection.
+      - name: The gate must reject the tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -uo pipefail
+          version=${TAG#v}
+
+          status=0
+          output=$(bash .github/scripts/check-hand-pass.sh "$version" --repo "$RUNNER_TEMP/tag-$version" 2>&1) || status=$?
+          printf '%s\n' "$output"
+
+          if [ "$status" -eq 0 ]; then
+            echo "::error::The gate accepted $TAG. This job proves a rejection and expects a tag without a record."
+            exit 1
+          fi
+          if [ "$status" -ne 1 ]; then
+            echo "::error::The gate stopped with exit $status, not 1. Exit 2 is a wrong call and a crash is not a rejection, so the real path is not proven."
+            exit 1
+          fi
+          if ! printf '%s' "$output" | grep -qF "No Windows hand pass recorded for $version"; then
+            echo "::error::The gate rejected $TAG, but not for the missing record. The message above is the reason; the release job would report a different problem."
+            exit 1
+          fi
+
+          echo "::notice::The gate rejected $TAG for the missing record, exit 1, on a full clone. The release path is proven."
