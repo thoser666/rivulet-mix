@@ -34,6 +34,15 @@ The check also refuses a tag when `src/`, `CMakeLists.txt` or `data/` changed
 after the commit named here: the tested DLL would then not be the shipped one.
 A docs-only commit after the pass is fine.
 
+## Proving the gate
+
+Run the "Hand Pass Gate Proof" workflow by hand with a tag that has no record,
+`v1.1.0` by default. The tag is older than the gate, so the job checks out the
+branch with full history, adds the tag as a second worktree and runs the current
+`check-hand-pass.sh` against it. The job fails unless the script exits 1 for the
+missing record, so the path the release job takes is seen on a real tag and not
+only in the fixtures.
+
 ## What is not required
 
 `1.1.0` was published before the gate existed and has no record. From the next
