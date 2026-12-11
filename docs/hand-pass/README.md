@@ -36,12 +36,20 @@ A docs-only commit after the pass is fine.
 
 ## Proving the gate
 
-Run the "Hand Pass Gate Proof" workflow by hand with a tag that has no record,
-`v1.1.0` by default. The tag is older than the gate, so the job checks out the
-branch with full history, adds the tag as a second worktree and runs the current
-`check-hand-pass.sh` against it. The job fails unless the script exits 1 for the
-missing record, so the path the release job takes is seen on a real tag and not
-only in the fixtures.
+Run the "Hand Pass Gate Proof" workflow by hand. Its two jobs prove the two
+rules on real history and fail when the gate does not reject.
+
+- `reject` uses `tag` (`v1.1.0` by default), a published tag without a record.
+  The tag is older than the gate, so the job checks out the branch with full
+  history, adds the tag as a second worktree and runs the current
+  `check-hand-pass.sh` against it. The script has to exit 1 for the missing
+  record.
+- `older-record` uses `tested_tag` (`v1.0.0` by default). It commits a record
+  that names that tag's commit, then the real changes between that tag and the
+  branch have to make the gate reject the tag. `v1.1.0` is no use here: nothing
+  in the binaries changed after it, and the job says so instead of rejecting.
+
+Both jobs run the script from the branch, not from the tag.
 
 ## What is not required
 
