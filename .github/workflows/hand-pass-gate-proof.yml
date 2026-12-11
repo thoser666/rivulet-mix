@@ -1,9 +1,9 @@
-# Proves both rejection paths of the hand-pass gate on real history.
+# Proves the rules of the hand-pass gate on real history.
 #
 # check-hand-pass.sh is tested against fixtures in linux-tests.yml, but its real
 # rules only run when a tag is pushed, and a mistake there costs a release. This
 # workflow runs the script against real repository history and fails when it
-# does not reject. Two jobs, one per rule:
+# gives the wrong answer. Three jobs:
 #
 #   reject        a tag without a record. Its tree is taken from a published tag
 #                 (v1.1.0 by default) in a second worktree.
@@ -12,6 +12,12 @@
 #                 commit; the changes that came after it are the real commits
 #                 between that tag and this branch. v1.1.0 cannot be used here:
 #                 nothing in the binaries changed after it.
+#   accept-record a record that is still valid. It names the tag's commit, and
+#                 the gate has to accept it, because nothing in the binaries
+#                 changed since. This is the other half of a release blocker: a
+#                 gate that rejects everything would stop every tag too. The job
+#                 stops with a message once a change in the binaries lands after
+#                 that tag; the tested commit then has to move to a newer tag.
 #
 # The tag is older than the gate: v1.1.0 has no .github/scripts/check-hand-pass.sh
 # in its tree. So the jobs do not run the tag's copy of the script - they check
@@ -227,3 +233,83 @@ jobs:
           fi
 
           echo "::notice::The gate rejected $VERSION: the record names $TESTED, and the binaries changed after it. The second release path is proven."
+
+  accept-record:
+    name: Gate accepts a record at ${{ inputs.tag }}'s commit
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout the branch with full history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Record a hand pass at the tag's commit
+        id: case
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version=${TAG#v}-accept
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+          if [ "$(git rev-parse --is-shallow-repository)" != "false" ]; then
+            echo "::error::This checkout has no full history, so the gate cannot be proven here."
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null; then
+            git fetch -q --tags origin "refs/tags/$TAG:refs/tags/$TAG" || true
+          fi
+          if ! git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null; then
+            echo "::error::The tag $TAG is not in this clone. Check the tag name."
+            exit 1
+          fi
+          tested=$(git rev-parse "refs/tags/$TAG^{commit}")
+          echo "tested=$tested" >> "$GITHUB_OUTPUT"
+          echo "tested: $tested ($TAG)"
+          echo "head:   $(git rev-parse HEAD)"
+
+          # The gate has to accept, so nothing in the binaries may have changed
+          # since the tested commit. When a source change lands after this tag,
+          # the job says so instead of failing the gate for a correct rejection.
+          changed=$(git diff --name-only "$tested..HEAD" -- src CMakeLists.txt cmake data installer)
+          if [ -n "$changed" ]; then
+            echo "The binaries changed since $TAG:"
+            printf '  %s\n' $changed
+            echo "::error::A record at $TAG's commit is correctly rejected now, so this job cannot prove the accept path. Point it at a newer release tag, or wait for one."
+            exit 1
+          fi
+
+          git config user.name 'Hand Pass Gate Proof'
+          git config user.email 'noreply@example.invalid'
+          mkdir -p docs/hand-pass
+          printf '# %s - Windows hand pass\n\n- Commit tested: %s\n' "$version" "$tested" \
+            > "docs/hand-pass/$version.md"
+          git add "docs/hand-pass/$version.md"
+          git commit -qm "Proof: record a hand pass for $version at $tested"
+          git tag "proof/$version"
+          echo "proof tag: proof/$version at $(git rev-parse HEAD)"
+
+      # The gate has to say that the record is valid. A rejection is a real
+      # failure here: a gate that never accepts stops every future tag.
+      - name: The gate must accept the record
+        shell: bash
+        env:
+          VERSION: ${{ steps.case.outputs.version }}
+          TESTED: ${{ steps.case.outputs.tested }}
+        run: |
+          set -uo pipefail
+          status=0
+          output=$(bash .github/scripts/check-hand-pass.sh "$VERSION" 2>&1) || status=$?
+          printf '%s\n' "$output"
+
+          if [ "$status" -ne 0 ]; then
+            echo "::error::The gate rejected a valid record (exit $status). A tag with this record would fail the release job."
+            exit 1
+          fi
+          if ! printf '%s' "$output" | grep -qF "Hand pass recorded for $VERSION: tested at $TESTED"; then
+            echo "::error::The gate accepted, but the message does not name the record and the tested commit. The message above is the reason."
+            exit 1
+          fi
+
+          echo "::notice::The gate accepted $VERSION: the record names $TESTED, and no binary changed since. All three paths are proven."
