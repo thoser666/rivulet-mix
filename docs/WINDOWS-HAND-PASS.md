@@ -47,7 +47,9 @@ the device and the failure in its `[Master Audio Mix]` lines.
 
 Commit `docs/hand-pass/<version>.md` before the tag, with the date, the OBS
 version, the device, the package and the commit that was tested, and one line
-per step. [hand-pass/README.md](hand-pass/README.md) has the format to copy.
+per step. [hand-pass/README.md](hand-pass/README.md) has the step-by-step
+checklist (what to start, what to hear, which commit to enter) and the format to
+copy.
 
 The release job reads that file. Without it, or when `src/`, `CMakeLists.txt` or
 `data/` changed after the commit it names, the tag fails before anything is

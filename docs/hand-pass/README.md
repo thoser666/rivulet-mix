@@ -5,6 +5,67 @@ before the tag. The release job requires it: see
 [WINDOWS-HAND-PASS.md](../WINDOWS-HAND-PASS.md) for the steps it records and
 [check-hand-pass.sh](../../.github/scripts/check-hand-pass.sh) for the rule.
 
+## The checklist
+
+Work it top to bottom once per release. Each line says what to start, what to
+hear, or what to write down.
+
+1. **Install the package.** Right-click `RivuletMix-<version>-Setup.exe`, *Run as
+   administrator*. Write down the version from the file name.
+2. **Close every other audio app** that could hold the headset.
+3. **Start OBS.** Open **Help -> Log Files -> View Current Log** and keep it
+   open; you will read from it.
+4. **Open the dock:** **Docks -> Master Audio Mix**.
+5. **Play one source** you can hear: a microphone or a music file, routed to a
+   track the headset plays.
+6. **Choose one listen path:** the **Output Device** combo (your headset) or
+   **Monitor Master Bus**. Never both - that plays the master twice and you will
+   hear an echo.
+7. **Load.** In the log: `[Master Audio Mix] <version>` and `loaded successfully`,
+   and no `Failed to load module`. You hear the source.
+8. **Meter.** Move the master fader 0 % -> 100 % -> back. You hear the level
+   follow, and the meter peak falls back after a moment. Tracks 1-6 move too.
+9. **Mute.** Click **Mute** while it plays: silence, meter at zero. Click again:
+   sound back. Restart OBS: still muted.
+10. **Limiter.** Fader to 150 % and the source up until it is hot. Tick
+    **Limiter**: the sound stays clean (no crackle) and the dock shows
+    `Limiter -<n> dB`. Untick: the label goes away.
+11. **Unplug.** Pull the headset while it plays: sound stops, the status line
+    names the device, the combo keeps it. Plug it back: you hear it again
+    within a few seconds, without selecting it again.
+12. **Switch.** Pick another output device: the sound moves at once, no error.
+13. **Get the commit.** In the folder the package was built from:
+
+    ```bash
+    git log -1 --format=%H
+    ```
+
+    That full hash is what goes into `- Commit tested:`. For a dry-run package
+    from `release.yml`, use the `github.sha` the run printed - the commit you
+    dispatched from.
+14. **Write the record.** Copy the template below into
+    `docs/hand-pass/<version>.md` and fill in every line: date, OBS version,
+    Windows version, device, package, commit, and one row per step. Use `ok` or
+    `failed` - nothing else.
+15. **Check it before the tag:**
+
+    ```bash
+    bash .github/scripts/check-hand-pass.sh <version>
+    ```
+
+    It has to print `Hand pass recorded for <version>: tested at <sha>, no source
+    change since.` If it names changed files, the record names an older commit -
+    do the pass again on the new package.
+16. **After the pass:** docs commits only. Any change under `src/`,
+    `CMakeLists.txt`, `cmake/`, `data/` or `installer/` makes the record stale
+    and the tag fails.
+
+If a step fails: stop, write down the step number, the status line text and the
+log lines, and do not tag. Repeat the whole pass after the fix - one failed step
+makes the pass invalid, not just that row.
+
+## The record
+
 Copy this into `docs/hand-pass/<version>.md` and fill it in. Keep the
 `- Commit tested:` line exactly as it is - the check reads it.
 
