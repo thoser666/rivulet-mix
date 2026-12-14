@@ -143,6 +143,27 @@ if(MASTER_MIX_BUILD_TESTS)
     src/master-mix-device.c
     tests/test_master_mix_device.c
   )
+
+  # Not a suite of the plugin: a tool that measures a recording. It reports a
+  # late copy of the audio (the monitor path feeding the mix twice) at its lag
+  # and strength, so reverb is a number instead of an impression. Its self-test
+  # generates its own signals and WAV files, so it needs no recording and no
+  # OBS - a real one is scanned by hand: echo-scan recording.wav.
+  add_executable(echo-scan tests/echo-scan.c)
+  set_target_properties(echo-scan PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+  )
+  if(MSVC)
+    target_compile_options(echo-scan PRIVATE /W4 /WX)
+  else()
+    target_compile_options(echo-scan PRIVATE -Wall -Wextra)
+    if(MASTER_MIX_TESTS_WERROR)
+      target_compile_options(echo-scan PRIVATE -Werror)
+    endif()
+    target_link_libraries(echo-scan PRIVATE m)
+  endif()
+  add_test(NAME master-mix-echo-tests COMMAND echo-scan --selftest)
 endif()
 
 # ---------------------------------------------------------------------------
