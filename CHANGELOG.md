@@ -30,6 +30,16 @@
   as well - the sanitizer jobs only find what a test run executes. Weekly and
   on every push, not yet a required check.
 
+### Changed
+
+- **The Docker image is pinned on both halves.** Next to the base image digest,
+  `docker/Dockerfile` now names the Arch Linux Archive snapshot of the same day,
+  so `pacman -Syu` installs the package bytes of that snapshot instead of
+  whatever the mirrors carry on the day of the build. The Linux release build
+  and the OBS version it links against are therefore the same in every rebuild;
+  a fix or a new OBS reaches the image only by moving both pins. `docker/run.sh`
+  stops a build whose image date and snapshot date disagree.
+
 ## 1.1.0 — 2026-12-10
 
 ### Added

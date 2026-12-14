@@ -19,23 +19,35 @@
 # PulseAudio test runs. No source build, no separate SDK download, and the
 # version the plugin links against is the same one that runs it.
 #
-# The base image is pinned to the Arch build it was written against, and the
-# same pin is kept after the tag so Docker pulls that exact image even though
-# `latest` keeps moving - a `docker build` without a commit then starts from
-# the same filesystem as the last one. To move the pin:
+# Two pins, not one
+# -----------------
+# The base image is pinned by tag and digest, so Docker pulls that exact image
+# even though `latest` keeps moving, and the package repositories are pinned
+# to the same day in the Arch Linux Archive, so `pacman -Syu` below cannot
+# install a package newer than the base image shipped. A rebuild therefore
+# starts from the same filesystem and installs the same package bytes as the
+# last one - the OBS the plugin is built against included.
+#
+# To move the pin, move both halves in one commit:
 #
 #   docker pull archlinux:latest
 #   docker image inspect --format '{{index .RepoDigests 0}}' archlinux:latest
 #
 # That prints `archlinux@sha256:<digest>`; find the matching dated tag
 # (base-YYYYMMDD.0.NNNNNN, same digest) on hub.docker.com/_/archlinux and
-# write both into the FROM line below. The date in the tag is the day the image
-# was built, not the day this file changed.
+# write the tag and the digest into the FROM line below. The date in the tag is
+# the day the image was built, not the day this file changed. Then set
+# ARCH_SNAPSHOT below to that same day: the archive of that day is the
+# repository state the image was built from, so `pacman -Syu` only adds the
+# packages listed here - one day, not two. docker/run.sh checks the two dates
+# before every build and refuses a Dockerfile where they disagree.
 #
-# The pin fixes the starting filesystem only: `pacman -Syu` below still takes
-# the packages the Arch mirrors have on the day of the build, so the OBS
-# version in a built image can be newer than the one in the base. The
-# entrypoint prints the SDK version it found for exactly that reason.
+#   https://archive.archlinux.org/repos/YYYY/MM/DD/
+#
+# The archive keeps every day and the signatures of its packages, so a build
+# from today and a build in a year install the same packages. The price is the
+# other direction: a security fix or a new OBS release reaches this image only
+# when someone moves both pins, on purpose.
 FROM archlinux:base-20261206.0.635019@sha256:7ce4d7b3fadf988721f261c0905557907eaa30f6edc3ada279b0515cdfe567bc
 
 # Toolchain for the plugin + the runtime the headless test needs:
@@ -53,7 +65,17 @@ FROM archlinux:base-20261206.0.635019@sha256:7ce4d7b3fadf988721f261c0905557907ea
 #   perl         the locale key check (.github/scripts/check-locale.pl); it is
 #                in base-devel's dependency chain today, but the image is the
 #                thing that runs it, so it is named here
-RUN pacman -Syu --noconfirm --needed \
+
+# The repository snapshot the install below reads. Must equal the date in the
+# FROM tag above; docker/run.sh refuses a build where the two disagree.
+ARG ARCH_SNAPSHOT=2026/12/06
+
+# One server, one day: the mirrorlist is rewritten instead of extended, so no
+# mirror that carries today's packages can be used. `$repo` and `$arch` stay
+# literal - they are pacman's placeholders, not shell variables.
+RUN printf 'Server=https://archive.archlinux.org/repos/%s/$repo/os/$arch\n' \
+      "$ARCH_SNAPSHOT" > /etc/pacman.d/mirrorlist \
+ && pacman -Syu --noconfirm --needed --disable-download-timeout \
       base-devel \
       cmake \
       ninja \
