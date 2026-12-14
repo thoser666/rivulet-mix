@@ -64,9 +64,11 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   through the mixer. That closes the direct loop only. Monitoring plays the bus
   on OBS' monitoring device, and a **Desktop Audio** source on that same device
   captures it and feeds it back into the tracks - one trip per loop, each
-  delayed by the 40 ms lead plus the device and capture buffers. The plugin
-  cannot detect this (it does not know which device Desktop Audio records), so
-  the docs warn and `echo-scan` measures a recording.
+  delayed by the 40 ms lead plus the device and capture buffers. The dock reads
+  the monitoring device from OBS' audio settings (`MonitoringDeviceId` in the
+  profile config), compares it with the device of every active Desktop Audio
+  source routed to an output track, and shows a warning while they match - it
+  can name the loop, not close it. `echo-scan` measures a recording of it.
 - The bus source is **private**: a public source that is in no scene trips OBS'
   source-leak detection at shutdown.
 - *Trim All Sources* writes the pre-trim volumes to a journal **before** OBS

@@ -33,9 +33,11 @@ the log, fix first, then start the pass again.
 | 4 | Limiter | Turn the source up and the fader to 150 % so the bus is hot, then tick **Limiter**. | The dock shows `Limiter -<n> dB` while it holds the bus, the sound stays clean instead of crackling, and the master meter sits at about -1 dBFS. Untick it: the label goes and the bus is no longer held. The setting is still there after a restart. |
 | 5 | Device change | Select a USB headset as the **Output Device**, play something, then unplug the headset. Plug it back after a few seconds. | Unplugged: the status line says the device stopped working, the combo keeps the device (shown as *Not connected*), OBS keeps running and the rest of the mix does not stop. Plugged back: it plays again within a few seconds without selecting it again. |
 | 6 | Device change (switch) | With the headset playing, select a different output device. | The sound moves to the new device immediately, with no error in the log and no gap longer than a moment. |
+| 7 | Monitoring loop | In **Settings -> Audio**, set the *Monitoring Device* to the device *Desktop Audio* records, then tick **Monitor Master Bus**. Then set another monitoring device. | While both use the same device the dock shows the red warning and names the Desktop Audio source; with another monitoring device, and with **Monitor Master Bus** unticked, the warning is gone. |
 
 Steps 5 and 6 also cover the case where the device is opened twice - select the
-headset again after a re-plug to see that the second open works.
+headset again after a re-plug to see that the second open works. Step 7 needs no
+sound: it compares the two device settings and the warning they produce.
 
 ## When a step fails
 

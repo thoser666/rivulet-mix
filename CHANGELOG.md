@@ -1,9 +1,25 @@
 # Changelog
 
-## Unreleased
+## 1.1.1
 
 ### Added
 
+- **The dock warns when monitoring closes the loop.** The monitoring device is
+  read from OBS' audio settings (`MonitoringDeviceId` in the profile) and
+  compared with the device of every active Desktop Audio source that is routed
+  to an output track - and with the direct output device. While one of them
+  matches, the dock shows a warning that names the source, and the OBS log gets
+  one line. That is the monitor-path reverb: the bus is played on a device,
+  captured again and summed into itself. A Desktop Audio source on "Default"
+  next to a concrete monitoring device stays undetected, because the default
+  endpoint cannot be resolved without opening it.
+- **`echo-scan --compare`.** Two recordings of the same material, one with
+  monitoring and one without, are scanned together: the tool takes the delay it
+  finds in the recording with monitoring and asks the other one for the same
+  delay. A copy only the first recording has is the monitoring loop (exit 1); a
+  copy both share is something else repeating (exit 0). That replaces "scan
+  both with `--threshold 0.30` and compare the lags by eye", and the self-test
+  covers both outcomes.
 - **Release gate for the Windows hand pass.** A tag fails before either
   platform is built unless `docs/hand-pass/<version>.md` exists and nothing in
   `src/`, `CMakeLists.txt` or `data/` changed since the commit that record

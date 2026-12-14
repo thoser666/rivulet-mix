@@ -193,6 +193,7 @@ private:
 	void refresh();
 	void refreshDeviceList();
 	void refreshTrackLabels();
+	void refreshMonitorLoopWarning();
 	void scheduleSave();
 
 	MasterMeterWidget *m_masterMeter = nullptr;
@@ -212,6 +213,7 @@ private:
 	QLabel *m_limiterLabel = nullptr;
 	QCheckBox *m_trimCheck = nullptr;
 	QLabel *m_trimWarning = nullptr;
+	QLabel *m_monitorLoopWarning = nullptr;
 	QLabel *m_statusLabel = nullptr;
 	QPushButton *m_statusClose = nullptr;
 	QLabel *m_clipLabel = nullptr;
@@ -229,6 +231,9 @@ private:
 	/* Throttles the 30 Hz refresh loop down to one track-name poll per
 	 * second (names are edited in OBS' settings, not here). */
 	int m_labelTick = 0;
+	/* True while the loop warning is on screen, so the log line is
+	 * written once per appearance and not once per poll. */
+	bool m_monitorLoopLogged = false;
 };
 
 struct DeviceListEntry {
@@ -239,6 +244,95 @@ static bool add_device_entry(void *data, const char *name, const char *id)
 {
 	auto *list = static_cast<DeviceListEntry *>(data);
 	list->combo->addItem(QString::fromUtf8(name), QString::fromUtf8(id));
+	return true;
+}
+
+/* The monitoring loop: the master bus is played on a device, and a Desktop
+ * Audio source records that device and feeds it back into the tracks. OBS
+ * keeps the selected monitoring device private, but writes it to the profile
+ * config - "Audio"/"MonitoringDeviceId", the key Settings > Audio sets. An
+ * empty monitor_id or output_id means that path is off. */
+struct MonitorLoopCheck {
+	QString monitor_id;
+	QString output_id;
+	QString loop_source;
+	bool found = false;
+};
+
+static QString monitoringDeviceId()
+{
+	config_t *config = obs_frontend_get_profile_config();
+	const char *id =
+		config ? config_get_string(config, "Audio",
+					   "MonitoringDeviceId")
+		       : nullptr;
+	/* A missing key means the default device, exactly as in OBS itself. */
+	if (!id || !*id)
+		return QStringLiteral("default");
+	return QString::fromUtf8(id);
+}
+
+/* OBS records Desktop Audio with one source per device, and that source uses
+ * the same device ids as the monitoring path. */
+static bool isDesktopAudioSource(const char *id)
+{
+	if (!id)
+		return false;
+	const QString sourceId = QString::fromLatin1(id);
+	return sourceId == QStringLiteral("wasapi_output_capture") ||
+	       sourceId == QStringLiteral("pulse_output_capture") ||
+	       sourceId == QStringLiteral("coreaudio_output_capture");
+}
+
+/* Device ids are compared as the operating system writes them. "default" is
+ * not a device but "whatever the system plays on", and both sides use it - it
+ * is the state a fresh profile starts in. A concrete monitoring device next to
+ * a Desktop Audio source on "default" is not detected: the default endpoint
+ * cannot be resolved without opening it. */
+static bool sameDevice(const QString &a, const QString &b)
+{
+	if (a.isEmpty() || b.isEmpty())
+		return false;
+	const bool aDefault =
+		a.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0;
+	const bool bDefault =
+		b.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0;
+	if (aDefault || bDefault)
+		return aDefault && bDefault;
+	return a == b;
+}
+
+static bool findMonitorLoopSource(void *data, obs_source_t *source)
+{
+	auto *check = static_cast<MonitorLoopCheck *>(data);
+
+	if (check->found)
+		return false; /* one source is enough to name the loop */
+	if (!isDesktopAudioSource(obs_source_get_id(source)))
+		return true;
+	if (!(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO))
+		return true;
+	/* An inactive source produces no audio, and a source that reaches no
+	 * output track is not part of the sum the bus is made of. */
+	if (!obs_source_active(source))
+		return true;
+	if (!(obs_source_get_audio_mixers(source) & 0x3Fu))
+		return true;
+
+	obs_data_t *settings = obs_source_get_settings(source);
+	const QString device =
+		QString::fromUtf8(obs_data_get_string(settings, "device_id"));
+	obs_data_release(settings);
+
+	if (sameDevice(device, check->monitor_id) ||
+	    sameDevice(device, check->output_id)) {
+		const char *name = obs_source_get_name(source);
+		check->found = true;
+		check->loop_source = name && *name
+					     ? QString::fromUtf8(name)
+					     : QStringLiteral("Desktop Audio");
+		return false;
+	}
 	return true;
 }
 
@@ -372,6 +466,16 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		"color: #f0a020; font-weight: bold; font-size: 10px;");
 	m_trimWarning->setVisible(false);
 
+	/* The loop the plugin cannot close, only name: the bus is played on a
+	 * device, and a Desktop Audio source records that same device. Shown
+	 * while both are true, so the reverb is explained where it is heard. */
+	m_monitorLoopWarning = new QLabel(
+		obs_module_text("MasterAudioMix.MonitorLoopWarning"), this);
+	m_monitorLoopWarning->setWordWrap(true);
+	m_monitorLoopWarning->setStyleSheet(
+		"color: #ff5c5c; font-weight: bold; font-size: 10px;");
+	m_monitorLoopWarning->setVisible(false);
+
 	/* One-line status for failures that used to end up in the OBS log only
 	 * (device could not be opened, settings could not be saved, trim
 	 * journal could not be applied completely). Dismissible, because a
@@ -438,6 +542,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	root->addWidget(m_limiterCheck);
 	root->addWidget(m_trimCheck);
 	root->addWidget(m_trimWarning);
+	root->addWidget(m_monitorLoopWarning);
 	root->addLayout(statusRow);
 	root->addLayout(clipRow);
 	root->addStretch(0);
@@ -456,6 +561,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	connect(m_monitorButton, &QPushButton::toggled, this,
 		[this](bool checked) {
 			master_mix_set_monitoring(checked);
+			refreshMonitorLoopWarning();
 			scheduleSave();
 		});
 	connect(m_monitorSlider, &QSlider::valueChanged, this,
@@ -472,6 +578,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			const QString id =
 				m_deviceCombo->itemData(index).toString();
 			master_mix_set_output_device(id.toUtf8().constData());
+			refreshMonitorLoopWarning();
 			scheduleSave();
 		});
 	connect(m_limiterCheck, &QCheckBox::toggled, this,
@@ -619,6 +726,7 @@ void MasterMixDock::refresh()
 	if (++m_labelTick >= 30) {
 		m_labelTick = 0;
 		refreshTrackLabels();
+		refreshMonitorLoopWarning();
 		/* A stored device that is missing is listed as "not connected"
 		 * while the core waits for it (at startup, and when a device is
 		 * unplugged while it is playing). The entry has to appear and
@@ -786,6 +894,47 @@ void MasterMixDock::refreshTrackLabels()
 			m_trackTooltips[i] = tip;
 			m_trackMeters[i]->setToolTip(tip);
 		}
+	}
+}
+
+/* Shows the loop warning while a device the bus plays on is the device a
+ * Desktop Audio source records. Both paths are checked: OBS monitoring (the
+ * profile's Monitoring Device) and the direct output device. The source has to
+ * be active and routed to an output track, otherwise nothing comes back into
+ * the sum. */
+void MasterMixDock::refreshMonitorLoopWarning()
+{
+	MonitorLoopCheck check;
+	if (master_mix_get_monitoring())
+		check.monitor_id = monitoringDeviceId();
+	const char *output = master_mix_get_output_device();
+	if (output && *output)
+		check.output_id = QString::fromUtf8(output);
+
+	if (!check.monitor_id.isEmpty() || !check.output_id.isEmpty())
+		obs_enum_sources(findMonitorLoopSource, &check);
+
+	const bool loop = check.found;
+	if (loop) {
+		m_monitorLoopWarning->setText(
+			QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.MonitorLoopWarning"))
+				.arg(check.loop_source));
+	}
+	if (loop != m_monitorLoopWarning->isVisible())
+		m_monitorLoopWarning->setVisible(loop);
+
+	if (!loop) {
+		m_monitorLoopLogged = false;
+	} else if (!m_monitorLoopLogged) {
+		/* Written once per appearance, so obs.log explains a headless or
+		 * dock-less run too. */
+		m_monitorLoopLogged = true;
+		blog(LOG_WARNING,
+		     "[Master Audio Mix] Desktop Audio source '%s' records the "
+		     "device the master bus plays on: the bus is summed into "
+		     "itself (monitoring loop)",
+		     check.loop_source.toUtf8().constData());
 	}
 }
 

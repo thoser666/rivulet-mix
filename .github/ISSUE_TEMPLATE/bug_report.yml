@@ -36,7 +36,7 @@ body:
       description: >-
         The "[Master Audio Mix] <version>" line at the top of the log. Say so
         if you built the plugin yourself.
-      placeholder: "1.1.0"
+      placeholder: "1.1.1"
     validations:
       required: true
 
