@@ -44,7 +44,9 @@
 #include <cmath>
 #include <cstdio>
 
+#include "master-mix-device.h"
 #include "master-mix-dsp.h"
+#include "master-mix-output.h"
 #include "master-mix.h"
 
 /* Meter widget */

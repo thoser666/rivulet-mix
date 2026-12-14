@@ -511,8 +511,20 @@ char *master_mix_default_output_device_id(void)
 			enumerator, eRender, eConsole, &device);
 	if (SUCCEEDED(hr))
 		hr = device->lpVtbl->GetId(device, &w_id);
-	if (SUCCEEDED(hr) && w_id)
-		id = os_wcs_to_utf8(w_id, 0);
+	if (SUCCEEDED(hr) && w_id) {
+		/* -1 converts the terminating NUL as well, so the copy is a
+		 * plain C string. */
+		const int bytes = WideCharToMultiByte(CP_UTF8, 0, w_id, -1,
+						      NULL, 0, NULL, NULL);
+		if (bytes > 0) {
+			id = bzalloc((size_t)bytes);
+			if (!WideCharToMultiByte(CP_UTF8, 0, w_id, -1, id, bytes,
+						 NULL, NULL)) {
+				bfree(id);
+				id = NULL;
+			}
+		}
+	}
 
 	if (w_id)
 		CoTaskMemFree(w_id);

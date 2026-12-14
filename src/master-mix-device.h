@@ -27,6 +27,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** What loading a persisted output-device selection has to do. */
 enum master_mix_device_load {
 	/** Nothing is selected: the direct output stays off. */
@@ -113,3 +117,7 @@ uint64_t master_mix_device_open_retry_delay_ns(unsigned attempt);
  */
 bool master_mix_device_same(const char *a, const char *b,
 			    const char *default_id);
+
+#ifdef __cplusplus
+}
+#endif
