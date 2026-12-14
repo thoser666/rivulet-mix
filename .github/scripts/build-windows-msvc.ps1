@@ -13,6 +13,8 @@
 #   4. Run the unit tests (DSP + bus -> OBS timestamp arithmetic) and
 #      package the plugin in the OBS 33 third-party layout
 #      (<name>/<name>.dll + <name>/data/*) as a zip artifact.
+#   5. Copy the echo-scan measurement tool out of the build tree into
+#      release/ as its own file.
 #
 # The package unzips into C:\ProgramData\obs-studio\plugins\ (machine-wide)
 # or <portable root>\plugins\ (portable).
@@ -302,3 +304,18 @@ Compress-Archive -Path $PkgRoot -DestinationPath $ZipPath -CompressionLevel Opti
 Write-Host "Artifact: $ZipPath"
 Get-ChildItem $PkgRoot -Recurse -File | Select-Object FullName, Length | Format-Table
 Close-Group
+
+# ---------------------------------------------------------------------------
+# 5. The measurement tool, as its own file
+# ---------------------------------------------------------------------------
+# echo-scan is not a plugin: it belongs next to the packages, not inside the
+# plugin folder OBS loads. Shipping it means a user does not have to build
+# the tool to scan a recording. CMake builds it with the tests
+# (MASTER_MIX_BUILD_TESTS defaults to ON), so it is already in the tree.
+$EchoScan = Join-Path $PluginBuild "$Configuration\echo-scan.exe"
+if (-not (Test-Path -LiteralPath $EchoScan)) {
+    throw "$EchoScan not found - the tests, and with them echo-scan, were not built"
+}
+$EchoScanRelease = Join-Path $ReleaseDir "echo-scan-$PluginVersion-windows-x64.exe"
+Copy-Item -LiteralPath $EchoScan -Destination $EchoScanRelease -Force
+Write-Host "Artifact: $EchoScanRelease"

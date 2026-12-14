@@ -3,9 +3,10 @@
 # Pushing a tag v<major>.<minor>.<patch>[-suffix] runs this workflow:
 #
 #   1. builds the plugin per platform - Windows with MSVC against the pinned
-#      OBS SDK (installer + portable zip), Linux against the current OBS
-#      release in the docker/ image (tar.gz), and runs the platform's checks
-#      before anything is published;
+#      OBS SDK (installer + portable zip, plus the echo-scan tool as a file
+#      of its own), Linux against the current OBS release in the docker/
+#      image (tar.gz), and runs the platform's checks before anything is
+#      published;
 #   2. collects both into one GitHub release, with a body built from
 #      .github/release-notes-template.md, the tag's CHANGELOG section and the
 #      SHA-256 checksums of the uploaded files;
@@ -146,7 +147,8 @@ jobs:
           key: obs-sdk-v2-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
 
       # Also runs the unit tests and writes
-      # release/master-audio-mix-<version>-windows-x64.zip.
+      # release/master-audio-mix-<version>-windows-x64.zip and
+      # release/echo-scan-<version>-windows-x64.exe.
       - name: Build plugin with MSVC against the OBS SDK
         shell: pwsh
         run: |
@@ -199,6 +201,7 @@ jobs:
           $files = @(
             "release\master-audio-mix-$version-windows-x64.zip"
             "release\RivuletMix-$version-Setup.exe"
+            "release\echo-scan-$version-windows-x64.exe"
           )
           Get-ChildItem release
           foreach ($file in $files) {
@@ -251,6 +254,14 @@ jobs:
             throw "RivuletMix-$version-Setup.exe says ProductVersion '$product', expected '$version'"
           }
 
+          # The tool exists to turn a recording into a number, so the file
+          # that ships has to run: its self-test needs no OBS and no
+          # recording, and a broken copy fails here instead of at a user.
+          & "release\echo-scan-$version-windows-x64.exe" --selftest
+          if ($LASTEXITCODE -ne 0) {
+            throw "echo-scan-$version-windows-x64.exe --selftest exited with $LASTEXITCODE"
+          }
+
       # Only the publish job in this run reads these, so they live one day:
       # what stays is the release asset, not an artifact anyone can download.
       - name: Upload the Windows files
@@ -260,6 +271,7 @@ jobs:
           path: |
             release/*.zip
             release/*-Setup.exe
+            release/echo-scan-*.exe
           if-no-files-found: error
           retention-days: 1
 
@@ -459,6 +471,7 @@ jobs:
 
           $zip = "release/master-audio-mix-$version-windows-x64.zip"
           $setup = "release/RivuletMix-$version-Setup.exe"
+          $echoscan = "release/echo-scan-$version-windows-x64.exe"
           $tarball = "release/master-audio-mix-$version-linux-x86_64.tar.gz"
           $sbom = "release/master-audio-mix-$version.cdx.json"
           $notes = (Get-Content -Path .github/release-notes-template.md -Raw).
@@ -469,7 +482,8 @@ jobs:
             Replace('{{SHA256_ZIP}}', (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_LINUX}}', (Get-FileHash -Path $tarball -Algorithm SHA256).Hash.ToLowerInvariant()).
             Replace('{{SHA256_LICENSE}}', (Get-FileHash -Path 'LICENSE' -Algorithm SHA256).Hash.ToLowerInvariant()).
-            Replace('{{SHA256_SBOM}}', (Get-FileHash -Path $sbom -Algorithm SHA256).Hash.ToLowerInvariant())
+            Replace('{{SHA256_SBOM}}', (Get-FileHash -Path $sbom -Algorithm SHA256).Hash.ToLowerInvariant()).
+            Replace('{{SHA256_ECHOSCAN}}', (Get-FileHash -Path $echoscan -Algorithm SHA256).Hash.ToLowerInvariant())
 
           # One line ending for the whole body (the template and the changelog
           # section do not have to agree), no BOM: gh sends the file as is.
@@ -488,6 +502,7 @@ jobs:
           $files = @(
             "release\RivuletMix-$version-Setup.exe"
             "release\master-audio-mix-$version-windows-x64.zip"
+            "release\echo-scan-$version-windows-x64.exe"
             "release\master-audio-mix-$version-linux-x86_64.tar.gz"
             "release/master-audio-mix-$version.cdx.json"
           )
@@ -498,9 +513,9 @@ jobs:
           }
 
       # The notes list the checksums for a reader; this file is the same list
-      # for a program: put the six files in one directory and run
+      # for a program: put the seven files in one directory and run
       # `sha256sum -c SHA256SUMS`. The licence text ships with the release, so
-      # it is part of the list, and so is the SBOM.
+      # it is part of the list, and so are the SBOM and the echo-scan tool.
       - name: Write SHA256SUMS
         shell: bash
         run: |
@@ -509,6 +524,7 @@ jobs:
           cp ../LICENSE LICENSE
           sha256sum LICENSE \
             "master-audio-mix-$version.cdx.json" \
+            "echo-scan-$version-windows-x64.exe" \
             "RivuletMix-$version-Setup.exe" \
             "master-audio-mix-$version-linux-x86_64.tar.gz" \
             "master-audio-mix-$version-windows-x64.zip" > SHA256SUMS
@@ -539,6 +555,7 @@ jobs:
           files=(
             "release/RivuletMix-$version-Setup.exe"
             "release/master-audio-mix-$version-windows-x64.zip"
+            "release/echo-scan-$version-windows-x64.exe"
             "release/master-audio-mix-$version-linux-x86_64.tar.gz"
             "release/master-audio-mix-$version.cdx.json"
             "release/SHA256SUMS"

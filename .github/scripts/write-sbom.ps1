@@ -95,6 +95,7 @@ $bom = [ordered]@{
         },
         (Get-Component "RivuletMix-$Version-Setup.exe" 'Windows installer for OBS 33.'),
         (Get-Component "master-audio-mix-$Version-windows-x64.zip" 'Windows plugin folder (DLL, LICENSE, locales).'),
+        (Get-Component "echo-scan-$Version-windows-x64.exe" 'echo-scan, the tool that measures a late copy of the audio in a recording. Standalone, not part of the plugin.'),
         (Get-Component "master-audio-mix-$Version-linux-x86_64.tar.gz" 'Linux plugin folder.')
     )
 }

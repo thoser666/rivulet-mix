@@ -35,9 +35,11 @@ This plugin implements it as a plugin-side **Master Audio Mix**:
 The latest release is on the
 [releases page](https://github.com/thoser666/rivulet-mix/releases/latest):
 `RivuletMix-<version>-Setup.exe` (Windows installer),
-`master-audio-mix-<version>-windows-x64.zip` (Windows, portable) and
+`master-audio-mix-<version>-windows-x64.zip` (Windows, portable),
 `master-audio-mix-<version>-linux-x86_64.tar.gz` (Linux x86_64, for OBS 33's
-`~/.local/share/obs-studio/plugins/`). macOS is not supported. See
+`~/.local/share/obs-studio/plugins/`) and
+`echo-scan-<version>-windows-x64.exe` (the measurement tool on its own). macOS
+is not supported. See
 [Install](#install) for the two-line version.
 
 ## Features
@@ -413,7 +415,9 @@ the device OBS records as Desktop Audio, the bus reaches the mix twice, and
 the copy shows up at the monitoring latency.
 
 Build the tool once. No OBS SDK is needed: without one, CMake builds the tests
-and this tool only.
+and this tool only. The Windows build of the tool also ships with every
+release as `echo-scan-<version>-windows-x64.exe`, so a user of a published
+build does not have to compile it.
 
 ```bash
 cmake -S . -B build
@@ -670,9 +674,10 @@ nothing, uploads no artifact and is no required check.
 Pushing a tag `v<major>.<minor>.<patch>` runs
 `.github/workflows/release.yml`: it builds the plugin per platform — Windows
 with the same MSVC/OBS SDK setup as the job above (installer +
-`master-audio-mix-<version>-windows-x64.zip`), Linux against the current OBS
+`master-audio-mix-<version>-windows-x64.zip`, and `echo-scan.exe` as
+`echo-scan-<version>-windows-x64.exe`), Linux against the current OBS
 release in the `docker/` image, checked in a headless OBS first
-(`master-audio-mix-<version>-linux-x86_64.tar.gz`) — and publishes all three
+(`master-audio-mix-<version>-linux-x86_64.tar.gz`) — and publishes all four
 files on one GitHub release. A tag with a suffix (`v1.1.0-rc1`) is published as
 a pre-release - see [Pre-releases](#pre-releases) below. macOS is not built:
 the plugin has no macOS support (the output backend there is the null backend),
@@ -688,7 +693,7 @@ what the build used; it does not scan the DLL's imports.
 
 The release text is not the commit list: `.github/release-notes-template.md`
 holds what every version shares (downloads table, requirements, install steps,
-notes), and the job fills in the version, the SHA-256 checksums of the three
+notes), and the job fills in the version, the SHA-256 checksums of the four
 built files and the version's own section from `CHANGELOG.md`. A tag whose
 version has no `## <version>` section in the changelog fails the job (for a
 pre-release the section of its base version counts, see below), so the notes are

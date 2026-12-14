@@ -37,6 +37,11 @@
   number. `master-mix-echo-tests` covers the detector with generated signals
   (clean, 40 ms, 90 ms, -12 dB below the threshold, silence, 16-bit and float
   WAV), so CI runs it without a recording and without OBS.
+- **`echo-scan` ships with the release.** Every release now carries
+  `echo-scan-<version>-windows-x64.exe` as a file of its own - not in the
+  plugin zip, where it would sit next to the DLL. It is named in the release
+  notes, listed in `SHA256SUMS` and in the SBOM, and the Windows job runs its
+  self-test before anything is published.
 
 ### Fixed
 
