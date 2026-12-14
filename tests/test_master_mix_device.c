@@ -129,6 +129,39 @@ static void test_open_retry_delay(void)
 	CHECK(master_mix_device_open_retry_delay_ns(4294967295u) == cap);
 }
 
+static void test_same_device(void)
+{
+	/* Two ids of the same device. */
+	CHECK(master_mix_device_same(present_id, present_id, NULL));
+	CHECK(!master_mix_device_same(present_id, missing_id, NULL));
+
+	/* "default" against "default" is the state a fresh profile starts in.
+	 * It is the same output whether the endpoint could be resolved or not. */
+	CHECK(master_mix_device_same("default", "default", NULL));
+	CHECK(master_mix_device_same("default", "default", present_id));
+
+	/* A concrete id next to "default" is the same output only when it is the
+	 * resolved default endpoint - the case the loop warning is for. */
+	CHECK(master_mix_device_same(present_id, "default", present_id));
+	CHECK(master_mix_device_same("default", present_id, present_id));
+	CHECK(!master_mix_device_same(present_id, "default", missing_id));
+	CHECK(!master_mix_device_same("default", present_id, missing_id));
+
+	/* Without a resolved default nothing can be concluded. */
+	CHECK(!master_mix_device_same(present_id, "default", NULL));
+	CHECK(!master_mix_device_same("default", present_id, NULL));
+	CHECK(!master_mix_device_same(present_id, "default", ""));
+
+	/* An empty side is "no device", not a match. */
+	CHECK(!master_mix_device_same(NULL, present_id, present_id));
+	CHECK(!master_mix_device_same("", present_id, present_id));
+	CHECK(!master_mix_device_same(present_id, NULL, present_id));
+
+	/* The keyword is matched without case; the ids are not. */
+	CHECK(master_mix_device_same("Default", "default", NULL));
+	CHECK(master_mix_device_same(present_id, "DEFAULT", present_id));
+}
+
 /* ---------------------------------------------------------------------- */
 
 int main(void)
@@ -138,6 +171,7 @@ int main(void)
 	test_present_device_opens();
 	test_missing_device_keeps_the_selection();
 	test_unknown_list_opens();
+	test_same_device();
 	test_retry_interval();
 	test_open_retry_delay();
 

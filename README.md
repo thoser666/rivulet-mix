@@ -220,8 +220,10 @@ loop gain reaches about 1 and it howls.
 The dock names this case. It reads the monitoring device from OBS' audio
 settings, compares it with the device of every active Desktop Audio source that
 is routed to an output track, and shows a red warning while they are the same
-device - the same for the direct output device. The loop itself stays: the
-plugin owns neither OBS' monitoring nor the capture source.
+device - the same for the direct output device. An OBS setting of "Default" is
+resolved to the endpoint the system plays on right now, so a concrete device
+next to it is compared with the real default instead of being skipped. The loop
+itself stays: the plugin owns neither OBS' monitoring nor the capture source.
 
 What to check, in this order:
 

@@ -10,9 +10,11 @@
   to an output track - and with the direct output device. While one of them
   matches, the dock shows a warning that names the source, and the OBS log gets
   one line. That is the monitor-path reverb: the bus is played on a device,
-  captured again and summed into itself. A Desktop Audio source on "Default"
-  next to a concrete monitoring device stays undetected, because the default
-  endpoint cannot be resolved without opening it.
+  captured again and summed into itself. "Default" is resolved to the endpoint
+  the system plays on right now - WASAPI's default render endpoint on Windows,
+  the default sink on PulseAudio - so a source on "Default" also matches a
+  concrete monitoring or output device that is that endpoint, and the reverse,
+  without opening a device.
 - **`echo-scan --compare`.** Two recordings of the same material, one with
   monitoring and one without, are scanned together: the tool takes the delay it
   finds in the recording with monitoring and asks the other one for the same

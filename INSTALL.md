@@ -243,7 +243,9 @@ aus, Monitor-Lautstärke 100 %, Monitoring aus, kein Gerät).
   Audio nimmt genau dieses Gerät ab. Sind beide dasselbe Gerät (Standard: beide
   „Standard"), landet der Bus wieder im Mix — mit der Monitoring-Verzögerung als
   späte Kopie. Das Dock warnt rot, solange Monitoring- oder Ausgabegerät das
-  Gerät einer aktiven Desktop-Audio-Quelle ist. Prüfen: Einstellungen → Audio,
+  Gerät einer aktiven Desktop-Audio-Quelle ist. Steht eine Seite auf „Standard“,
+  fragt das Dock beim Audio-System nach dem aktuellen Standard-Endpunkt
+  (WASAPI bzw. PulseAudio) — ohne ein Gerät zu öffnen. Prüfen: Einstellungen → Audio,
   Monitoring-Gerät und Desktop-Audio-Gerät müssen verschieden sein. Messen
   statt hören: 10 s aufnehmen, nach WAV wandeln, `echo-scan` laufen lassen
   (siehe „Hall in einer Aufnahme messen"). Siehe README → „Feedback warning".

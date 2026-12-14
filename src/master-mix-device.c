@@ -68,3 +68,49 @@ uint64_t master_mix_device_open_retry_delay_ns(unsigned attempt)
 
 	return steps[attempt] * 1000000000ULL;
 }
+
+/* "default" is a keyword, not an id: OBS writes it in lower case, and a profile
+ * edited by hand may not. Only the keyword is compared without case; concrete
+ * ids are compared as the operating system writes them. */
+static bool is_default_id(const char *id)
+{
+	static const char keyword[] = "default";
+
+	if (!id)
+		return false;
+
+	for (size_t i = 0; i < sizeof(keyword); i++) {
+		char c = id[i];
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+		if (c != keyword[i])
+			return false;
+		if (c == '\0')
+			return true;
+	}
+
+	return false;
+}
+
+bool master_mix_device_same(const char *a, const char *b, const char *default_id)
+{
+	/* An empty side is "no device" (monitoring off, direct output off). */
+	if (!a || !*a || !b || !*b)
+		return false;
+
+	const bool a_default = is_default_id(a);
+	const bool b_default = is_default_id(b);
+
+	/* The state a fresh profile starts in: both sides follow the system. */
+	if (a_default && b_default)
+		return true;
+
+	/* One side names a device, the other follows the system default: they are
+	 * the same output only when the named device is that default. Without a
+	 * resolved default the answer is unknown, and unknown is not a match. */
+	if (a_default || b_default)
+		return default_id && *default_id &&
+		       strcmp(a_default ? b : a, default_id) == 0;
+
+	return strcmp(a, b) == 0;
+}

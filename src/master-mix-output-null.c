@@ -64,3 +64,10 @@ bool master_mix_output_lost(const struct master_mix_output *output)
 	UNUSED_PARAMETER(output);
 	return false;
 }
+
+char *master_mix_default_output_device_id(void)
+{
+	/* No audio server behind this backend, so there is no default endpoint to
+	 * resolve; the caller keeps the conservative answer. */
+	return NULL;
+}
