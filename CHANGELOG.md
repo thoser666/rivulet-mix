@@ -29,6 +29,14 @@
   buffer, the DSP edge cases and the timestamp arithmetic are read statically
   as well - the sanitizer jobs only find what a test run executes. Weekly and
   on every push, not yet a required check.
+- **`echo-scan`, a measurement for the monitor-path reverb.** The tool in
+  `tests/echo-scan.c` takes a recording (WAV, 16-bit or float, mono or stereo)
+  and correlates it with itself from 2 ms to 200 ms. It prints the strongest
+  late copy with its lag and correlation, `PASS` below 0.30 and `FAIL` above,
+  and exits 0/1/2 so a script can use it: that turns "there is a reverb" into a
+  number. `master-mix-echo-tests` covers the detector with generated signals
+  (clean, 40 ms, 90 ms, -12 dB below the threshold, silence, 16-bit and float
+  WAV), so CI runs it without a recording and without OBS.
 
 ### Changed
 

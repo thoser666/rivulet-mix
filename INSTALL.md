@@ -296,7 +296,7 @@ die ohne offenes Dock ausbleibt.
 
 ## Tests ausführen
 
-Die folgenden Einheiten sind bewusst OBS-frei; sie ergeben sechs Suiten und
+Die folgenden Einheiten sind bewusst OBS-frei; sie ergeben sieben Suiten und
 lassen sich ohne OBS-Installation bauen und ausführen:
 
 - `src/master-mix-dsp.c` — der DSP-Kern (Mixdown, Gain/Clamp, Peak-Hold,
@@ -318,7 +318,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` führt sechs Suites aus:
+`ctest` führt sieben Suites aus:
 
 | Test | Inhalt |
 | --- | --- |
@@ -328,6 +328,25 @@ ctest --test-dir build --output-on-failure
 | `master-mix-cycle-tests` | Zyklusabschluss unabhängig von der Blockreihenfolge, ein Zyklus pro Timestamp, der erste Zyklus wartet nie auf Stille, Stille nach zwei verpassten Zyklen, ein später Block ersetzt die Stille, Mixes außerhalb des gültigen Bereichs |
 | `master-mix-trim-tests` | Hinzufügen/Suchen/Entfernen, Rebase relativ zum Gain, Ziel-Lautstärken, Journal (unbenannte Quellen übersprungen, doppelte Namen zusammengefasst, UUIDs erfasst), ein Eintrag pro UUID und pro Name, umbenannte Quelle über die UUID gefunden, ein wiederverwendeter Name erbt die alte Lautstärke nicht, Format-v1-Einträge fallen auf den Namen zurück, eine reine Namensquelle läuft nach drei Starts ab, Ablösung angewandter Einträge, Ladepolitik beim Profilwechsel und beim Fortsetzen des Modus, Szenensammlungs-Wechsel |
 | `master-mix-device-tests` | Ladepolitik für eine gespeicherte Auswahl (keine Auswahl, `default`, vorhandenes Gerät, fehlendes Gerät in einer nutzbaren Liste, noch keine Liste), Prüfintervall (sofort fällig, nicht vor Ablauf, nicht durch eine rückwärts laufende Uhr verschoben) und die Wartezeit vor einem erneuten Öffnen (1–2 s zu Beginn, mit jedem Fehlschlag wachsend, gedeckelt) |
+| `master-mix-echo-tests` | Selbsttest von `echo-scan` (ein Werkzeug, keine Suite des Plugins): erzeugt Rauschen mit und ohne verzögerte Kopie, schreibt es als 16-Bit- und Float-WAV, mono und stereo, und prüft, dass der Scanner die richtige Verzögerung meldet (40 ms, 90 ms) und eine saubere oder stille Aufnahme in Ruhe lässt; eine Kopie bei −12 dB liegt unter der Standardschwelle und über einer abgesenkten |
+
+### Hall in einer Aufnahme messen
+
+`echo-scan` sucht in einer Aufnahme die späte Kopie des Tons: es vergleicht das
+Signal mit sich selbst über 2 bis 200 ms und nennt Verzögerung und Stärke.
+Damit wird der Hall messbar statt nur hörbar.
+
+```bash
+# OBS schreibt MKV/MP4, das Werkzeug liest nur WAV
+ffmpeg -i aufnahme.mkv -ac 1 -ar 48000 aufnahme.wav
+build\echo-scan aufnahme.wav
+```
+
+Eine saubere Aufnahme liegt bei 0. Ab 0.30 (Standard) meldet das Werkzeug
+`FAIL`, darunter `PASS`; der Exit-Code sagt dasselbe für ein Skript (0 sauber,
+1 späte Kopie, 2 falsche Eingabe). `--threshold 0.15` zeigt auch eine leise
+Kopie, `--max-lag-ms` eine längere. Siehe README → „Measuring the echo in a
+recording".
 
 ### ThreadSanitizer und AddressSanitizer
 

@@ -353,7 +353,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` runs six suites:
+`ctest` runs seven suites:
 
 | Test | Covers |
 | --- | --- |
@@ -363,11 +363,34 @@ ctest --test-dir build --output-on-failure
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
 | `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, the load policy for profile switches and resuming the mode, and the scene-collection switch (base volumes restored before OBS saves, nothing carried into the next collection) |
 | `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), and the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound) |
+| `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -12 dB is below the default threshold and above a lowered one |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
 avoid VLAs and MSVC-specific extensions so the same suite runs in the
 Windows/MSVC CI job. Without an OBS SDK the configure step says so and
 generates the tests only; the plugin target needs the SDK (see INSTALL.md).
+
+### Measuring the echo in a recording
+
+`tests/echo-scan.c` builds the `echo-scan` tool, which looks for a late copy of
+the audio in a recording: it correlates the signal with itself from 2 ms to
+200 ms and reports the strongest lag and its correlation. That turns the reverb
+from the monitor path into a number - if monitoring goes to the device OBS
+records as Desktop Audio, the bus reaches the mix twice, and the copy shows up
+at the monitoring latency.
+
+```bash
+# OBS records MKV/MP4; the tool reads WAV only, so convert first
+ffmpeg -i recording.mkv -ac 1 -ar 48000 recording.wav
+build/echo-scan recording.wav
+```
+
+A clean recording scores near 0 at every lag; a second copy at the same level
+scores near 1, at -6 dB near 0.5. Above 0.30 (the default) it prints `FAIL`,
+below it `PASS`, and the exit status says the same to a script - 0 clean, 1 late
+copy, 2 bad input. `--threshold 0.15` shows a quiet copy, `--max-lag-ms` a
+longer one. `master-mix-echo-tests` covers the detector with generated signals,
+so CI runs it without a recording and without OBS.
 
 The suites can be built harder (GCC/Clang, still without any SDK):
 
@@ -379,7 +402,7 @@ cmake -S . -B build -DMASTER_MIX_TESTS_SANITIZE=address,undefined  # ASan + UBSa
 
 ## Continuous Integration (Linux)
 
-`.github/workflows/linux-tests.yml` runs the six suites on Ubuntu 24.04
+`.github/workflows/linux-tests.yml` runs the seven suites on Ubuntu 24.04
 without downloading the OBS SDK, three ways: plain with `-Werror`, under
 ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) and under
 AddressSanitizer + UndefinedBehaviorSanitizer
@@ -520,7 +543,7 @@ together cover the whole range a release can land in. The base image is pinned b
 | `plugin` | configure + build `master-audio-mix` against that OBS with `-Werror` and `-Wl,--no-undefined`; asserts that the PulseAudio backend was compiled |
 | `locale` | `.github/scripts/check-locale.pl`: every `MasterAudioMix.*` key the code uses exists in every locale file, no locale defines a key the code never uses, every value containing whitespace is quoted, and every value names the same `%1`…`%4` arguments as `en-US` |
 | `docs` | `.github/scripts/check-docs.pl`: the OBS requirements in `README.md`, `INSTALL.md` and the release-notes template agree with what ships - nothing below OBS 30, and the release floor of 33 named in every one of them |
-| `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the six suites through `ctest` (no SDK needed) |
+| `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the seven suites through `ctest` (no SDK needed) |
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
 | `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, four times: a working device, a device that is not connected, a device that appears while OBS runs, and one that is unloaded while the master plays on it and comes back. Every run keeps its `obs.log` and `pulse.log` in `build/docker/pulse/<run>/`, which is what a failed CI run uploads |
@@ -692,6 +715,7 @@ src/obs-ring-buffer.h     OBS byte FIFO: util/circlebuf.h (≤32) or util/deque.
 src/master-mix-source.c   The "Master Audio Mix" OBS source type
 src/master-mix-dock.cpp   Qt dock: meter, fader, mute, device, monitoring
 tests/                   Standalone CTest suites (no OBS dependency, build without the SDK)
+                         and echo-scan.c, the recording scanner
 ```
 
 ## Roadmap
