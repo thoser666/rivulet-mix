@@ -340,20 +340,39 @@ ctest --test-dir build --output-on-failure
 
 ### Hall in einer Aufnahme messen
 
-`echo-scan` sucht in einer Aufnahme die späte Kopie des Tons: es vergleicht das
-Signal mit sich selbst über 2 bis 200 ms und nennt Verzögerung und Stärke.
-Damit wird der Hall messbar statt nur hörbar.
+`echo-scan` ist kein ffmpeg-Filter – ffmpeg hat keinen. Es ist ein kleines
+C-Werkzeug aus diesem Repo (`tests/echo-scan.c`), und cmake baut es. In den
+Schritten unten macht ffmpeg nur eine Sache: es wandelt die OBS-Aufnahme in
+die WAV-Datei, die das Werkzeug liest. Die Messung macht das Werkzeug.
+
+Das Werkzeug sucht in einer Aufnahme die späte Kopie des Tons: es vergleicht
+das Signal mit sich selbst über 2 bis 200 ms und nennt Verzögerung und
+Stärke. Damit wird der Hall messbar statt nur hörbar.
+
+Einmal bauen. Ein OBS-SDK ist nicht nötig: ohne SDK baut cmake nur die Tests
+und dieses Werkzeug.
+
+```powershell
+cmake -S . -B build
+cmake --build build --target echo-scan
+```
+
+Dann wandeln und messen:
 
 ```bash
-# OBS schreibt MKV/MP4, das Werkzeug liest nur WAV
+# ffmpeg wandelt nur: OBS schreibt MKV/MP4, das Werkzeug liest nur WAV
 ffmpeg -i aufnahme.mkv -ac 1 -ar 48000 aufnahme.wav
-build\echo-scan aufnahme.wav
+
+# Pfad zum Werkzeug: Ninja oder MinGW: build\echo-scan.exe
+#                    Visual Studio:    build\Release\echo-scan.exe
+build\echo-scan.exe aufnahme.wav
 ```
 
 Eine saubere Aufnahme liegt bei 0. Ab 0.30 (Standard) meldet das Werkzeug
 `FAIL`, darunter `PASS`; der Exit-Code sagt dasselbe für ein Skript (0 sauber,
 1 späte Kopie, 2 falsche Eingabe). `--threshold 0.15` zeigt auch eine leise
-Kopie, `--max-lag-ms` eine längere. Siehe README → „Measuring the echo in a
+Kopie, `--max-lag-ms` eine längere. `build\echo-scan.exe --selftest` prüft das
+Werkzeug selbst, ohne Aufnahme. Siehe README → „Measuring the echo in a
 recording".
 
 ### ThreadSanitizer und AddressSanitizer
