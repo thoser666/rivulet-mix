@@ -401,16 +401,34 @@ generates the tests only; the plugin target needs the SDK (see INSTALL.md).
 
 ### Measuring the echo in a recording
 
-`tests/echo-scan.c` builds the `echo-scan` tool, which looks for a late copy of
-the audio in a recording: it correlates the signal with itself from 2 ms to
-200 ms and reports the strongest lag and its correlation. That turns the reverb
-from the monitor path into a number - if monitoring goes to the device OBS
-records as Desktop Audio, the bus reaches the mix twice, and the copy shows up
-at the monitoring latency.
+`echo-scan` is not an FFmpeg filter - FFmpeg has none. It is a small C tool in
+this repository (`tests/echo-scan.c`), and CMake builds it. In the steps below
+FFmpeg does one thing only: it converts the OBS recording into the WAV file
+that the tool reads. The tool does the measurement.
+
+It looks for a late copy of the audio: it correlates the signal with itself
+from 2 ms to 200 ms and reports the strongest lag and its correlation. That
+turns the reverb from the monitor path into a number - if monitoring goes to
+the device OBS records as Desktop Audio, the bus reaches the mix twice, and
+the copy shows up at the monitoring latency.
+
+Build the tool once. No OBS SDK is needed: without one, CMake builds the tests
+and this tool only.
 
 ```bash
-# OBS records MKV/MP4; the tool reads WAV only, so convert first
+cmake -S . -B build
+cmake --build build --target echo-scan
+```
+
+Then convert the recording and measure it:
+
+```bash
+# FFmpeg converts only: OBS records MKV/MP4, the tool reads WAV.
 ffmpeg -i recording.mkv -ac 1 -ar 48000 recording.wav
+
+# The tool measures. It is where CMake put it:
+#   Ninja or MinGW:  build/echo-scan
+#   Visual Studio:   build/Release/echo-scan.exe
 build/echo-scan recording.wav
 ```
 
@@ -418,8 +436,10 @@ A clean recording scores near 0 at every lag; a second copy at the same level
 scores near 1, at -6 dB near 0.5. Above 0.30 (the default) it prints `FAIL`,
 below it `PASS`, and the exit status says the same to a script - 0 clean, 1 late
 copy, 2 bad input. `--threshold 0.15` shows a quiet copy, `--max-lag-ms` a
-longer one. `master-mix-echo-tests` covers the detector with generated signals,
-so CI runs it without a recording and without OBS.
+longer one. `build/echo-scan --selftest` runs the same checks on the binary you
+just built, so you can confirm the tool works before you trust a number.
+`master-mix-echo-tests` covers the detector with generated signals, so CI runs
+it without a recording and without OBS.
 
 The suites can be built harder (GCC/Clang, still without any SDK):
 
