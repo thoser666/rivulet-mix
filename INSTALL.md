@@ -234,9 +234,17 @@ aus, Monitor-Lautstärke 100 %, Monitoring aus, kein Gerät).
 
 - Output Device **und** Monitor Master Bus gleichzeitig aktiv? Nur eines
   verwenden.
-- Ein Feedback-Loop ist ausgeschlossen: Die interne „Master Audio Mix"-
-  Quelle ist eine private Quelle ohne Track-Routing und taucht daher nicht
-  in den Advanced Audio Properties auf (siehe README → „Feedback warning").
+- Ein **direkter** Loop ist ausgeschlossen: Die interne „Master Audio Mix"-
+  Quelle ist privat, hat kein Track-Routing und taucht nicht in den Advanced
+  Audio Properties auf.
+- **Über das Betriebssystem ist ein Loop möglich, und er klingt wie Hall.**
+  „Monitor Master Bus" spielt den Bus auf dem Monitoring-Gerät, und Desktop
+  Audio nimmt genau dieses Gerät ab. Sind beide dasselbe Gerät (Standard: beide
+  „Standard"), landet der Bus wieder im Mix — mit der Monitoring-Verzögerung als
+  späte Kopie. Prüfen: Einstellungen → Audio, Monitoring-Gerät und
+  Desktop-Audio-Gerät müssen verschieden sein. Messen statt hören: 10 s
+  aufnehmen, nach WAV wandeln, `echo-scan` laufen lassen (siehe „Hall in einer
+  Aufnahme messen"). Siehe README → „Feedback warning".
 
 ---
 
