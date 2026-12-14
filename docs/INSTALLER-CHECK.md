@@ -23,7 +23,7 @@ A failed step stops the release, the same as a failed hand pass.
 | 2 | Upgrade | Install the previous version first, start OBS once, close it, then install the new one over it. | The folder holds the new DLL only - no second copy, no `master-audio-mix (1).dll`, no stale `data\` next to a new one. The dock shows the new version in the log. |
 | 3 | Legacy copy | Before installing, put a dummy `master-audio-mix.dll` into `<OBS>\obs-plugins\64bit\` and a folder `<OBS>\data\obs-plugins\master-audio-mix\` with a file in it. Then install. | Both are gone afterwards. OBS loads the plugin from `C:\ProgramData\obs-studio\plugins\` and not from the legacy path. |
 | 4 | Uninstall | Uninstall through *Apps & features*. | The plugin folder is gone, `<OBS>\obs-plugins\64bit\master-audio-mix.dll` is gone, OBS starts without the dock and without a load error in the log. Other plugins in the same folders are untouched. |
-| 5 | Portable | Do not run the installer. Unzip `master-audio-mix-<version>-windows-x64.zip` into `<portable root>\plugins\master-audio-mix\`. | OBS started from that folder lists the dock; nothing was written to `C:\ProgramData`. |
+| 5 | Portable | Do not run the installer. The zip already carries the folder `master-audio-mix\` (DLL, `data\`, `LICENSE`), so unzip it into `<portable root>\plugins\` - not into `plugins\master-audio-mix\`, or the tree ends up one level too deep. | OBS started from that folder lists the dock; nothing was written to `C:\ProgramData`. |
 
 Step 3 is the one that matters most: OBS 33 still accepts the old
 `obs-plugins\64bit` layout, so a leftover copy there wins over the new one and

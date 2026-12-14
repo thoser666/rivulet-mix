@@ -51,21 +51,30 @@ Plugin mit MSVC gebaut (siehe unten).
 1. **Visual Studio 2022 Build Tools** mit Workload
    „Desktopentwicklung mit C++" installieren (liefert `cl.exe`, `cmake`,
    `ninja`).
-2. **OBS SDK** herunterladen — es enthält MSVC-`libobs`/`obs-frontend-api`
-   CMake-Pakete **und die passende MSVC-Qt6**. Auf
-   <https://obsproject.com/wiki/Install-Instructions> gibt es den Link auf die
-   neueste SDK-Version („Windows SDK"). Alternativ den Download-Link aus den
-   OBS-Release-Notes einer Version nehmen.
-3. Konfigurieren (in einer **x64 Native Tools**-Eingabeaufforderung):
+2. **OBS SDK bereitstellen.** OBS liefert kein eigenes SDK-Zip mehr, und Qt6
+   ist nicht im OBS-Installer enthalten. Das Skript des Projekts holt die
+   festgeschriebenen OBS-Quellen und `obs-deps` (darin Qt6), prüft ihre
+   SHA-256, baut `libobs` und `obs-frontend-api` und legt das SDK unter
+   `.ci-deps` ab — danach baut es das Plugin, die Tests und das Zip. Genau
+   dieses Skript benutzen die Windows-CI und das Release:
+
+   ```powershell
+   pwsh -File .github/scripts/build-windows-msvc.ps1 -Configuration Release
+   ```
+
+   Ergebnis: `.ci-deps\` (das SDK) und
+   `release\master-audio-mix-<version>-windows-x64.zip`.
+3. Nur wenn du selbst konfigurieren willst (in einer **x64 Native Tools**-
+   Eingabeaufforderung), mit dem Präfix aus Schritt 2:
 
    ```bat
    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release ^
-         -DCMAKE_PREFIX_PATH=C:\obs-sdk
+         -DCMAKE_PREFIX_PATH=%CD%\.ci-deps
    cmake --build build
    ```
 
-   `C:\obs-sdk` ist der Ordner, in dem das SDK entpackt wurde (enthält
-   `lib/cmake/libobs`, `lib/cmake/obs-frontend-api` und die Qt6-Pakete).
+   Das Präfix enthält `cmake\libobsConfig.cmake`,
+   `cmake\obs-frontend-apiConfig.cmake` und die Qt6-Pakete aus `obs-deps`.
 
 > **Hinweis für CI/Automation:** Die CMake-Datei dieses Projekts nutzt
 > `find_package(ObsSdk)`. Mit dem offiziellen SDK wird automatisch das
@@ -75,8 +84,10 @@ Plugin mit MSVC gebaut (siehe unten).
 > **Alternativ ohne lokales SDK:** Der GitHub-Actions-Workflow
 > `.github/workflows/msvc-build.yml` baut das Plugin mit MSVC gegen das
 > offizielle OBS SDK und stellt das fertige Installations-Zip als
-> Build-Artefakt bereit (siehe README → „Continuous Integration"). Das kann
-> direkt entpackt werden (User-Plugin-Ordner unten), ohne selbst zu bauen.
+> Build-Artefakt bereit (siehe README → „Continuous Integration"). Das Zip
+> enthält bereits den Ordner `master-audio-mix\` (DLL, `data\`, `LICENSE`) und
+> wird in `C:\ProgramData\obs-studio\plugins\` beziehungsweise
+> `<Portable-Root>\plugins\` entpackt — ohne selbst zu bauen.
 
 ---
 
@@ -109,13 +120,16 @@ nicht mehr.
 `installer/`) installiert nach
 `C:\ProgramData\obs-studio\plugins\master-audio-mix` und
 
-1. legt DLL und Locale-Dateien im OBS-33-Layout ab,
+1. legt DLL, `LICENSE` und `data\` mit den Locale-Dateien und der
+   `manifest.json` im OBS-33-Layout ab,
 2. **entfernt vorhandene Legacy-Kopien** in `obs-plugins\64bit`,
    `data\obs-plugins\master-audio-mix`, dem alten
    `…\plugins\master-audio-mix\bin\64bit` und
    `%APPDATA%\obs-studio\plugins\master-audio-mix`, damit keine veraltete
    Version die neue überdeckt,
-3. richtet einen Uninstaller ein („Apps → Rivulet Mix").
+3. richtet einen Uninstaller ein („Apps → Rivulet Mix"),
+4. bietet am Ende „OBS Studio starten" an (abwählbar, und nur wenn OBS
+   gefunden wurde).
 
 Da ProgramData maschinenweit ist, läuft das Setup immer mit Admin-Rechten
 (UAC-Abfrage).
@@ -127,23 +141,27 @@ ausführen*. Die SHA-256-Prüfsummen der Dateien stehen in den Release-Notes
 
 ### Manuell
 
-DLL und `data`-Ordner in den OBS-33-Pluginordner kopieren:
+Den gebauten Baum in den OBS-33-Pluginordner installieren:
 
 ```powershell
-$dest = "C:\ProgramData\obs-studio\plugins\master-audio-mix"
-New-Item -ItemType Directory -Force -Path "$dest\data\locale" | Out-Null
-Copy-Item build\master-audio-mix.dll $dest
-Copy-Item data\locale\*.ini "$dest\data\locale"
+cmake --install build --config Release `
+  --prefix C:\ProgramData\obs-studio\plugins\master-audio-mix
 ```
 
-Für Portable-OBS denselben Baum unter `<Portable-Root>\plugins\` anlegen.
+Das schreibt die DLL, `LICENSE`, `data\locale\*.ini` und die beim Bauen
+erzeugte `data\manifest.json`. Wer von Hand kopiert, muss die
+`manifest.json` aus `build\data\` mitnehmen — ohne sie kennt OBS die Version
+des Plugins nicht.
+
+Für Portable-OBS dasselbe mit `--prefix <Portable-Root>\plugins\master-audio-mix`.
 
 ---
 
 ## Downloads prüfen
 
-Auf der Release-Seite liegen neben den Paketen `SHA256SUMS` und `LICENSE`. Alle
-fünf Dateien in einen Ordner legen, dann die Prüfsummen vergleichen:
+Auf der Release-Seite liegen neben den Paketen `SHA256SUMS`, `LICENSE` und die
+SBOM-Datei `master-audio-mix-<version>.cdx.json`. Alle sechs Dateien in einen
+Ordner legen, dann die Prüfsummen vergleichen:
 
 ```bash
 # Linux
@@ -183,8 +201,9 @@ Pakete nicht.
 
 ## Profil-Einstellungen
 
-Fader, Mute, Ausgabegerät und Monitoring werden **pro OBS-Profil** in einer
-JSON-Datei gespeichert:
+Fader, Mute, Limiter, Monitor-Lautstärke, Ausgabegerät und Monitoring werden
+**pro OBS-Profil** in einer JSON-Datei gespeichert; dazu kommt das Journal von
+*Trim All Sources*:
 
 ```
 <Profil-Ordner>\master-audio-mix.json
@@ -193,8 +212,8 @@ JSON-Datei gespeichert:
 Gespeichert wird beim Ändern eines Reglers (gebündelt, ~400 ms nach der
 letzten Änderung), beim Profilwechsel und beim Beenden von OBS. Beim Start
 und bei jedem Profilwechsel wird der Zustand wiederhergestellt. Fehlende
-Werte fallen auf die Standardwerte zurück (Fader 100 %, nicht stumm,
-Monitoring aus, kein Gerät).
+Werte fallen auf die Standardwerte zurück (Fader 100 %, nicht stumm, Limiter
+aus, Monitor-Lautstärke 100 %, Monitoring aus, kein Gerät).
 
 ## Problembehandlung
 
@@ -202,7 +221,8 @@ Monitoring aus, kein Gerät).
 (`%APPDATA%\obs-studio\logs\`):
 
 - Plugin wurde mit MinGW gebaut → mit MSVC neu bauen (siehe oben).
-- OBS ist älter als 28 → Qt5/obs-frontend-api fehlen; OBS aktualisieren.
+- OBS ist älter als 33 → die Plugin-Schnittstelle der Version 33 und das
+  Audio-Monitoring fehlen; OBS aktualisieren.
 
 **Plugin ist im Dock-Menü nicht sichtbar:**
 
