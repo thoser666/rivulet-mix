@@ -372,36 +372,43 @@ ffmpeg -i aufnahme.mkv -ac 1 -ar 48000 aufnahme.wav
 build\echo-scan.exe aufnahme.wav
 ```
 
-Was der Wert bedeutet: eine Kopie mit Verstärkung g ergibt `g / (1 + g^2)`,
-also 0.4 bei −6 dB und 0.5 bei gleicher Lautstärke. Beide Signale stecken in
-der Normierung, deshalb ist 0.5 die Obergrenze für eine einzelne Kopie.
+Das Werkzeug korreliert die **erste Differenz** des Signals, nicht das Signal
+selbst. Eine verzögerte Kopie übersteht das – der Filter ist linear –, ein
+gleichmäßiger Bass oder ein Kick verliert aber fast seine ganze Energie und
+damit die Periode, die sonst wie eine Verzögerung aussieht. Ohne den Filter
+erreichten laute Drums 0.74 bei 18 ms und galten als Kopie.
+
+Eine Kopie mit Verstärkung g ergibt `g / (1 + g^2)`, also 0.4 bei −6 dB und
+0.5 bei gleicher Lautstärke. Beide Signale stecken in der Normierung,
+deshalb ist 0.5 die Obergrenze für eine einzelne Kopie.
 
 | Wert | Was er ist |
 | --- | --- |
 | 0.0 | nichts wiederholt sich |
-| 0.1 bis 0.5 | Musik, die sich selbst wiederholt (Bass, Akkord, Beat) |
-| 0.4 | eine Kopie bei −6 dB |
-| 0.5 | eine Kopie bei gleicher Lautstärke |
+| 0.1 bis 0.2 | Musik, Sprache oder Drums: ein Rhythmus, aber keine Kopie |
+| 0.3 bis 0.45 | eine Kopie bei etwa −6 dB |
+| 0.5 | eine Kopie bei gleicher Lautstärke; ab hier `FAIL` |
 | 0.8 | eine Monitorschleife bei 0.9 Verstärkung |
 
-Die Zahlen sind gemessen: 40 Abschnitte einer 119-Minuten-Musikaufnahme
-erreichen 0.10 bis 0.47. Deshalb steht die Standardschwelle bei 0.50, und
-deshalb beginnt der Lag-Bereich bei 10 ms – darunter erreicht die Welligkeit
-einer Basslinie allein schon 0.6.
+Gemessen auf diesem Rechner, mono, 48 kHz: 40 Abschnitte einer
+119-Minuten-Musikaufnahme liegen bei 0.19 oder darunter – ein Abschnitt
+erreicht 0.67 bei einer Verzögerung, die nur 1 von 8 Fenstern teilt, und geht
+deshalb durch; 68 s Sprache ergeben 0.05; 30 s laute Drums 0.02. Eine stille
+Aufnahme endet mit `error: nothing to analyse` (Exit 2).
 
 `FAIL` braucht beides: 0.50 oder mehr **und** dieselbe Verzögerung in den
 meisten Fenstern. Eine Kopie bei gleicher Lautstärke erfüllt das, eine
-Schleife, die fast abhebt, auch. Eine Kopie bei −6 dB liegt bei 0.40, mitten
-im Bereich der Musik, und geht im Standard bewusst durch – ein falsches `FAIL`
-auf Musik war ja das Problem.
+Schleife, die fast abhebt, auch.
 
 Eine leise Kopie findet man mit zwei Aufnahmen: 30 s mit **Monitor Master
 Bus** aus, 30 s mit an, sonst alles gleich. Beide mit
-`--threshold 0.40` scannen. Die Schleife fügt eine Verzögerung hinzu, die die
+`--threshold 0.30` scannen. Die Schleife fügt eine Verzögerung hinzu, die die
 andere Aufnahme nicht hat, und die Datei mit Monitoring meldet `FAIL` genau
-dort. Der Exit-Code sagt dasselbe für ein Skript (0 sauber, 1 späte Kopie,
-2 falsche Eingabe). `build\echo-scan.exe --selftest` prüft das Werkzeug selbst,
-ohne Aufnahme. Siehe README → „Measuring the echo in a recording".
+dort. Eine Kopie bei 30 ms und −6 dB erreichte 0.42 in Sprache (8 von 8
+Fenstern), 0.33 in lauten Drums (5 von 8) und 0.39 in Musik (8 von 8). Der
+Exit-Code sagt dasselbe für ein Skript (0 sauber, 1 späte Kopie, 2 falsche
+Eingabe). `build\echo-scan.exe --selftest` prüft das Werkzeug selbst, ohne
+Aufnahme. Siehe README → „Measuring the echo in a recording".
 
 ### ThreadSanitizer und AddressSanitizer
 

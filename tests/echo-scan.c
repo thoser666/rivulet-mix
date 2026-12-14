@@ -12,21 +12,26 @@
  * -12 dB. Both signals are in the normalisation, so 0.50 is the ceiling for a
  * single copy and not a failure of the detector.
 
- * The score alone cannot decide: music repeats itself. A bass note or a chord
- * correlates with itself at its own period, so music scores high on its own.
- * Measured on 40 passages of a 119 minute music recording, the peak is 0.10 to
- * 0.47 from 10 ms up, and up to 0.70 below that, where the smoothness of a
- * bass line dominates. The default threshold is 0.50 - a copy at the same
- * level - and the lag floor is 10 ms.
+ * The score alone cannot decide: material repeats itself. A bass note, a
+ * chord, a kick drum - each has a period inside the lag range. The scan
+ * therefore correlates the first difference, which a delayed copy survives
+ * (the filter is linear) while a steady tone loses its energy, and the lag
+ * floor is 10 ms.
 
  * The verdict also needs the same lag in most windows: one fixed delay is a
  * loop that feeds the mix twice, lags that jump from window to window are the
  * material repeating. Both conditions together keep music from failing.
 
- * What that costs: a copy at -6 dB scores 0.40, inside the range music reaches
- * on its own, so the default misses it. To find it, scan a recording with
- * monitoring and one without, both with --threshold 0.35, and compare the
- * lags - the loop adds one that the other recording does not have.
+ * Measured on this machine, mono 48 kHz: 40 passages of a 119 minute music
+ * recording score 0.19 or less (one passage 0.67 at a lag 1 of 8 windows
+ * shares), 68 s of speech 0.05, 30 s of loud drums 0.02 - against 0.74 at
+ * 18 ms before the first difference was applied. The default threshold is
+ * 0.50, a copy at the same level.
+
+ * What that costs: a copy at -6 dB scores 0.33 to 0.42, so the default misses
+ * it. To find it, scan a recording with monitoring and one without, both with
+ * --threshold 0.30, and compare the lags - the loop adds one the other
+ * recording does not have.
  *
  * What the tool looks for is the monitoring loop of the plugin: monitoring plays
  * the bus on the monitoring device, Desktop Audio records that device, and the
@@ -469,6 +474,8 @@ static struct scan_result scan(const double *x, size_t frames, unsigned rate,
 	size_t max_lag;
 	size_t step;
 	size_t lag;
+	size_t i;
+	double *pre;
 	struct scan_result result;
 	unsigned w;
 
@@ -496,6 +503,17 @@ static struct scan_result scan(const double *x, size_t frames, unsigned rate,
 	 * so a peak there says more about the range than about the recording. */
 	if (max_lag > min_lag + step)
 		max_lag -= step;
+
+	/* Correlate the first difference, not the signal. A delayed copy survives
+	 * that filter unchanged (it is linear), while a steady bass note loses
+	 * almost all of its energy and with it its false period. */
+	pre = (double *)malloc(frames * sizeof(double));
+	if (!pre)
+		return result;
+	pre[0] = x[0];
+	for (i = 1; i < frames; i++)
+		pre[i] = x[i] - x[i - 1];
+	x = pre;
 
 	windows = pick_windows(x, frames, window_len, starts);
 
@@ -541,6 +559,7 @@ static struct scan_result scan(const double *x, size_t frames, unsigned rate,
 
 	result.windows = windows;
 	result.analysed_s = (double)windows * (double)window_len / (double)rate;
+	free(pre);
 	return result;
 }
 
@@ -800,6 +819,42 @@ static int selftest(void)
 		free(music);
 	}
 
+	/* 8. Loud drums: a kick on every beat puts a 55 Hz tone in every window,
+	 * and a tone has a period inside the lag range. Without the high-pass
+	 * this scored 0.74 at 18 ms and was reported as a copy - the reason the
+	 * scan correlates the first difference. */
+	{
+		size_t block = rate / 2;
+		double *beat = (double *)malloc(block * 4u * sizeof(double));
+		size_t b;
+
+		if (!beat) {
+			printf("FAIL: out of memory\n");
+			free(signal);
+			free(copy);
+			return 1;
+		}
+		for (b = 0; b < 4; b++) {
+			for (n = 0; n < block; n++) {
+				double t = (double)n / (double)rate;
+				double hit = fmod(t, 0.25);
+
+				beat[b * block + n] =
+					0.9 * sin(2.0 * PI * 55.0 * t) *
+						exp(-18.0 * fmod(t, 0.5)) +
+					0.4 * noise() * exp(-120.0 * hit);
+			}
+		}
+		selftest_check(wav_write("echo-scan-10.wav", beat, block * 4u,
+					  rate, 1, false),
+			       "write four beats of loud drums");
+		selftest_scan("echo-scan-10.wav", DEFAULT_THRESHOLD, &detected,
+			      &lag_ms);
+		selftest_check(!detected,
+			       "a kick with a period is not a late copy");
+		free(beat);
+	}
+
 	free(signal);
 	free(copy);
 
@@ -813,6 +868,7 @@ static int selftest(void)
 	remove("echo-scan-7.wav");
 	remove("echo-scan-8.wav");
 	remove("echo-scan-9.wav");
+	remove("echo-scan-10.wav");
 
 	if (selftest_failures) {
 		printf("%d check(s) failed\n", selftest_failures);

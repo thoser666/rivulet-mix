@@ -439,43 +439,46 @@ build/echo-scan recording.wav
 
 #### What the number means
 
+The scan correlates the **first difference** of the signal, not the signal
+itself. A delayed copy survives that - the filter is linear - but a steady
+bass note or a kick loses most of its energy, and with it the period that
+would otherwise look like a delay. Without that filter, loud drums scored
+0.74 at 18 ms and were reported as a copy.
+
 For a copy of gain g the score is `g / (1 + g^2)`: both signals are in the
 normalisation, so 0.5 is the ceiling for a single copy.
 
 | Score | What it is |
 | --- | --- |
 | 0.0 | nothing repeats |
-| 0.1 to 0.5 | music repeating itself: a bass note, a chord, a beat |
-| 0.4 | a copy at -6 dB |
-| 0.5 | a copy at the same level |
-| 0.8 | a monitoring loop at 0.9 gain, a chain of copies |
+| 0.1 to 0.2 | music, speech or drums: a rhythm, but no delayed copy |
+| 0.3 to 0.45 | a copy at about -6 dB |
+| 0.5 | a copy at the same level; `FAIL` starts here |
+| 0.8 | a monitoring loop at 0.9 gain |
 
-The numbers are measured, not chosen: 40 passages of a 119 minute music
-recording (mono, 48 kHz) peak at 0.10 to 0.47. That is why the default
-threshold is 0.50 and why the lag range starts at 10 ms - below 10 ms the
-smoothness of a bass line alone reaches 0.6.
+Measured on this machine, mono, 48 kHz: 40 passages of a 119 minute music
+recording score 0.19 or less - one passage reaches 0.67 at a lag that only 1
+of 8 windows shares, so it still passes; 68 s of speech scores 0.05; 30 s of
+loud drums 0.02. A silent recording stops with `error: nothing to analyse`
+(exit 2).
 
 `FAIL` needs both: 0.50 or more, and the same lag in most of the windows. A
-copy at the same level does that, and so does a loop that nearly runs away. A
-copy at -6 dB scores 0.40, inside the range music reaches on its own, so the
-default passes it on purpose - a false `FAIL` on music is the problem this
-calibration fixes.
+copy at the same level does that, and so does a loop that nearly runs away.
 
 #### Finding a quiet copy: record with and without monitoring
 
-A normal monitoring loop is about -6 dB, so compare two recordings instead of
-trusting one number:
+A normal monitoring loop is about -6 dB, so compare two recordings:
 
 1. Record 30 s with **Monitor Master Bus** off, then 30 s with it on. Same
    sources, same device, same settings otherwise.
-2. Scan both with a lowered threshold: `build/echo-scan --threshold 0.40`.
+2. Scan both with `--threshold 0.30`.
 3. The loop adds a lag that the other recording does not have, and the file
    with monitoring fails at that lag.
 
-With the same music, a 30 ms copy at -6 dB failed at `--threshold 0.40` in 5
-of 8 windows; the same music without the copy passed. All 40 music passages
-pass at 0.40 as well, so that bar is low enough for a quiet loop and still
-above the material.
+A 30 ms copy at -6 dB reached 0.42 in speech (8 of 8 windows), 0.33 in loud
+drums (5 of 8) and 0.39 in music (8 of 8); all three fail at 0.30. Speech,
+drums and all 40 music passages pass at 0.30 without the copy, so that bar is
+low enough for a quiet loop and still above the material.
 
 The exit status matches the verdict - 0 clean, 1 late copy, 2 bad input - so a
 script can use it. `--threshold`, `--min-lag-ms` and `--max-lag-ms` change the

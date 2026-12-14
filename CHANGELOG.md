@@ -47,15 +47,18 @@
 
 ### Fixed
 
-- **`echo-scan` reported `FAIL` for ordinary music.** The threshold was 0.30
-  and the lag range started at 2 ms, where 40 passages of a 119 minute music
-  recording peak at 0.10 to 0.70 on their own. The default is now 0.50 - a
-  copy at the same level, since a copy of gain g scores g / (1 + g^2) - and
-  the range starts at 10 ms. `FAIL` also needs the same lag in most of the up
-  to eight windows, so scattered lags from the material itself pass. All 40
-  passages pass at 0.50 and at 0.40; a 30 ms copy at -6 dB in the same music
-  fails at 0.40, which is the with/without-monitoring comparison the README
-  now documents. `README.md` and `INSTALL.md` say what each score means.
+- **`echo-scan` reported `FAIL` for ordinary music and for loud drums.** The
+  threshold was 0.30 with a 2 ms lag floor, where 40 passages of a 119 minute
+  music recording peaked at 0.10 to 0.70 on their own, and a kick drum
+  reached 0.74 at 18 ms because a 55 Hz tone has a period inside the range.
+  The scan now runs from 10 ms over up to eight windows, correlates the first
+  difference so a steady tone loses its period, and `FAIL` needs 0.50 - a copy
+  at the same level, since a copy of gain g scores g / (1 + g^2) - plus the
+  same delay in most windows. The same music now scores 0.19 or less (one
+  passage 0.67, shared by 1 of 8 windows), speech 0.05, loud drums 0.02. A
+  30 ms copy at -6 dB still scores 0.33 to 0.42, so the with/without-
+  monitoring comparison at `--threshold 0.30` finds it. `README.md` and
+  `INSTALL.md` say what each score means.
 
 - **The feedback warning was wrong about monitoring.** `README.md` claimed a
   feedback loop was "structurally impossible" and that monitoring cannot cause
