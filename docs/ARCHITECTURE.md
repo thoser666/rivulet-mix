@@ -59,6 +59,14 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   can take hundreds of milliseconds and would stall the whole mix.
 - The audio path takes the output lock with a **5 ms timeout** and drops the
   block instead of stalling when the device runs behind.
+- The bus source has **zero track routing**
+  (`obs_source_set_audio_mixers(..., 0)`), so the bus cannot re-enter the sum
+  through the mixer. That closes the direct loop only. Monitoring plays the bus
+  on OBS' monitoring device, and a **Desktop Audio** source on that same device
+  captures it and feeds it back into the tracks - one trip per loop, each
+  delayed by the 40 ms lead plus the device and capture buffers. The plugin
+  cannot detect this (it does not know which device Desktop Audio records), so
+  the docs warn and `echo-scan` measures a recording.
 - The bus source is **private**: a public source that is in no scene trips OBS'
   source-leak detection at shutdown.
 - *Trim All Sources* writes the pre-trim volumes to a journal **before** OBS

@@ -38,6 +38,21 @@
   (clean, 40 ms, 90 ms, -12 dB below the threshold, silence, 16-bit and float
   WAV), so CI runs it without a recording and without OBS.
 
+### Fixed
+
+- **The feedback warning was wrong about monitoring.** `README.md` claimed a
+  feedback loop was "structurally impossible" and that monitoring cannot cause
+  feedback. The direct loop is closed (the bus source has zero track routing),
+  but monitoring plays the bus on the monitoring device, and a **Desktop Audio**
+  source on that same device captures it and sums it back into the tracks - the
+  bus then contains itself, delayed by the 40 ms lead plus the device and capture
+  buffers. One trip is a slap-back echo, several are reverb, and near unity loop
+  gain it howls. `README.md`, `docs/ARCHITECTURE.md` and `INSTALL.md` say what is
+  closed, what is not, and how to check it (monitoring device vs Desktop Audio
+  device, Desktop Audio off, lower monitor volume). `master-mix-echo-tests` now
+  also covers that signal shape: a decaying loop at 0.5 and at 0.9 loop gain is
+  reported at the loop delay, so the measurement the docs point at is tested.
+
 ### Changed
 
 - **`INSTALL.md` matched against the installer.** The guide named an OBS SDK zip

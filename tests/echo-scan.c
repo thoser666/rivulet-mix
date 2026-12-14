@@ -12,6 +12,12 @@
  * The threshold is 0.30 by default, which is roughly a copy at -10 dB - well
  * above what a listener would call reverb.
  *
+ * What the tool looks for is the monitoring loop of the plugin: monitoring plays
+ * the bus on the monitoring device, Desktop Audio records that device, and the
+ * bus is summed into itself again after the loop delay. That is not one copy
+ * but a chain of decaying copies, and the correlation peak is still at the loop
+ * delay - the self-test covers that shape as well as a single copy.
+ *
  * It reads what OBS can write without a second tool: WAV, 16-bit PCM or 32-bit
  * float, any sample rate, mono or stereo (channel 0 is analysed). A recording in
  * MKV/MP4 has to be turned into WAV first:
@@ -493,6 +499,22 @@ static void add_copy(double *buffer, size_t frames, size_t delay, double gain)
 		buffer[i] += gain * buffer[i - delay];
 }
 
+/*
+ * A monitoring loop: the signal is played, captured and summed back after the
+ * loop delay, and that happens again on every trip. In place, so the gain
+ * compounds - 0.9 is a loop that nearly runs away, 0.5 one that decays into
+ * reverb.
+ */
+static void add_loop(double *buffer, size_t frames, size_t delay, double gain)
+{
+	size_t i;
+
+	if (delay >= frames)
+		return;
+	for (i = delay; i < frames; i++)
+		buffer[i] += gain * buffer[i - delay];
+}
+
 static int selftest_failures;
 
 static void selftest_check(bool ok, const char *what)
@@ -600,6 +622,25 @@ static int selftest(void)
 	selftest_check(detected && fabs(lag_ms - 90.0) <= 2.0,
 		       "a copy at 90 ms is reported as 90 ms");
 
+	/* 6. The shape the plugin's monitoring loop produces: not one copy but a
+	 * decaying chain. Both a reverb-like loop and one that nearly runs away
+	 * have to be reported at the loop delay. */
+	memcpy(copy, signal, frames * sizeof(double));
+	add_loop(copy, frames, echo, 0.5);
+	selftest_check(wav_write("echo-scan-7.wav", copy, frames, rate, 1, false),
+		       "write a monitoring loop with 0.5 loop gain");
+	selftest_scan("echo-scan-7.wav", DEFAULT_THRESHOLD, &detected, &lag_ms);
+	selftest_check(detected && fabs(lag_ms - 40.0) <= 2.0,
+		       "a decaying loop is reported at 40 ms");
+
+	memcpy(copy, signal, frames * sizeof(double));
+	add_loop(copy, frames, echo, 0.9);
+	selftest_check(wav_write("echo-scan-8.wav", copy, frames, rate, 2, false),
+		       "write a monitoring loop with 0.9 loop gain");
+	selftest_scan("echo-scan-8.wav", DEFAULT_THRESHOLD, &detected, &lag_ms);
+	selftest_check(detected && fabs(lag_ms - 40.0) <= 2.0,
+		       "a loop that nearly runs away is reported at 40 ms");
+
 	free(signal);
 	free(copy);
 
@@ -609,6 +650,8 @@ static int selftest(void)
 	remove("echo-scan-4.wav");
 	remove("echo-scan-5.wav");
 	remove("echo-scan-6.wav");
+	remove("echo-scan-7.wav");
+	remove("echo-scan-8.wav");
 
 	if (selftest_failures) {
 		printf("%d check(s) failed\n", selftest_failures);
