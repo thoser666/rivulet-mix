@@ -67,6 +67,12 @@ not both.
   `gh attestation verify <file> --repo thoser666/rivulet-mix` shows that it
   was built by this repository's release workflow, from the tag, and
   compares the digest with the file you have.
+- **Source code.** The plugin and `echo-scan` are GPL-2.0-or-later; the full
+  licence text ships as `LICENSE`. The source of this release is the
+  repository at the tag:
+  [`{{TAG}}`](https://github.com/thoser666/rivulet-mix/tree/{{TAG}}). That is
+  the exact code these files were built from, so no separate source archive
+  is needed - this link is the source the licence asks for.
 
 ### Checksums
 
