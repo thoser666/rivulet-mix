@@ -159,9 +159,10 @@ Für Portable-OBS dasselbe mit `--prefix <Portable-Root>\plugins\master-audio-mi
 
 ## Downloads prüfen
 
-Auf der Release-Seite liegen neben den Paketen `SHA256SUMS`, `LICENSE` und die
-SBOM-Datei `master-audio-mix-<version>.cdx.json`. Alle sechs Dateien in einen
-Ordner legen, dann die Prüfsummen vergleichen:
+Auf der Release-Seite liegen neben den Paketen `SHA256SUMS`, `LICENSE`, die
+SBOM-Datei `master-audio-mix-<version>.cdx.json` und das Messwerkzeug
+`echo-scan-<version>-windows-x64.exe`. Alle sieben Dateien in einen Ordner
+legen, dann die Prüfsummen vergleichen:
 
 ```bash
 # Linux
@@ -350,7 +351,9 @@ das Signal mit sich selbst über 2 bis 200 ms und nennt Verzögerung und
 Stärke. Damit wird der Hall messbar statt nur hörbar.
 
 Einmal bauen. Ein OBS-SDK ist nicht nötig: ohne SDK baut cmake nur die Tests
-und dieses Werkzeug.
+und dieses Werkzeug. Wer das veröffentlichte Windows-Paket nutzt, muss nichts
+bauen: das Werkzeug liegt als `echo-scan-<version>-windows-x64.exe` im
+Release.
 
 ```powershell
 cmake -S . -B build
