@@ -242,10 +242,11 @@ aus, Monitor-Lautstärke 100 %, Monitoring aus, kein Gerät).
   „Monitor Master Bus" spielt den Bus auf dem Monitoring-Gerät, und Desktop
   Audio nimmt genau dieses Gerät ab. Sind beide dasselbe Gerät (Standard: beide
   „Standard"), landet der Bus wieder im Mix — mit der Monitoring-Verzögerung als
-  späte Kopie. Prüfen: Einstellungen → Audio, Monitoring-Gerät und
-  Desktop-Audio-Gerät müssen verschieden sein. Messen statt hören: 10 s
-  aufnehmen, nach WAV wandeln, `echo-scan` laufen lassen (siehe „Hall in einer
-  Aufnahme messen"). Siehe README → „Feedback warning".
+  späte Kopie. Das Dock warnt rot, solange Monitoring- oder Ausgabegerät das
+  Gerät einer aktiven Desktop-Audio-Quelle ist. Prüfen: Einstellungen → Audio,
+  Monitoring-Gerät und Desktop-Audio-Gerät müssen verschieden sein. Messen
+  statt hören: 10 s aufnehmen, nach WAV wandeln, `echo-scan` laufen lassen
+  (siehe „Hall in einer Aufnahme messen"). Siehe README → „Feedback warning".
 
 ---
 
@@ -337,7 +338,7 @@ ctest --test-dir build --output-on-failure
 | `master-mix-cycle-tests` | Zyklusabschluss unabhängig von der Blockreihenfolge, ein Zyklus pro Timestamp, der erste Zyklus wartet nie auf Stille, Stille nach zwei verpassten Zyklen, ein später Block ersetzt die Stille, Mixes außerhalb des gültigen Bereichs |
 | `master-mix-trim-tests` | Hinzufügen/Suchen/Entfernen, Rebase relativ zum Gain, Ziel-Lautstärken, Journal (unbenannte Quellen übersprungen, doppelte Namen zusammengefasst, UUIDs erfasst), ein Eintrag pro UUID und pro Name, umbenannte Quelle über die UUID gefunden, ein wiederverwendeter Name erbt die alte Lautstärke nicht, Format-v1-Einträge fallen auf den Namen zurück, eine reine Namensquelle läuft nach drei Starts ab, Ablösung angewandter Einträge, Ladepolitik beim Profilwechsel und beim Fortsetzen des Modus, Szenensammlungs-Wechsel |
 | `master-mix-device-tests` | Ladepolitik für eine gespeicherte Auswahl (keine Auswahl, `default`, vorhandenes Gerät, fehlendes Gerät in einer nutzbaren Liste, noch keine Liste), Prüfintervall (sofort fällig, nicht vor Ablauf, nicht durch eine rückwärts laufende Uhr verschoben) und die Wartezeit vor einem erneuten Öffnen (1–2 s zu Beginn, mit jedem Fehlschlag wachsend, gedeckelt) |
-| `master-mix-echo-tests` | Selbsttest von `echo-scan` (ein Werkzeug, keine Suite des Plugins): erzeugt Rauschen mit und ohne verzögerte Kopie, schreibt es als 16-Bit- und Float-WAV, mono und stereo, und prüft, dass der Scanner die richtige Verzögerung meldet (40 ms, 90 ms) und eine saubere oder stille Aufnahme in Ruhe lässt; Kopien bei −6 dB und −12 dB liegen unter der Standardschwelle und über einer abgesenkten; eine Schleife bei 0.9 Verstärkung wird gemeldet, eine bei 0.5 braucht die abgesenkte Schwelle; und ein Takt Musik mit wechselnden Noten wird nicht gemeldet – der Fall, gegen den die Standardschwelle kalibriert ist |
+| `master-mix-echo-tests` | Selbsttest von `echo-scan` (ein Werkzeug, keine Suite des Plugins): erzeugt Rauschen mit und ohne verzögerte Kopie, schreibt es als 16-Bit- und Float-WAV, mono und stereo, und prüft, dass der Scanner die richtige Verzögerung meldet (40 ms, 90 ms) und eine saubere oder stille Aufnahme in Ruhe lässt; Kopien bei −6 dB und −12 dB liegen unter der Standardschwelle und über einer abgesenkten; eine Schleife bei 0.9 Verstärkung wird gemeldet, eine bei 0.5 braucht die abgesenkte Schwelle; ein Takt Musik mit wechselnden Noten wird nicht gemeldet – der Fall, gegen den die Standardschwelle kalibriert ist; und `--compare` gibt nur dann dem Monitoring die Schuld, wenn die Kopie in einer der beiden Aufnahmen liegt |
 
 ### Hall in einer Aufnahme messen
 
@@ -401,14 +402,21 @@ meisten Fenstern. Eine Kopie bei gleicher Lautstärke erfüllt das, eine
 Schleife, die fast abhebt, auch.
 
 Eine leise Kopie findet man mit zwei Aufnahmen: 30 s mit **Monitor Master
-Bus** aus, 30 s mit an, sonst alles gleich. Beide mit
-`--threshold 0.30` scannen. Die Schleife fügt eine Verzögerung hinzu, die die
-andere Aufnahme nicht hat, und die Datei mit Monitoring meldet `FAIL` genau
-dort. Eine Kopie bei 30 ms und −6 dB erreichte 0.42 in Sprache (8 von 8
-Fenstern), 0.33 in lauten Drums (5 von 8) und 0.39 in Musik (8 von 8). Der
-Exit-Code sagt dasselbe für ein Skript (0 sauber, 1 späte Kopie, 2 falsche
-Eingabe). `build\echo-scan.exe --selftest` prüft das Werkzeug selbst, ohne
-Aufnahme. Siehe README → „Measuring the echo in a recording".
+Bus** aus, 30 s mit an, sonst alles gleich. Das Werkzeug vergleicht sie selbst:
+
+```powershell
+build\echo-scan.exe --threshold 0.30 --compare mit-monitoring.wav ohne.wav
+```
+
+Es scannt beide Aufnahmen, nimmt die Verzögerung aus der Datei mit Monitoring
+und fragt die andere Datei nach derselben Verzögerung. `FAIL` (Exit 1) heißt:
+die Schleife fügt eine Kopie hinzu, die die andere Aufnahme nicht hat. Haben
+beide die Kopie, wiederholt sich etwas anderes. Eine Kopie bei 30 ms und −6 dB
+erreichte 0.42 in Sprache (8 von 8 Fenstern), 0.33 in lauten Drums (5 von 8)
+und 0.39 in Musik (8 von 8), alle drei unter `--threshold 0.30`. Der Exit-Code
+sagt dasselbe für ein Skript (0 sauber, 1 späte Kopie, 2 falsche Eingabe).
+`build\echo-scan.exe --selftest` prüft das Werkzeug selbst, ohne Aufnahme.
+Siehe README → „Measuring the echo in a recording".
 
 ### ThreadSanitizer und AddressSanitizer
 

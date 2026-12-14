@@ -30,9 +30,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build, for example 1.1.0 (no release is created)'
+        description: 'Version to build, for example 1.1.1 (no release is created)'
         required: true
-        default: '1.1.0'
+        default: '1.1.1'
 
 permissions:
   contents: write

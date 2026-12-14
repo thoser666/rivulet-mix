@@ -29,9 +29,9 @@
  * 0.50, a copy at the same level.
 
  * What that costs: a copy at -6 dB scores 0.33 to 0.42, so the default misses
- * it. To find it, scan a recording with monitoring and one without, both with
- * --threshold 0.30, and compare the lags - the loop adds one the other
- * recording does not have.
+ * it. To find it, record the same material once with monitoring and once
+ * without, and let --compare ask the second recording for the delay the first
+ * one shows: the loop adds a copy the other recording does not have.
  *
  * What the tool looks for is the monitoring loop of the plugin: monitoring plays
  * the bus on the monitoring device, Desktop Audio records that device, and the
@@ -48,10 +48,12 @@
  *
  * Usage:
  *   echo-scan [--threshold <0..1>] [--min-lag-ms <n>] [--max-lag-ms <n>] <file.wav>
+ *   echo-scan [--threshold <0..1>] --compare <with-monitoring.wav> <without.wav>
  *   echo-scan --selftest
  *
  * Exit status: 0 no late copy, 1 late copy found, 2 bad input - so a script can
- * use it as a test. The self-test needs no audio file: it generates its own
+ * use it as a test. --compare exits 1 when the with-monitoring recording holds
+ * a delay an otherwise identical recording without monitoring does not. The self-test needs no audio file: it generates its own
  * signals, writes them as WAV and scans them, so the detector is covered in CI
  * where no OBS and no recording exist.
  *
@@ -457,6 +459,131 @@ static double window_score(const double *s, size_t window_len, size_t lag)
 }
 
 /*
+ * One recording prepared for scanning: the first difference, the window length
+ * and the windows the scan votes with. --compare asks the recording without
+ * monitoring for a delay the other one reported, so the prepared form has to
+ * outlive the choice of lag.
+ */
+struct prepared {
+	double *pre;
+	size_t window_len;
+	unsigned windows;
+	size_t starts[WINDOWS_MAX];
+	size_t min_lag;
+	size_t max_lag;
+	size_t step;
+};
+
+static void prepared_free(struct prepared *p)
+{
+	free(p->pre);
+	memset(p, 0, sizeof(*p));
+}
+
+/* exact: one lag, the one the other recording reported - no range clamps and
+ * no "last lag left out", which are rules about a range. */
+static bool prepared_init(struct prepared *p, const double *x, size_t frames,
+			  unsigned rate, double min_lag_ms, double max_lag_ms,
+			  bool exact)
+{
+	size_t i;
+
+	memset(p, 0, sizeof(*p));
+	p->window_len = (size_t)((double)rate * WINDOW_SECONDS);
+	if (p->window_len > frames)
+		p->window_len = frames;
+	if (p->window_len < 2)
+		return false;
+
+	if (exact) {
+		p->min_lag =
+			(size_t)llround(min_lag_ms * (double)rate / 1000.0);
+		p->max_lag = p->min_lag;
+		p->step = 1;
+		/* The overlap has to keep some signal at the lag. */
+		if (p->min_lag < 1 || p->max_lag >= p->window_len / 2)
+			return false;
+	} else {
+		p->min_lag = (size_t)floor(min_lag_ms * (double)rate / 1000.0);
+		p->max_lag = (size_t)ceil(max_lag_ms * (double)rate / 1000.0);
+		if (p->min_lag < 1)
+			p->min_lag = 1;
+		/* The overlap has to keep some signal at the longest lag. */
+		if (p->max_lag >= p->window_len / 2)
+			p->max_lag = p->window_len / 2;
+		if (p->max_lag <= p->min_lag)
+			return false;
+
+		p->step = rate / 1000u;
+		if (p->step < 1)
+			p->step = 1;
+		/* The last lag of the range is left out. Any note whose
+		 * frequency divides 5 Hz repeats at 200 ms (20 periods of 100 Hz,
+		 * 40 of 200 Hz), so a peak there says more about the range than
+		 * about the recording. */
+		if (p->max_lag > p->min_lag + p->step)
+			p->max_lag -= p->step;
+	}
+
+	/* Correlate the first difference, not the signal. A delayed copy survives
+	 * that filter unchanged (it is linear), while a steady bass note loses
+	 * almost all of its energy and with it its false period. */
+	p->pre = (double *)malloc(frames * sizeof(double));
+	if (!p->pre)
+		return false;
+	p->pre[0] = x[0];
+	for (i = 1; i < frames; i++)
+		p->pre[i] = x[i] - x[i - 1];
+
+	p->windows = pick_windows(p->pre, frames, p->window_len, p->starts);
+	return true;
+}
+
+/* The correlation at one lag, over all windows together: a copy at one delay
+ * adds up in every window, a note's own period differs from window to window
+ * and cancels out. Also counts the windows that reach the threshold at that
+ * lag on their own. */
+static double prepared_score(const struct prepared *p, size_t lag,
+			     double threshold, unsigned *agreeing)
+{
+	double num = 0.0;
+	double e0 = 0.0;
+	double e1 = 0.0;
+	double den;
+	double score;
+	unsigned agree = 0;
+	unsigned w;
+
+	for (w = 0; w < p->windows; w++) {
+		const double *s = p->pre + p->starts[w];
+		size_t len = p->window_len - lag;
+		size_t n;
+
+		for (n = 0; n < len; n++) {
+			double a = s[n];
+			double b = s[n + lag];
+			num += a * b;
+			e0 += a * a;
+			e1 += b * b;
+		}
+	}
+	den = sqrt(e0 * e1);
+	score = (den > 0.0) ? num / den : 0.0;
+
+	/* A copy is in all windows; a period that only some passages share is
+	 * not. */
+	for (w = 0; w < p->windows; w++) {
+		if (window_score(p->pre + p->starts[w], p->window_len, lag) >=
+		    threshold)
+			agree++;
+	}
+
+	if (agreeing)
+		*agreeing = agree;
+	return score;
+}
+
+/*
  * Scans every window on its own, keeps the strongest lag and counts how many
  * windows report the same delay. A loop feeds the mix twice at one delay, so it
  * shows up in most windows; music correlates at its own period, which differs
@@ -466,82 +593,17 @@ static struct scan_result scan(const double *x, size_t frames, unsigned rate,
 			       double min_lag_ms, double max_lag_ms,
 			       double threshold)
 {
-	size_t window_len = (size_t)((double)rate * WINDOW_SECONDS);
-	size_t starts[WINDOWS_MAX];
-	double scores[WINDOWS_MAX];
-	unsigned windows;
-	size_t min_lag;
-	size_t max_lag;
-	size_t step;
-	size_t lag;
-	size_t i;
-	double *pre;
+	struct prepared p;
 	struct scan_result result;
-	unsigned w;
+	size_t lag;
 
 	memset(&result, 0, sizeof(result));
-	if (window_len > frames)
-		window_len = frames;
-	if (window_len < 2)
+	if (!prepared_init(&p, x, frames, rate, min_lag_ms, max_lag_ms, false))
 		return result;
 
-	min_lag = (size_t)floor(min_lag_ms * (double)rate / 1000.0);
-	max_lag = (size_t)ceil(max_lag_ms * (double)rate / 1000.0);
-	if (min_lag < 1)
-		min_lag = 1;
-	/* The overlap has to keep some signal at the longest lag. */
-	if (max_lag >= window_len / 2)
-		max_lag = window_len / 2;
-	if (max_lag <= min_lag)
-		return result;
+	for (lag = p.min_lag; lag <= p.max_lag; lag += p.step) {
+		double score = prepared_score(&p, lag, threshold, NULL);
 
-	step = rate / 1000u;
-	if (step < 1)
-		step = 1;
-	/* The last lag of the range is left out. Any note whose frequency
-	 * divides 5 Hz repeats at 200 ms (20 periods of 100 Hz, 40 of 200 Hz),
-	 * so a peak there says more about the range than about the recording. */
-	if (max_lag > min_lag + step)
-		max_lag -= step;
-
-	/* Correlate the first difference, not the signal. A delayed copy survives
-	 * that filter unchanged (it is linear), while a steady bass note loses
-	 * almost all of its energy and with it its false period. */
-	pre = (double *)malloc(frames * sizeof(double));
-	if (!pre)
-		return result;
-	pre[0] = x[0];
-	for (i = 1; i < frames; i++)
-		pre[i] = x[i] - x[i - 1];
-	x = pre;
-
-	windows = pick_windows(x, frames, window_len, starts);
-
-	/* The lag is chosen over all windows together: a copy at one delay adds
-	 * up in every window, a note's own period differs from window to window
-	 * and cancels out. */
-	for (lag = min_lag; lag <= max_lag; lag += step) {
-		double num = 0.0;
-		double e0 = 0.0;
-		double e1 = 0.0;
-		double den;
-		double score;
-
-		for (w = 0; w < windows; w++) {
-			const double *s = x + starts[w];
-			size_t len = window_len - lag;
-			size_t n;
-
-			for (n = 0; n < len; n++) {
-				double a = s[n];
-				double b = s[n + lag];
-				num += a * b;
-				e0 += a * a;
-				e1 += b * b;
-			}
-		}
-		den = sqrt(e0 * e1);
-		score = (den > 0.0) ? num / den : 0.0;
 		if (score > result.score) {
 			result.score = score;
 			result.lag_ms = (double)lag * 1000.0 / (double)rate;
@@ -549,18 +611,118 @@ static struct scan_result scan(const double *x, size_t frames, unsigned rate,
 		}
 	}
 
-	/* How many windows show that delay on their own. A copy is in all of
-	 * them; a period that only some passages share is not. */
-	for (w = 0; w < windows; w++) {
-		scores[w] = window_score(x + starts[w], window_len, result.lag);
-		if (scores[w] >= threshold)
-			result.agreeing++;
+	result.windows = p.windows;
+	result.analysed_s =
+		(double)p.windows * (double)p.window_len / (double)rate;
+	if (result.lag > 0)
+		result.score = prepared_score(&p, result.lag, threshold,
+					      &result.agreeing);
+	prepared_free(&p);
+	return result;
+}
+
+/* The score one recording has at one delay, with its own windows and its own
+ * sample rate. --compare asks the recording without monitoring for the delay it
+ * found in the other one. */
+static bool score_lag(const struct wav *w, double lag_ms, double threshold,
+		      double *score, unsigned *agreeing)
+{
+	struct prepared p;
+
+	if (!prepared_init(&p, w->samples, w->frames, w->rate, lag_ms, lag_ms,
+			   true))
+		return false;
+	*score = prepared_score(&p, p.min_lag, threshold, agreeing);
+	prepared_free(&p);
+	return true;
+}
+
+/* Defined below, together with the verdict it belongs to. */
+static bool reports_copy(const struct scan_result *r, double threshold);
+
+static void print_scan(const char *path, const struct scan_result *r)
+{
+	printf("  %s: best %.1f ms, correlation %.2f, %u of %u window(s)\n",
+	       path, r->lag_ms, r->score, r->agreeing, r->windows);
+}
+
+/*
+ * Two recordings of the same material, one with monitoring and one without.
+ * A normal loop only adds a copy at -6 dB, which is inside the range music
+ * reaches on its own, so the two are compared instead of each against a fixed
+ * bar: the delay the with-monitoring recording shows has to be missing from the
+ * other one. A copy both recordings share is not the monitoring path.
+ */
+static int compare_recordings(const char *with_path, const char *without_path,
+			      double threshold, double min_lag_ms,
+			      double max_lag_ms)
+{
+	struct wav a;
+	struct wav b;
+	struct scan_result ra;
+	struct scan_result rb;
+	double score_b = 0.0;
+	unsigned agree_b = 0;
+	int status;
+
+	printf("echo-scan: comparing '%s' (with monitoring) against '%s' "
+	       "(without), threshold %.2f\n",
+	       with_path, without_path, threshold);
+	if (!wav_load(with_path, &a))
+		return 2;
+	if (!wav_load(without_path, &b)) {
+		wav_free(&a);
+		return 2;
 	}
 
-	result.windows = windows;
-	result.analysed_s = (double)windows * (double)window_len / (double)rate;
-	free(pre);
-	return result;
+	ra = scan(a.samples, a.frames, a.rate, min_lag_ms, max_lag_ms,
+		  threshold);
+	rb = scan(b.samples, b.frames, b.rate, min_lag_ms, max_lag_ms,
+		  threshold);
+	if (ra.windows == 0 || ra.lag_ms <= 0.0 || rb.windows == 0) {
+		printf("error: nothing to analyse\n");
+		wav_free(&a);
+		wav_free(&b);
+		return 2;
+	}
+	print_scan(with_path, &ra);
+	print_scan(without_path, &rb);
+
+	if (!reports_copy(&ra, threshold)) {
+		printf("PASS: no late copy in '%s' - nothing for the comparison to "
+		       "explain\n",
+		       with_path);
+		wav_free(&a);
+		wav_free(&b);
+		return 0;
+	}
+
+	if (!score_lag(&b, ra.lag_ms, threshold, &score_b, &agree_b)) {
+		printf("error: '%s' is too short to measure at %.1f ms\n",
+		       without_path, ra.lag_ms);
+		wav_free(&a);
+		wav_free(&b);
+		return 2;
+	}
+	printf("  at %.1f ms: '%s' %.2f, '%s' %.2f (%u of %u window(s))\n",
+	       ra.lag_ms, with_path, ra.score, without_path, score_b, agree_b,
+	       rb.windows);
+
+	if (score_b < threshold) {
+		printf("FAIL: '%s' repeats at %.1f ms and '%s' does not - the "
+		       "monitoring path closes a loop\n",
+		       with_path, ra.lag_ms, without_path);
+		status = 1;
+	} else {
+		printf("PASS: both recordings repeat at %.1f ms - the copy is not "
+		       "the monitoring path\n",
+		       ra.lag_ms);
+		status = 0;
+	}
+
+	wav_free(&a);
+	wav_free(&b);
+	return status;
 }
 
 /*
@@ -855,6 +1017,19 @@ static int selftest(void)
 		free(beat);
 	}
 
+	/* 9. --compare: the copy is in the recording with monitoring and not in
+	 * the clean one, so the monitoring path is to blame - and when both
+	 * recordings have it, it is not. */
+	selftest_check(compare_recordings("echo-scan-2.wav", "echo-scan-1.wav",
+					  DEFAULT_THRESHOLD, LAG_MIN_MS,
+					  LAG_MAX_MS) == 1,
+		       "--compare blames the monitoring path for a copy only one "
+		       "recording has");
+	selftest_check(compare_recordings("echo-scan-2.wav", "echo-scan-2.wav",
+					  DEFAULT_THRESHOLD, LAG_MIN_MS,
+					  LAG_MAX_MS) == 0,
+		       "--compare blames no path when both recordings have the copy");
+
 	free(signal);
 	free(copy);
 
@@ -884,6 +1059,8 @@ static void usage(void)
 {
 	printf("usage: echo-scan [--threshold <0..1>] [--min-lag-ms <n>] "
 	       "[--max-lag-ms <n>] <file.wav>\n"
+	       "       echo-scan [--threshold <0..1>] --compare "
+	       "<with-monitoring.wav> <without.wav>\n"
 	       "       echo-scan --selftest\n");
 }
 
@@ -893,6 +1070,9 @@ int main(int argc, char **argv)
 	double min_lag_ms = LAG_MIN_MS;
 	double max_lag_ms = LAG_MAX_MS;
 	const char *path = NULL;
+	const char *files[2] = {NULL, NULL};
+	int file_count = 0;
+	bool compare = false;
 	struct wav w;
 	struct scan_result r;
 	bool detected;
@@ -908,6 +1088,8 @@ int main(int argc, char **argv)
 			min_lag_ms = atof(argv[++i]);
 		} else if (strcmp(argv[i], "--max-lag-ms") == 0 && i + 1 < argc) {
 			max_lag_ms = atof(argv[++i]);
+		} else if (strcmp(argv[i], "--compare") == 0) {
+			compare = true;
 		} else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
 			usage();
 			return 0;
@@ -915,15 +1097,21 @@ int main(int argc, char **argv)
 			printf("error: unknown option '%s'\n", argv[i]);
 			usage();
 			return 2;
-		} else if (!path) {
-			path = argv[i];
+		} else if (file_count < 2) {
+			files[file_count++] = argv[i];
 		} else {
-			printf("error: more than one input file\n");
+			printf("error: more than two input files\n");
 			return 2;
 		}
 	}
 
-	if (!path) {
+	if (compare && file_count != 2) {
+		printf("error: --compare needs two files: the recording with "
+		       "monitoring, then the one without\n");
+		usage();
+		return 2;
+	}
+	if (!compare && file_count != 1) {
 		usage();
 		return 2;
 	}
@@ -931,6 +1119,10 @@ int main(int argc, char **argv)
 		printf("error: --threshold has to be above 0 and at most 1\n");
 		return 2;
 	}
+	if (compare)
+		return compare_recordings(files[0], files[1], threshold,
+					  min_lag_ms, max_lag_ms);
+	path = files[0];
 
 	if (!wav_load(path, &w))
 		return 2;

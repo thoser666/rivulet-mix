@@ -34,7 +34,11 @@ hear, or what to write down.
     names the device, the combo keeps it. Plug it back: you hear it again
     within a few seconds, without selecting it again.
 12. **Switch.** Pick another output device: the sound moves at once, no error.
-13. **Get the commit.** In the folder the package was built from:
+13. **Monitoring loop.** Set the *Monitoring Device* (Settings -> Audio) to the
+    device Desktop Audio records and tick **Monitor Master Bus**: the dock shows
+    the red warning naming that source. Pick another monitoring device, or
+    untick **Monitor Master Bus**: the warning goes away.
+14. **Get the commit.** In the folder the package was built from:
 
     ```bash
     git log -1 --format=%H
@@ -43,11 +47,11 @@ hear, or what to write down.
     That full hash is what goes into `- Commit tested:`. For a dry-run package
     from `release.yml`, use the `github.sha` the run printed - the commit you
     dispatched from.
-14. **Write the record.** Copy the template below into
+15. **Write the record.** Copy the template below into
     `docs/hand-pass/<version>.md` and fill in every line: date, OBS version,
     Windows version, device, package, commit, and one row per step. Use `ok` or
     `failed` - nothing else.
-15. **Check it before the tag:**
+16. **Check it before the tag:**
 
     ```bash
     bash .github/scripts/check-hand-pass.sh <version>
@@ -56,7 +60,7 @@ hear, or what to write down.
     It has to print `Hand pass recorded for <version>: tested at <sha>, no source
     change since.` If it names changed files, the record names an older commit -
     do the pass again on the new package.
-16. **After the pass:** docs commits only. Any change under `src/`,
+17. **After the pass:** docs commits only. Any change under `src/`,
     `CMakeLists.txt`, `cmake/`, `data/` or `installer/` makes the record stale
     and the tag fails.
 
@@ -84,6 +88,7 @@ Copy this into `docs/hand-pass/<version>.md` and fill it in. Keep the
 | 4 Limiter | ok | `Limiter -3.2 dB`, no crackle at 150 % |
 | 5 Unplug | ok | `stopped working`, then reopened itself after the re-plug |
 | 6 Switch | ok | new `device output started` line, sound followed |
+| 7 Monitoring loop | ok | warning named "Desktop Audio", gone after the device change |
 ```
 
 A result of `failed` belongs in the file only with what you saw and what

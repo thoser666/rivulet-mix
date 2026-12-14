@@ -52,7 +52,7 @@ is not supported. See
 | Master fader | 0–150 % linear gain for the master bus. |
 | Mute | Silences the master bus. |
 | Limiter | Optional soft limiter on the master bus: instant attack, 100 ms release, -1 dBFS threshold. It keeps a hot mix from hard-clipping, preserves the stereo image (one gain for all channels) and shows its current gain reduction in the dock. Off by default, persisted per profile. It acts on what the plugin outputs (monitoring, direct device output, the master meter); OBS' stream/record mix is unaffected unless *Trim All Sources* is on. |
-| Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). Do not monitor to the device that OBS records as Desktop Audio: that device plays the bus and captures it again, which is the reverb this plugin cannot prevent - see [Feedback warning](#feedback-warning). |
+| Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). Do not monitor to the device that OBS records as Desktop Audio: that device plays the bus and captures it again, which is the reverb this plugin cannot prevent - the dock warns while that is the case, see [Feedback warning](#feedback-warning). |
 | Monitor volume | 0–100 % level of the playback paths only (OBS monitoring and the output device), applied after the limiter. The master meter, the clipping indicator and OBS' stream/record mix are unaffected — the headphone level while the master fader keeps its meaning, and the only volume that does not change the stream while *Trim All Sources* is on. |
 | Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. A device that is busy or disappears is kept selected and reopened automatically. |
 | Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. Switching the scene collection while trimming is treated like a profile switch: the pre-trim volumes go back onto the sources before OBS writes the outgoing collection, so that file is saved untrimmed instead of keeping the scaled volumes with no journal entry to repair them. |
@@ -215,8 +215,13 @@ captured as Desktop Audio, mixed into the tracks, and summed into the bus again.
 Each trip adds the monitoring delay: the 40 ms timestamp lead plus the device and
 capture buffers. One trip is a slap-back echo, several decaying trips are
 reverb, and at a monitor volume near 100 % with Desktop Audio source at 100 % the
-loop gain reaches about 1 and it howls. The plugin cannot detect this: it does
-not know which device Desktop Audio records.
+loop gain reaches about 1 and it howls.
+
+The dock names this case. It reads the monitoring device from OBS' audio
+settings, compares it with the device of every active Desktop Audio source that
+is routed to an output track, and shows a red warning while they are the same
+device - the same for the direct output device. The loop itself stays: the
+plugin owns neither OBS' monitoring nor the capture source.
 
 What to check, in this order:
 
@@ -394,7 +399,7 @@ ctest --test-dir build --output-on-failure
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
 | `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, the load policy for profile switches and resuming the mode, and the scene-collection switch (base volumes restored before OBS saves, nothing carried into the next collection) |
 | `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), and the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound) |
-| `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -6 dB and one at -12 dB sit below the default threshold and above a lowered one; a monitoring loop at 0.9 gain is reported and one at 0.5 gain needs the lowered threshold; and a bar of music with changing notes is not reported, which is the case the default is calibrated against |
+| `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -6 dB and one at -12 dB sit below the default threshold and above a lowered one; a monitoring loop at 0.9 gain is reported and one at 0.5 gain needs the lowered threshold; a bar of music with changing notes is not reported, which is the case the default is calibrated against; and `--compare` blames the monitoring path only when the copy is in one of the two recordings |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
 avoid VLAs and MSVC-specific extensions so the same suite runs in the
@@ -467,22 +472,31 @@ copy at the same level does that, and so does a loop that nearly runs away.
 
 #### Finding a quiet copy: record with and without monitoring
 
-A normal monitoring loop is about -6 dB, so compare two recordings:
+A normal monitoring loop is about -6 dB, which is inside the range music
+reaches on its own, so one recording cannot be judged against a fixed bar.
+Record the same material twice - 30 s with **Monitor Master Bus** off, then
+30 s with it on, same sources, same device, same settings otherwise - and
+compare them:
 
-1. Record 30 s with **Monitor Master Bus** off, then 30 s with it on. Same
-   sources, same device, same settings otherwise.
-2. Scan both with `--threshold 0.30`.
-3. The loop adds a lag that the other recording does not have, and the file
-   with monitoring fails at that lag.
+```bash
+build/echo-scan --threshold 0.30 --compare with-monitoring.wav without.wav
+```
+
+The tool scans both recordings, takes the delay it finds in the one with
+monitoring, and asks the other recording for that same delay. `FAIL` (exit 1)
+means the loop adds a copy the other recording does not have; a copy both
+recordings share is something else repeating. The lag and both scores are
+printed, so the result can be read and not only used.
 
 A 30 ms copy at -6 dB reached 0.42 in speech (8 of 8 windows), 0.33 in loud
 drums (5 of 8) and 0.39 in music (8 of 8); all three fail at 0.30. Speech,
 drums and all 40 music passages pass at 0.30 without the copy, so that bar is
 low enough for a quiet loop and still above the material.
 
-The exit status matches the verdict - 0 clean, 1 late copy, 2 bad input - so a
-script can use it. `--threshold`, `--min-lag-ms` and `--max-lag-ms` change the
-bar and the range. `build/echo-scan --selftest` runs the detector's own checks
+The exit status matches the verdict - 0 clean, 1 late copy (with `--compare`:
+a copy only the recording with monitoring has), 2 bad input - so a script can
+use it. `--threshold`, `--min-lag-ms`, `--max-lag-ms` and `--compare` change
+the bar, the range and the mode. `build/echo-scan --selftest` runs the detector's own checks
 on the binary you just built; `master-mix-echo-tests` runs them in CI without
 a recording and without OBS.
 

@@ -16,7 +16,7 @@ cmake_minimum_required(VERSION 3.22)
 # Without a -D the development version below is used; that one is a plain
 # variable, so bumping it takes effect on the next configure.
 if(NOT DEFINED MASTER_MIX_VERSION)
-  set(MASTER_MIX_VERSION "1.1.0")
+  set(MASTER_MIX_VERSION "1.1.1")
 endif()
 
 # project() only takes a numeric version, so a pre-release tag's suffix
