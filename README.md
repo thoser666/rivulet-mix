@@ -394,7 +394,7 @@ ctest --test-dir build --output-on-failure
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
 | `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, the load policy for profile switches and resuming the mode, and the scene-collection switch (base volumes restored before OBS saves, nothing carried into the next collection) |
 | `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), and the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound) |
-| `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -12 dB is below the default threshold and above a lowered one; and a monitoring loop - a decaying chain at 0.5 and at 0.9 loop gain - is reported at the loop delay |
+| `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -6 dB and one at -12 dB sit below the default threshold and above a lowered one; a monitoring loop at 0.9 gain is reported and one at 0.5 gain needs the lowered threshold; and a bar of music with changing notes is not reported, which is the case the default is calibrated against |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
 avoid VLAs and MSVC-specific extensions so the same suite runs in the
@@ -409,10 +409,11 @@ FFmpeg does one thing only: it converts the OBS recording into the WAV file
 that the tool reads. The tool does the measurement.
 
 It looks for a late copy of the audio: it correlates the signal with itself
-from 2 ms to 200 ms and reports the strongest lag and its correlation. That
-turns the reverb from the monitor path into a number - if monitoring goes to
-the device OBS records as Desktop Audio, the bus reaches the mix twice, and
-the copy shows up at the monitoring latency.
+from 10 ms to 200 ms in up to eight half-second windows spread over the
+recording, and reports the strongest lag and its correlation. That turns the
+reverb from the monitor path into a number - if monitoring goes to the device
+OBS records as Desktop Audio, the bus reaches the mix twice, and the copy
+shows up at the monitoring latency.
 
 Build the tool once. No OBS SDK is needed: without one, CMake builds the tests
 and this tool only. The Windows build of the tool also ships with every
@@ -436,14 +437,51 @@ ffmpeg -i recording.mkv -ac 1 -ar 48000 recording.wav
 build/echo-scan recording.wav
 ```
 
-A clean recording scores near 0 at every lag; a second copy at the same level
-scores near 1, at -6 dB near 0.5. Above 0.30 (the default) it prints `FAIL`,
-below it `PASS`, and the exit status says the same to a script - 0 clean, 1 late
-copy, 2 bad input. `--threshold 0.15` shows a quiet copy, `--max-lag-ms` a
-longer one. `build/echo-scan --selftest` runs the same checks on the binary you
-just built, so you can confirm the tool works before you trust a number.
-`master-mix-echo-tests` covers the detector with generated signals, so CI runs
-it without a recording and without OBS.
+#### What the number means
+
+For a copy of gain g the score is `g / (1 + g^2)`: both signals are in the
+normalisation, so 0.5 is the ceiling for a single copy.
+
+| Score | What it is |
+| --- | --- |
+| 0.0 | nothing repeats |
+| 0.1 to 0.5 | music repeating itself: a bass note, a chord, a beat |
+| 0.4 | a copy at -6 dB |
+| 0.5 | a copy at the same level |
+| 0.8 | a monitoring loop at 0.9 gain, a chain of copies |
+
+The numbers are measured, not chosen: 40 passages of a 119 minute music
+recording (mono, 48 kHz) peak at 0.10 to 0.47. That is why the default
+threshold is 0.50 and why the lag range starts at 10 ms - below 10 ms the
+smoothness of a bass line alone reaches 0.6.
+
+`FAIL` needs both: 0.50 or more, and the same lag in most of the windows. A
+copy at the same level does that, and so does a loop that nearly runs away. A
+copy at -6 dB scores 0.40, inside the range music reaches on its own, so the
+default passes it on purpose - a false `FAIL` on music is the problem this
+calibration fixes.
+
+#### Finding a quiet copy: record with and without monitoring
+
+A normal monitoring loop is about -6 dB, so compare two recordings instead of
+trusting one number:
+
+1. Record 30 s with **Monitor Master Bus** off, then 30 s with it on. Same
+   sources, same device, same settings otherwise.
+2. Scan both with a lowered threshold: `build/echo-scan --threshold 0.40`.
+3. The loop adds a lag that the other recording does not have, and the file
+   with monitoring fails at that lag.
+
+With the same music, a 30 ms copy at -6 dB failed at `--threshold 0.40` in 5
+of 8 windows; the same music without the copy passed. All 40 music passages
+pass at 0.40 as well, so that bar is low enough for a quiet loop and still
+above the material.
+
+The exit status matches the verdict - 0 clean, 1 late copy, 2 bad input - so a
+script can use it. `--threshold`, `--min-lag-ms` and `--max-lag-ms` change the
+bar and the range. `build/echo-scan --selftest` runs the detector's own checks
+on the binary you just built; `master-mix-echo-tests` runs them in CI without
+a recording and without OBS.
 
 The suites can be built harder (GCC/Clang, still without any SDK):
 
