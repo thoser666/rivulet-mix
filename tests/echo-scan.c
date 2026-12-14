@@ -770,7 +770,6 @@ static int selftest(void)
 		size_t notes_per_window = 2;
 		double *music = (double *)malloc(block * 4u * sizeof(double));
 		size_t b;
-		size_t n;
 
 		if (!music) {
 			printf("FAIL: out of memory\n");
