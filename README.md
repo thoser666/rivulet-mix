@@ -408,6 +408,17 @@ changes, `.github/workflows/docs-check.yml` runs that check on its own when a
 `.md` file changes - a docs-only commit still gets checked, without starting
 the sanitizer legs for a README edit.
 
+`.github/scripts/check-docker-pin.pl` holds the container to one base, because
+the Linux release job does not build a container of its own - it calls
+`docker/run.sh`, the same script a local run uses. The check fails on a second
+`Dockerfile` anywhere, on a digest or an `ARCH_SNAPSHOT` that disagrees with
+`docker/Dockerfile`, on another `archlinux:` reference in a document or a
+workflow, and on a `docker build`/`run`/`pull` that bypasses the script. A
+second base would build the release from something the checks never ran on, and
+nothing else would notice; `test-check-docker-pin.sh` exercises each case on a
+fixture. `release.yml` runs the same check in its version job, so a tag with a
+broken pin fails before either platform is built.
+
 `.github/workflows/linux-plugin-build.yml` builds the plugin itself on the same
 runner image, against Ubuntu's `libobs-dev` (OBS 30) plus `libpulse-dev` and
 Qt6: with `-DCMAKE_PREFIX_PATH=/usr/lib/x86_64-linux-gnu/cmake` the config
@@ -502,7 +513,7 @@ against exactly the OBS that then loads it in the headless test, and the
 compiled on Linux too instead of only by the Windows job. The hosted CI keeps
 using Ubuntu's OBS 30 on purpose: it is the oldest OBS the module still compiles
 and runs against (the audio monitoring is compiled out below 33), so the two
-together cover the whole range a release can land in. The base image is pinned by tag and digest in `docker/Dockerfile`, and the package repositories are pinned to the same day in the Arch Linux Archive, so `pacman -Syu` installs the same package bytes in a rebuild a year later - `obs-studio` included. The two pins move together and `docker/run.sh` refuses a Dockerfile where their dates disagree; the entrypoint prints the SDK version it found, so a green run names the OBS it was green against.
+together cover the whole range a release can land in. The base image is pinned by tag and digest in `docker/Dockerfile`, and the package repositories are pinned to the same day in the Arch Linux Archive, so `pacman -Syu` installs the same package bytes in a rebuild a year later - `obs-studio` included. The two pins move together and `docker/run.sh` refuses a Dockerfile where their dates disagree; the entrypoint prints the SDK version it found, so a green run names the OBS it was green against. `.github/scripts/check-docker-pin.pl` keeps it that way: one Dockerfile, no other base named anywhere, no second build path next to `docker/run.sh`.
 
 | Step | What runs |
 | --- | --- |

@@ -82,6 +82,11 @@ jobs:
       - name: Check the documented OBS versions
         run: perl .github/scripts/check-docs.pl
 
+      # The Linux job would stop on a broken pin by itself (docker/run.sh checks
+      # the dates); this fails the tag earlier and names the reason.
+      - name: Check the Docker base is pinned in one place
+        run: perl .github/scripts/check-docker-pin.pl
+
       - name: Derive the version from the tag
         id: tag
         shell: bash

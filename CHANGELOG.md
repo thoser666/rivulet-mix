@@ -32,6 +32,14 @@
 
 ### Changed
 
+- **One text check for the Docker base.** `.github/scripts/check-docker-pin.pl`
+  fails when a second `Dockerfile` appears, when the digest or `ARCH_SNAPSHOT`
+  disagrees with `docker/Dockerfile`, when a document or workflow names another
+  `archlinux:` base, or when a workflow builds, pulls or runs a container
+  without going through `docker/run.sh`. The Linux release job already used that
+  script, so the release and the local checks build one base - this is the check
+  that keeps it so. `test-check-docker-pin.sh` covers each rule on a fixture;
+  both run in the text-checks job and in the release version job.
 - **The Docker image is pinned on both halves.** Next to the base image digest,
   `docker/Dockerfile` now names the Arch Linux Archive snapshot of the same day,
   so `pacman -Syu` installs the package bytes of that snapshot instead of

@@ -39,8 +39,10 @@ The release guards need no Docker - Bash, Perl and git only:
 ```bash
 perl .github/scripts/check-obs-versions.pl      # the pinned OBS versions agree
 perl .github/scripts/check-issue-forms.pl       # the issue forms GitHub parses
+perl .github/scripts/check-docker-pin.pl        # one pinned Docker base
 bash .github/scripts/test-check-hand-pass.sh    # the hand-pass gate, on fixtures
 bash .github/scripts/test-check-obs-versions.sh
+bash .github/scripts/test-check-docker-pin.sh
 bash .github/scripts/test-check-docs.sh         # the docs-vs-code rules
 bash .github/scripts/test-check-issue-forms.sh
 ```
