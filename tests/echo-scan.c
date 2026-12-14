@@ -31,6 +31,12 @@
  * This is test tooling: it is built with the unit tests, never shipped, and it
  * depends on nothing but the C standard library.
  */
+/* MSVC calls fopen and friends deprecated (C4996) and the build treats a
+ * warning as an error; the standard functions are what this tool wants. */
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
