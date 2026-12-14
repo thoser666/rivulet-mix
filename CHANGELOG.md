@@ -32,6 +32,13 @@
 
 ### Changed
 
+- **`INSTALL.md` matched against the installer.** The guide named an OBS SDK zip
+  that OBS no longer ships, promised OBS 28 as a floor, counted five release
+  files where there are six (the SBOM is one of them), and left the generated
+  `data\manifest.json` out of the manual install. It now builds the SDK with
+  `build-windows-msvc.ps1`, installs with `cmake --install`, and names what the
+  installer really writes. `docs/INSTALLER-CHECK.md` unpacks the portable zip
+  into `plugins\` - it already carries the `master-audio-mix\` folder.
 - **One text check for the Docker base.** `.github/scripts/check-docker-pin.pl`
   fails when a second `Dockerfile` appears, when the digest or `ARCH_SNAPSHOT`
   disagrees with `docker/Dockerfile`, when a document or workflow names another
