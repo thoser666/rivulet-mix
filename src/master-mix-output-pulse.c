@@ -52,6 +52,7 @@
 #include <inttypes.h>
 #include <string.h>
 
+#include <pulse/mainloop.h>
 #include <pulse/stream.h>
 #include <pulse/introspect.h>
 #include <pulse/thread-mainloop.h>
@@ -845,4 +846,79 @@ const char *master_mix_output_get_device_id(
 bool master_mix_output_lost(const struct master_mix_output *output)
 {
 	return output ? output->lost : false;
+}
+
+/* Server info query of its own: a plain mainloop, not the shared threaded one,
+ * because this runs once while the dock refreshes and must not take the lock
+ * the audio thread writes under. */
+struct default_sink_query {
+	char *sink_name;
+	bool done;
+};
+
+static void default_sink_info(pa_context *c, const pa_server_info *i,
+			      void *userdata)
+{
+	UNUSED_PARAMETER(c);
+	struct default_sink_query *q = (struct default_sink_query *)userdata;
+
+	if (i && i->default_sink_name && *i->default_sink_name)
+		q->sink_name = bstrdup(i->default_sink_name);
+	q->done = true;
+}
+
+static void default_sink_state(pa_context *c, void *userdata)
+{
+	struct default_sink_query *q = (struct default_sink_query *)userdata;
+
+	switch (pa_context_get_state(c)) {
+	case PA_CONTEXT_READY: {
+		pa_operation *op =
+			pa_context_get_server_info(c, default_sink_info, q);
+		if (op)
+			pa_operation_unref(op);
+		break;
+	}
+	case PA_CONTEXT_FAILED:
+	case PA_CONTEXT_TERMINATED:
+		q->done = true;
+		break;
+	default:
+		break;
+	}
+}
+
+char *master_mix_default_output_device_id(void)
+{
+	struct default_sink_query q = {0};
+	pa_mainloop *mainloop = pa_mainloop_new();
+	if (!mainloop)
+		return NULL;
+
+	pa_context *context = pa_context_new(pa_mainloop_get_api(mainloop),
+					     "OBS-MasterAudioMix");
+	if (!context) {
+		pa_mainloop_free(mainloop);
+		return NULL;
+	}
+
+	pa_context_set_state_callback(context, default_sink_state, &q);
+	if (pa_context_connect(context, NULL, PA_CONTEXT_NOAUTOSPAWN, NULL) < 0)
+		q.done = true;
+
+	/* Bounded: the dock asks for this while OBS runs, so a server that stopped
+	 * answering must not freeze the UI thread. */
+	const uint64_t deadline = os_gettime_ns() + 1000000000ULL;
+	while (!q.done && os_gettime_ns() < deadline) {
+		if (pa_mainloop_prepare(mainloop, 100000) < 0 ||
+		    pa_mainloop_poll(mainloop) < 0 ||
+		    pa_mainloop_dispatch(mainloop) < 0)
+			break;
+	}
+
+	pa_context_disconnect(context);
+	pa_context_unref(context);
+	pa_mainloop_free(mainloop);
+
+	return q.sink_name;
 }

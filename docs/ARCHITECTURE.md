@@ -68,7 +68,10 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   the monitoring device from OBS' audio settings (`MonitoringDeviceId` in the
   profile config), compares it with the device of every active Desktop Audio
   source routed to an output track, and shows a warning while they match - it
-  can name the loop, not close it. `echo-scan` measures a recording of it.
+  can name the loop, not close it. A setting of "Default" on either side is
+  resolved to the current default endpoint (WASAPI / PulseAudio) before the
+  comparison, so a concrete device next to it is not skipped. `echo-scan`
+  measures a recording of it.
 - The bus source is **private**: a public source that is in no scene trips OBS'
   source-leak detection at shutdown.
 - *Trim All Sources* writes the pre-trim volumes to a journal **before** OBS

@@ -93,6 +93,22 @@ const char *master_mix_output_get_device_id(
  */
 bool master_mix_output_lost(const struct master_mix_output *output);
 
+/**
+ * The endpoint the operating system plays on right now - the device an OBS
+ * setting of "default" stands for - or NULL when the backend cannot tell (no
+ * audio server, no endpoint, the query failed).
+ *
+ * A Desktop Audio source on "default" records this endpoint, and OBS opens it
+ * for a monitoring device on "default", so resolving it turns the placeholder
+ * into an id the loop check can compare - without opening a device.
+ *
+ * Returns a copy allocated with bstrdup; the caller frees it with bfree().
+ * Call it from the UI thread: it creates a device enumerator (WASAPI) or asks
+ * the audio server (PulseAudio), which can take a moment and must never happen
+ * in the audio callback.
+ */
+char *master_mix_default_output_device_id(void);
+
 #ifdef __cplusplus
 }
 #endif

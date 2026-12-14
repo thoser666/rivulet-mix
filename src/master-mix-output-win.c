@@ -489,3 +489,49 @@ bool master_mix_output_lost(const struct master_mix_output *output)
 {
 	return output ? output->lost : false;
 }
+
+char *master_mix_default_output_device_id(void)
+{
+	IMMDeviceEnumerator *enumerator = NULL;
+	IMMDevice *device = NULL;
+	LPWSTR w_id = NULL;
+	char *id = NULL;
+
+	/* OBS' UI thread already has COM initialised. RPC_E_CHANGED_MODE means
+	 * it is apartment-threaded and has to stay that way - everything here
+	 * works in both models, so that failure is not an error. */
+	const HRESULT init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+	const bool uninit = SUCCEEDED(init);
+
+	HRESULT hr = CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL,
+				      CLSCTX_ALL, &IID_IMMDeviceEnumerator,
+				      (void **)&enumerator);
+	if (SUCCEEDED(hr))
+		hr = enumerator->lpVtbl->GetDefaultAudioEndpoint(
+			enumerator, eRender, eConsole, &device);
+	if (SUCCEEDED(hr))
+		hr = device->lpVtbl->GetId(device, &w_id);
+	if (SUCCEEDED(hr) && w_id) {
+		/* -1 converts the terminating NUL as well, so the copy is a
+		 * plain C string. */
+		const int bytes = WideCharToMultiByte(CP_UTF8, 0, w_id, -1,
+						      NULL, 0, NULL, NULL);
+		if (bytes > 0) {
+			id = bzalloc((size_t)bytes);
+			if (!WideCharToMultiByte(CP_UTF8, 0, w_id, -1, id, bytes,
+						 NULL, NULL)) {
+				bfree(id);
+				id = NULL;
+			}
+		}
+	}
+
+	if (w_id)
+		CoTaskMemFree(w_id);
+	safe_release(device);
+	safe_release(enumerator);
+	if (uninit)
+		CoUninitialize();
+
+	return id;
+}

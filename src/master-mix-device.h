@@ -27,6 +27,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /** What loading a persisted output-device selection has to do. */
 enum master_mix_device_load {
 	/** Nothing is selected: the direct output stays off. */
@@ -98,3 +102,22 @@ bool master_mix_device_retry_due(uint64_t now_ns, uint64_t last_check_ns,
  * device feel immediate without hammering a busy one.
  */
 uint64_t master_mix_device_open_retry_delay_ns(unsigned attempt);
+
+/**
+ * Whether two device ids name the same output.
+ *
+ * "default" is not an endpoint: it means "the device the system plays on right
+ * now", and both sides of the monitoring comparison use it. @p default_id is
+ * that endpoint as the backend resolved it (NULL when it could not be
+ * resolved). Two ids that are both "default" match. A "default" against a
+ * concrete id matches only when the concrete id is the resolved default - which
+ * is the case where a Desktop Audio source on "Default" records the device the
+ * bus is played on. Without a resolved default the pair is not a match: a
+ * missing answer stays "unknown", it never becomes a guess.
+ */
+bool master_mix_device_same(const char *a, const char *b,
+			    const char *default_id);
+
+#ifdef __cplusplus
+}
+#endif

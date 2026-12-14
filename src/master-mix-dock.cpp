@@ -19,9 +19,12 @@
 
 #include <obs-module.h>
 #include <obs-frontend-api.h>
+#include <util/bmem.h>
 #include <util/config-file.h>
+#include <util/platform.h>
 
 #include <QAbstractItemView>
+#include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFontMetrics>
@@ -41,7 +44,9 @@
 #include <cmath>
 #include <cstdio>
 
+#include "master-mix-device.h"
 #include "master-mix-dsp.h"
+#include "master-mix-output.h"
 #include "master-mix.h"
 
 /* Meter widget */
@@ -284,22 +289,54 @@ static bool isDesktopAudioSource(const char *id)
 	       sourceId == QStringLiteral("coreaudio_output_capture");
 }
 
+static bool isDefaultDeviceId(const QString &id)
+{
+	return id.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0;
+}
+
+/* "default" stands for the endpoint the system plays on right now. The backend
+ * resolves it to an id (WASAPI's default render endpoint, PulseAudio's default
+ * sink) without opening a device; the answer is kept for five seconds because
+ * the dock asks once a second and the query is not free. */
+static QString systemDefaultOutputId()
+{
+	static char *cached = nullptr;
+	static uint64_t cachedNs = 0;
+	const uint64_t now = os_gettime_ns();
+
+	if (!cached || now < cachedNs || now - cachedNs > 5000000000ULL) {
+		bfree(cached);
+		cached = master_mix_default_output_device_id();
+		cachedNs = now;
+	}
+
+	return cached ? QString::fromUtf8(cached) : QString();
+}
+
 /* Device ids are compared as the operating system writes them. "default" is
- * not a device but "whatever the system plays on", and both sides use it - it
- * is the state a fresh profile starts in. A concrete monitoring device next to
- * a Desktop Audio source on "default" is not detected: the default endpoint
- * cannot be resolved without opening it. */
+ * not a device but "whatever the system plays on": it matches itself, and it
+ * matches a concrete id when that id is the current default endpoint - the
+ * state a fresh profile is in, and the one where Desktop Audio follows the
+ * system output while monitoring names the device it plays on. */
 static bool sameDevice(const QString &a, const QString &b)
 {
 	if (a.isEmpty() || b.isEmpty())
 		return false;
-	const bool aDefault =
-		a.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0;
-	const bool bDefault =
-		b.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0;
-	if (aDefault || bDefault)
-		return aDefault && bDefault;
-	return a == b;
+
+	const bool aDefault = isDefaultDeviceId(a);
+	const bool bDefault = isDefaultDeviceId(b);
+	/* Only needed when one side is the placeholder: resolving it asks the
+	 * audio system and costs more than comparing two ids. */
+	const QString resolved =
+		aDefault != bDefault ? systemDefaultOutputId() : QString();
+
+	const QByteArray aBytes = a.toUtf8();
+	const QByteArray bBytes = b.toUtf8();
+	const QByteArray defaultBytes = resolved.toUtf8();
+	return master_mix_device_same(aBytes.constData(), bBytes.constData(),
+				      defaultBytes.isEmpty()
+					      ? nullptr
+					      : defaultBytes.constData());
 }
 
 static bool findMonitorLoopSource(void *data, obs_source_t *source)
