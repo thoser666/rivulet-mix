@@ -31,6 +31,24 @@ if command -v cygpath >/dev/null 2>&1; then
 	source_dir=$(cygpath -m "$repo")
 fi
 
+# The image has two pins that have to name the same day: the base image tag
+# (base-YYYYMMDD.0.NNNNNN, the day the image was built) and ARCH_SNAPSHOT (the
+# Arch Linux Archive snapshot the packages come from). When they disagree the
+# build mixes two days of packages and the image is not the one the last build
+# produced - stop here instead of after a long pacman transaction.
+dockerfile="$repo/docker/Dockerfile"
+image_date=$(sed -n 's/^FROM archlinux:base-\([0-9]\{8\}\)\..*/\1/p' "$dockerfile" | head -n 1)
+snapshot=$(sed -n 's/^ARG ARCH_SNAPSHOT=\([0-9]\{4\}\/[0-9]\{2\}\/[0-9]\{2\}\).*/\1/p' "$dockerfile" | head -n 1)
+if [ -z "$image_date" ] || [ -z "$snapshot" ]; then
+	echo "error: docker/Dockerfile must pin FROM archlinux:base-YYYYMMDD... and set ARCH_SNAPSHOT=YYYY/MM/DD" >&2
+	exit 2
+fi
+pin_date="${image_date:0:4}/${image_date:4:2}/${image_date:6:2}"
+if [ "$snapshot" != "$pin_date" ]; then
+	echo "error: ARCH_SNAPSHOT ($snapshot) does not match the base image date ($pin_date) - move both pins together" >&2
+	exit 2
+fi
+
 if ! docker info >/dev/null 2>&1; then
 	echo "error: the Docker engine is not reachable - start Docker Desktop first" >&2
 	exit 2
