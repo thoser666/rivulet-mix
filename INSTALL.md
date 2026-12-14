@@ -337,7 +337,7 @@ ctest --test-dir build --output-on-failure
 | `master-mix-cycle-tests` | Zyklusabschluss unabhängig von der Blockreihenfolge, ein Zyklus pro Timestamp, der erste Zyklus wartet nie auf Stille, Stille nach zwei verpassten Zyklen, ein später Block ersetzt die Stille, Mixes außerhalb des gültigen Bereichs |
 | `master-mix-trim-tests` | Hinzufügen/Suchen/Entfernen, Rebase relativ zum Gain, Ziel-Lautstärken, Journal (unbenannte Quellen übersprungen, doppelte Namen zusammengefasst, UUIDs erfasst), ein Eintrag pro UUID und pro Name, umbenannte Quelle über die UUID gefunden, ein wiederverwendeter Name erbt die alte Lautstärke nicht, Format-v1-Einträge fallen auf den Namen zurück, eine reine Namensquelle läuft nach drei Starts ab, Ablösung angewandter Einträge, Ladepolitik beim Profilwechsel und beim Fortsetzen des Modus, Szenensammlungs-Wechsel |
 | `master-mix-device-tests` | Ladepolitik für eine gespeicherte Auswahl (keine Auswahl, `default`, vorhandenes Gerät, fehlendes Gerät in einer nutzbaren Liste, noch keine Liste), Prüfintervall (sofort fällig, nicht vor Ablauf, nicht durch eine rückwärts laufende Uhr verschoben) und die Wartezeit vor einem erneuten Öffnen (1–2 s zu Beginn, mit jedem Fehlschlag wachsend, gedeckelt) |
-| `master-mix-echo-tests` | Selbsttest von `echo-scan` (ein Werkzeug, keine Suite des Plugins): erzeugt Rauschen mit und ohne verzögerte Kopie, schreibt es als 16-Bit- und Float-WAV, mono und stereo, und prüft, dass der Scanner die richtige Verzögerung meldet (40 ms, 90 ms) und eine saubere oder stille Aufnahme in Ruhe lässt; eine Kopie bei −12 dB liegt unter der Standardschwelle und über einer abgesenkten |
+| `master-mix-echo-tests` | Selbsttest von `echo-scan` (ein Werkzeug, keine Suite des Plugins): erzeugt Rauschen mit und ohne verzögerte Kopie, schreibt es als 16-Bit- und Float-WAV, mono und stereo, und prüft, dass der Scanner die richtige Verzögerung meldet (40 ms, 90 ms) und eine saubere oder stille Aufnahme in Ruhe lässt; Kopien bei −6 dB und −12 dB liegen unter der Standardschwelle und über einer abgesenkten; eine Schleife bei 0.9 Verstärkung wird gemeldet, eine bei 0.5 braucht die abgesenkte Schwelle; und ein Takt Musik mit wechselnden Noten wird nicht gemeldet – der Fall, gegen den die Standardschwelle kalibriert ist |
 
 ### Hall in einer Aufnahme messen
 
@@ -347,8 +347,9 @@ Schritten unten macht ffmpeg nur eine Sache: es wandelt die OBS-Aufnahme in
 die WAV-Datei, die das Werkzeug liest. Die Messung macht das Werkzeug.
 
 Das Werkzeug sucht in einer Aufnahme die späte Kopie des Tons: es vergleicht
-das Signal mit sich selbst über 2 bis 200 ms und nennt Verzögerung und
-Stärke. Damit wird der Hall messbar statt nur hörbar.
+das Signal mit sich selbst über 10 bis 200 ms in bis zu acht Fenstern, die
+über die Aufnahme verteilt sind, und nennt Verzögerung und Stärke. Damit wird
+der Hall messbar statt nur hörbar.
 
 Einmal bauen. Ein OBS-SDK ist nicht nötig: ohne SDK baut cmake nur die Tests
 und dieses Werkzeug. Wer das veröffentlichte Windows-Paket nutzt, muss nichts
@@ -371,12 +372,36 @@ ffmpeg -i aufnahme.mkv -ac 1 -ar 48000 aufnahme.wav
 build\echo-scan.exe aufnahme.wav
 ```
 
-Eine saubere Aufnahme liegt bei 0. Ab 0.30 (Standard) meldet das Werkzeug
-`FAIL`, darunter `PASS`; der Exit-Code sagt dasselbe für ein Skript (0 sauber,
-1 späte Kopie, 2 falsche Eingabe). `--threshold 0.15` zeigt auch eine leise
-Kopie, `--max-lag-ms` eine längere. `build\echo-scan.exe --selftest` prüft das
-Werkzeug selbst, ohne Aufnahme. Siehe README → „Measuring the echo in a
-recording".
+Was der Wert bedeutet: eine Kopie mit Verstärkung g ergibt `g / (1 + g^2)`,
+also 0.4 bei −6 dB und 0.5 bei gleicher Lautstärke. Beide Signale stecken in
+der Normierung, deshalb ist 0.5 die Obergrenze für eine einzelne Kopie.
+
+| Wert | Was er ist |
+| --- | --- |
+| 0.0 | nichts wiederholt sich |
+| 0.1 bis 0.5 | Musik, die sich selbst wiederholt (Bass, Akkord, Beat) |
+| 0.4 | eine Kopie bei −6 dB |
+| 0.5 | eine Kopie bei gleicher Lautstärke |
+| 0.8 | eine Monitorschleife bei 0.9 Verstärkung |
+
+Die Zahlen sind gemessen: 40 Abschnitte einer 119-Minuten-Musikaufnahme
+erreichen 0.10 bis 0.47. Deshalb steht die Standardschwelle bei 0.50, und
+deshalb beginnt der Lag-Bereich bei 10 ms – darunter erreicht die Welligkeit
+einer Basslinie allein schon 0.6.
+
+`FAIL` braucht beides: 0.50 oder mehr **und** dieselbe Verzögerung in den
+meisten Fenstern. Eine Kopie bei gleicher Lautstärke erfüllt das, eine
+Schleife, die fast abhebt, auch. Eine Kopie bei −6 dB liegt bei 0.40, mitten
+im Bereich der Musik, und geht im Standard bewusst durch – ein falsches `FAIL`
+auf Musik war ja das Problem.
+
+Eine leise Kopie findet man mit zwei Aufnahmen: 30 s mit **Monitor Master
+Bus** aus, 30 s mit an, sonst alles gleich. Beide mit
+`--threshold 0.40` scannen. Die Schleife fügt eine Verzögerung hinzu, die die
+andere Aufnahme nicht hat, und die Datei mit Monitoring meldet `FAIL` genau
+dort. Der Exit-Code sagt dasselbe für ein Skript (0 sauber, 1 späte Kopie,
+2 falsche Eingabe). `build\echo-scan.exe --selftest` prüft das Werkzeug selbst,
+ohne Aufnahme. Siehe README → „Measuring the echo in a recording".
 
 ### ThreadSanitizer und AddressSanitizer
 

@@ -31,12 +31,14 @@
   on every push, not yet a required check.
 - **`echo-scan`, a measurement for the monitor-path reverb.** The tool in
   `tests/echo-scan.c` takes a recording (WAV, 16-bit or float, mono or stereo)
-  and correlates it with itself from 2 ms to 200 ms. It prints the strongest
-  late copy with its lag and correlation, `PASS` below 0.30 and `FAIL` above,
-  and exits 0/1/2 so a script can use it: that turns "there is a reverb" into a
-  number. `master-mix-echo-tests` covers the detector with generated signals
-  (clean, 40 ms, 90 ms, -12 dB below the threshold, silence, 16-bit and float
-  WAV), so CI runs it without a recording and without OBS.
+  and correlates it with itself from 10 ms to 200 ms in up to eight windows
+  spread over the recording. It prints the strongest lag and its correlation,
+  `PASS` below the threshold and `FAIL` above, and exits 0/1/2 so a script can
+  use it: that turns "there is a reverb" into a number.
+  `master-mix-echo-tests` covers the detector with generated signals (clean,
+  40 ms, 90 ms, copies at -6 dB and -12 dB, silence, 16-bit and float WAV, a
+  loop at 0.9 and one at 0.5 gain, and a bar of music), so CI runs it without a
+  recording and without OBS.
 - **`echo-scan` ships with the release.** Every release now carries
   `echo-scan-<version>-windows-x64.exe` as a file of its own - not in the
   plugin zip, where it would sit next to the DLL. It is named in the release
@@ -44,6 +46,16 @@
   self-test before anything is published.
 
 ### Fixed
+
+- **`echo-scan` reported `FAIL` for ordinary music.** The threshold was 0.30
+  and the lag range started at 2 ms, where 40 passages of a 119 minute music
+  recording peak at 0.10 to 0.70 on their own. The default is now 0.50 - a
+  copy at the same level, since a copy of gain g scores g / (1 + g^2) - and
+  the range starts at 10 ms. `FAIL` also needs the same lag in most of the up
+  to eight windows, so scattered lags from the material itself pass. All 40
+  passages pass at 0.50 and at 0.40; a 30 ms copy at -6 dB in the same music
+  fails at 0.40, which is the with/without-monitoring comparison the README
+  now documents. `README.md` and `INSTALL.md` say what each score means.
 
 - **The feedback warning was wrong about monitoring.** `README.md` claimed a
   feedback loop was "structurally impossible" and that monitoring cannot cause

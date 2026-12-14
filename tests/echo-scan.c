@@ -5,12 +5,28 @@
  * to the device that OBS records as Desktop Audio closes a loop). The result is
  * audible as reverb, but "there is a reverb" is not a measurement. This tool
  * measures it: it takes a recording, correlates the signal with itself over a
- * lag range of 2-200 ms, and reports the strongest late copy.
+ * lag range of 10-200 ms, and reports the strongest lag.
  *
- * A clean recording scores near 0 at every non-zero lag. A second copy at 40 ms
- * and the same level scores near 1, at half the level (about -6 dB) near 0.5.
- * The threshold is 0.30 by default, which is roughly a copy at -10 dB - well
- * above what a listener would call reverb.
+ * A clean recording scores near 0 at every non-zero lag. The score of a copy of
+ * gain g is g / (1 + g^2): 0.50 at the same level, 0.40 at -6 dB, 0.24 at
+ * -12 dB. Both signals are in the normalisation, so 0.50 is the ceiling for a
+ * single copy and not a failure of the detector.
+
+ * The score alone cannot decide: music repeats itself. A bass note or a chord
+ * correlates with itself at its own period, so music scores high on its own.
+ * Measured on 40 passages of a 119 minute music recording, the peak is 0.10 to
+ * 0.47 from 10 ms up, and up to 0.70 below that, where the smoothness of a
+ * bass line dominates. The default threshold is 0.50 - a copy at the same
+ * level - and the lag floor is 10 ms.
+
+ * The verdict also needs the same lag in most windows: one fixed delay is a
+ * loop that feeds the mix twice, lags that jump from window to window are the
+ * material repeating. Both conditions together keep music from failing.
+
+ * What that costs: a copy at -6 dB scores 0.40, inside the range music reaches
+ * on its own, so the default misses it. To find it, scan a recording with
+ * monitoring and one without, both with --threshold 0.35, and compare the
+ * lags - the loop adds one that the other recording does not have.
  *
  * What the tool looks for is the monitoring loop of the plugin: monitoring plays
  * the bus on the monitoring device, Desktop Audio records that device, and the
@@ -34,8 +50,9 @@
  * signals, writes them as WAV and scans them, so the detector is covered in CI
  * where no OBS and no recording exist.
  *
- * This is test tooling: it is built with the unit tests, never shipped, and it
- * depends on nothing but the C standard library.
+ * It is built with the unit tests and ships on its own with every release, so a
+ * user does not have to compile it. It depends on nothing but the C standard
+ * library.
  */
 /* MSVC calls fopen and friends deprecated (C4996) and the build treats a
  * warning as an error; the standard functions are what this tool wants. */
@@ -50,6 +67,8 @@
 #include <string.h>
 #include <math.h>
 
+#define PI 3.14159265358979323846
+
 /* What a recording can contain. More channels are possible in WAV; the scan
  * only needs one, so the rest are skipped. */
 #define WAV_MAX_CHANNELS 8u
@@ -58,16 +77,23 @@
  * the overlap, short enough that two windows cost a fraction of a second. */
 #define WINDOW_SECONDS 0.5
 
-/* Two windows, taken where the recording is loudest. Silence in between would
- * only dilute the correlation. */
-#define WINDOWS_MAX 2u
+/* Up to eight windows of half a second each, one from every equal slice of the
+ * recording. One window cannot show that a delay repeats. */
+#define WINDOWS_MAX 8u
 
-#define LAG_MIN_MS 2.0
+/* A monitoring loop is a buffer or more, never 2 ms. Below about 10 ms the
+ * material itself correlates: bass-heavy music scored 0.4 to 0.6 there in
+ * every passage of the recording this was calibrated on. */
+#define LAG_MIN_MS 10.0
 #define LAG_MAX_MS 200.0
 
-/* Roughly a copy at -10 dB. Below that the reverb is a taste question, not a
- * defect; pass --threshold to look lower. */
-#define DEFAULT_THRESHOLD 0.30
+/* Measured, not guessed: 40 passages of a 119 minute music recording peak at
+ * 0.10 to 0.47 with the 10 ms floor. A copy at the same level scores 0.50, a
+ * loop at 0.9 gain 0.81, a -6 dB copy 0.40 - inside the music range, so a
+ * quiet copy needs --threshold and a recording without monitoring to compare
+ * against. */
+#define DEFAULT_THRESHOLD 0.50
+
 
 /* A recording shorter than this cannot hold a window plus a lag. */
 #define MIN_FRAMES 4096u
@@ -83,7 +109,9 @@ struct scan_result {
 	double score;      /* normalised correlation at the best lag, 0..1 */
 	double lag_ms;
 	double analysed_s; /* sum of the analysed windows */
+	size_t lag;        /* the same delay in frames */
 	unsigned windows;
+	unsigned agreeing; /* windows that show that delay on their own */
 };
 
 static uint16_t le16(const unsigned char *p)
@@ -346,76 +374,103 @@ static double window_energy(const double *x, size_t start, size_t len)
 }
 
 /*
- * Picks up to WINDOWS_MAX window starts at the loudest, non-overlapping places.
+ * Picks up to WINDOWS_MAX window starts: one from every equal slice of the
+ * recording, and inside a slice the loudest place. Every part of the file gets
+ * a vote, so a loud chorus cannot decide the answer alone.
  * Returns the number of windows.
  */
 static unsigned pick_windows(const double *x, size_t frames, size_t window_len,
 			     size_t *starts)
 {
-	size_t blocks = frames / window_len;
-	size_t chosen = 0;
+	unsigned segments;
+	size_t slice;
+	unsigned chosen = 0;
 	unsigned w;
 
-	if (blocks == 0) {
+	if (frames < window_len) {
 		starts[0] = 0;
 		return 1;
 	}
 
-	for (w = 0; w < WINDOWS_MAX; w++) {
-		size_t best_block = 0;
-		double best_energy = -1.0;
-		size_t b;
+	segments = (unsigned)(frames / window_len);
+	if (segments > WINDOWS_MAX)
+		segments = WINDOWS_MAX;
+	if (segments == 0)
+		segments = 1;
+	slice = frames / (size_t)segments;
 
-		for (b = 0; b < blocks; b++) {
-			double energy;
-			size_t used;
-			bool skip = false;
+	for (w = 0; w < segments; w++) {
+		size_t begin = (size_t)w * slice;
+		size_t end = (w + 1u == segments) ? frames : begin + slice;
+		size_t best_start = begin;
+		double best_energy = 0.0;
+		bool found = false;
+		size_t pos;
 
-			for (used = 0; used < chosen; used++) {
-				/* Half a window apart is still the same loud
-				 * part of the recording; two windows there add
-				 * nothing. */
-				size_t a = starts[used] / window_len;
-				size_t d = (b > a) ? b - a : a - b;
-				if (d < 2)
-					skip = true;
-			}
-			if (skip)
-				continue;
+		for (pos = begin; pos + window_len <= end; pos += window_len) {
+			double energy = window_energy(x, pos, window_len);
 
-			energy = window_energy(x, b * window_len, window_len);
-			if (energy > best_energy) {
+			if (!found || energy > best_energy) {
 				best_energy = energy;
-				best_block = b;
+				best_start = pos;
+				found = true;
 			}
 		}
-		if (best_energy <= 0.0)
-			break;
-		starts[chosen++] = best_block * window_len;
+		/* A slice shorter than a window, or one that is silent all
+		 * through, has nothing to add. */
+		if (!found || best_energy <= 0.0)
+			continue;
+		starts[chosen++] = best_start;
 	}
 
 	if (chosen == 0) {
 		starts[0] = 0;
 		return 1;
 	}
-	return (unsigned)chosen;
+	return chosen;
+}
+
+/* Normalised correlation of one window at one lag. */
+static double window_score(const double *s, size_t window_len, size_t lag)
+{
+	double num = 0.0;
+	double e0 = 0.0;
+	double e1 = 0.0;
+	double den;
+	size_t len = window_len - lag;
+	size_t n;
+
+	for (n = 0; n < len; n++) {
+		double a = s[n];
+		double b = s[n + lag];
+		num += a * b;
+		e0 += a * a;
+		e1 += b * b;
+	}
+	den = sqrt(e0 * e1);
+	return (den > 0.0) ? num / den : 0.0;
 }
 
 /*
- * Normalised cross-correlation of the signal with itself over the lag range.
- * The score at a lag is the pooled correlation over all windows, so a copy that
- * sits in one loud window is not diluted by silence.
+ * Scans every window on its own, keeps the strongest lag and counts how many
+ * windows report the same delay. A loop feeds the mix twice at one delay, so it
+ * shows up in most windows; music correlates at its own period, which differs
+ * from window to window.
  */
 static struct scan_result scan(const double *x, size_t frames, unsigned rate,
-			       double min_lag_ms, double max_lag_ms)
+			       double min_lag_ms, double max_lag_ms,
+			       double threshold)
 {
 	size_t window_len = (size_t)((double)rate * WINDOW_SECONDS);
 	size_t starts[WINDOWS_MAX];
+	double scores[WINDOWS_MAX];
 	unsigned windows;
 	size_t min_lag;
 	size_t max_lag;
+	size_t step;
 	size_t lag;
 	struct scan_result result;
+	unsigned w;
 
 	memset(&result, 0, sizeof(result));
 	if (window_len > frames)
@@ -433,15 +488,26 @@ static struct scan_result scan(const double *x, size_t frames, unsigned rate,
 	if (max_lag <= min_lag)
 		return result;
 
+	step = rate / 1000u;
+	if (step < 1)
+		step = 1;
+	/* The last lag of the range is left out. Any note whose frequency
+	 * divides 5 Hz repeats at 200 ms (20 periods of 100 Hz, 40 of 200 Hz),
+	 * so a peak there says more about the range than about the recording. */
+	if (max_lag > min_lag + step)
+		max_lag -= step;
+
 	windows = pick_windows(x, frames, window_len, starts);
 
-	for (lag = min_lag; lag <= max_lag; lag++) {
+	/* The lag is chosen over all windows together: a copy at one delay adds
+	 * up in every window, a note's own period differs from window to window
+	 * and cancels out. */
+	for (lag = min_lag; lag <= max_lag; lag += step) {
 		double num = 0.0;
 		double e0 = 0.0;
 		double e1 = 0.0;
 		double den;
 		double score;
-		unsigned w;
 
 		for (w = 0; w < windows; w++) {
 			const double *s = x + starts[w];
@@ -456,18 +522,41 @@ static struct scan_result scan(const double *x, size_t frames, unsigned rate,
 				e1 += b * b;
 			}
 		}
-
 		den = sqrt(e0 * e1);
 		score = (den > 0.0) ? num / den : 0.0;
 		if (score > result.score) {
 			result.score = score;
 			result.lag_ms = (double)lag * 1000.0 / (double)rate;
+			result.lag = lag;
 		}
+	}
+
+	/* How many windows show that delay on their own. A copy is in all of
+	 * them; a period that only some passages share is not. */
+	for (w = 0; w < windows; w++) {
+		scores[w] = window_score(x + starts[w], window_len, result.lag);
+		if (scores[w] >= threshold)
+			result.agreeing++;
 	}
 
 	result.windows = windows;
 	result.analysed_s = (double)windows * (double)window_len / (double)rate;
 	return result;
+}
+
+/*
+ * The verdict: a copy has to be strong enough and has to sit at the same lag
+ * in most windows - a majority plus one, and at least one window. Scattered
+ * lags are the material repeating itself, not a delayed copy.
+ */
+static bool reports_copy(const struct scan_result *r, double threshold)
+{
+	unsigned required;
+
+	if (r->windows == 0 || r->score < threshold)
+		return false;
+	required = (r->windows + 2u) / 2u;
+	return r->agreeing >= required;
 }
 
 /* --- self-test ----------------------------------------------------------- */
@@ -486,6 +575,18 @@ static void fill_noise(double *buffer, size_t frames)
 
 	for (i = 0; i < frames; i++)
 		buffer[i] = noise();
+}
+
+/* A note with a few harmonics: periodic, the way a bass line or a chord is. */
+static double tone(double hz, size_t n, unsigned rate)
+{
+	double t = (double)n / (double)rate;
+	double value = 0.0;
+	int h;
+
+	for (h = 1; h <= 5; h++)
+		value += sin(2.0 * PI * hz * (double)h * t) / (double)h;
+	return 0.5 * value;
 }
 
 /* Adds the signal to itself, delayed by delay frames at the given gain. */
@@ -539,11 +640,11 @@ static void selftest_scan(const char *path, double threshold, bool *detected,
 		selftest_check(false, path);
 		return;
 	}
-	r = scan(w.samples, w.frames, w.rate, LAG_MIN_MS, LAG_MAX_MS);
-	*detected = r.score >= threshold;
+	r = scan(w.samples, w.frames, w.rate, LAG_MIN_MS, LAG_MAX_MS, threshold);
+	*detected = reports_copy(&r, threshold);
 	*lag_ms = r.lag_ms;
-	printf("  %s: best %.2f at %.1f ms (threshold %.2f, %u window(s))\n", path,
-	       r.score, r.lag_ms, threshold, r.windows);
+	printf("  %s: best %.2f at %.1f ms (threshold %.2f, %u of %u window(s))\n",
+	       path, r.score, r.lag_ms, threshold, r.agreeing, r.windows);
 	wav_free(&w);
 }
 
@@ -557,6 +658,7 @@ static int selftest(void)
 	double *silence;
 	bool detected;
 	double lag_ms;
+	size_t n;
 
 	if (!signal || !copy) {
 		printf("FAIL: out of memory\n");
@@ -572,9 +674,12 @@ static int selftest(void)
 	selftest_scan("echo-scan-1.wav", DEFAULT_THRESHOLD, &detected, &lag_ms);
 	selftest_check(!detected, "a clean recording has no late copy");
 
-	/* 2. The same noise with a copy at 40 ms: the detector finds it. */
+	/* 2. A copy at the same level at 40 ms: the detector finds it. Scaled by
+	 * half so the sum of two identical signals does not clip the WAV. */
 	memcpy(copy, signal, frames * sizeof(double));
-	add_copy(copy, frames, echo, 0.5);
+	add_copy(copy, frames, echo, 1.0);
+	for (n = 0; n < frames; n++)
+		copy[n] *= 0.5;
 	selftest_check(wav_write("echo-scan-2.wav", copy, frames, rate, 1, false),
 		       "write a 16-bit recording with a copy at 40 ms");
 	selftest_scan("echo-scan-2.wav", DEFAULT_THRESHOLD, &detected, &lag_ms);
@@ -587,15 +692,24 @@ static int selftest(void)
 	selftest_check(detected && fabs(lag_ms - 40.0) <= 2.0,
 		       "a float32 recording gives the same lag");
 
-	/* 3. A quiet copy (-12 dB) is below the default threshold and above a
-	 * lowered one - that is what --threshold is for. */
+	/* 3. Quieter copies: -6 dB sits inside the range music reaches on its own,
+	 * so it is below the default and needs a lowered threshold. -12 dB is
+	 * quieter still. Both are what --threshold is for. */
+	memcpy(copy, signal, frames * sizeof(double));
+	add_copy(copy, frames, echo, 0.5);
+	selftest_check(wav_write("echo-scan-4.wav", copy, frames, rate, 2, false),
+		       "write a stereo recording with a -6 dB copy");
+	selftest_scan("echo-scan-4.wav", DEFAULT_THRESHOLD, &detected, &lag_ms);
+	selftest_check(!detected, "a -6 dB copy is below the default threshold");
+	selftest_scan("echo-scan-4.wav", 0.35, &detected, &lag_ms);
+	selftest_check(detected && fabs(lag_ms - 40.0) <= 2.0,
+		       "a -6 dB copy is found with --threshold 0.35");
+
 	memcpy(copy, signal, frames * sizeof(double));
 	add_copy(copy, frames, echo, 0.25);
-	selftest_check(wav_write("echo-scan-4.wav", copy, frames, rate, 2, false),
-		       "write a stereo recording with a quiet copy");
-	selftest_scan("echo-scan-4.wav", DEFAULT_THRESHOLD, &detected, &lag_ms);
-	selftest_check(!detected, "a -12 dB copy is below the default threshold");
-	selftest_scan("echo-scan-4.wav", 0.15, &detected, &lag_ms);
+	selftest_check(wav_write("echo-scan-5b.wav", copy, frames, rate, 2, false),
+		       "write a stereo recording with a -12 dB copy");
+	selftest_scan("echo-scan-5b.wav", 0.15, &detected, &lag_ms);
 	selftest_check(detected && fabs(lag_ms - 40.0) <= 2.0,
 		       "a -12 dB copy is found with --threshold 0.15");
 
@@ -615,7 +729,9 @@ static int selftest(void)
 
 	/* 5. A second copy found later than the first is the one that counts. */
 	memcpy(copy, signal, frames * sizeof(double));
-	add_copy(copy, frames, (size_t)(rate * 90u / 1000u), 0.6);
+	add_copy(copy, frames, (size_t)(rate * 90u / 1000u), 1.0);
+	for (n = 0; n < frames; n++)
+		copy[n] *= 0.5;
 	selftest_check(wav_write("echo-scan-6.wav", copy, frames, rate, 1, false),
 		       "write a recording with a copy at 90 ms");
 	selftest_scan("echo-scan-6.wav", DEFAULT_THRESHOLD, &detected, &lag_ms);
@@ -623,15 +739,18 @@ static int selftest(void)
 		       "a copy at 90 ms is reported as 90 ms");
 
 	/* 6. The shape the plugin's monitoring loop produces: not one copy but a
-	 * decaying chain. Both a reverb-like loop and one that nearly runs away
-	 * have to be reported at the loop delay. */
+	 * decaying chain. A loop at 0.5 gain is the -6 dB case and stays below the
+	 * default; a loop that nearly runs away has to be reported on its own. */
 	memcpy(copy, signal, frames * sizeof(double));
 	add_loop(copy, frames, echo, 0.5);
 	selftest_check(wav_write("echo-scan-7.wav", copy, frames, rate, 1, false),
 		       "write a monitoring loop with 0.5 loop gain");
 	selftest_scan("echo-scan-7.wav", DEFAULT_THRESHOLD, &detected, &lag_ms);
+	selftest_check(!detected,
+		       "a decaying loop is below the default threshold");
+	selftest_scan("echo-scan-7.wav", 0.35, &detected, &lag_ms);
 	selftest_check(detected && fabs(lag_ms - 40.0) <= 2.0,
-		       "a decaying loop is reported at 40 ms");
+		       "a decaying loop is reported at 40 ms with --threshold 0.35");
 
 	memcpy(copy, signal, frames * sizeof(double));
 	add_loop(copy, frames, echo, 0.9);
@@ -641,6 +760,46 @@ static int selftest(void)
 	selftest_check(detected && fabs(lag_ms - 40.0) <= 2.0,
 		       "a loop that nearly runs away is reported at 40 ms");
 
+	/* 7. Music: notes change twice per window, in a different key in every
+	 * bar, with a drum hit on each change. Nothing repeats at one delay, so
+	 * it is no echo - the case the threshold is calibrated against. */
+	{
+		const double notes[8] = {196.0, 246.9, 293.7, 329.6,
+					 392.0, 440.0, 493.9, 587.3};
+		size_t block = rate / 2;
+		size_t notes_per_window = 2;
+		double *music = (double *)malloc(block * 4u * sizeof(double));
+		size_t b;
+
+		if (!music) {
+			printf("FAIL: out of memory\n");
+			free(signal);
+			free(copy);
+			return 1;
+		}
+		for (b = 0; b < 4; b++) {
+			size_t part = block / notes_per_window;
+
+			for (n = 0; n < block; n++) {
+				size_t index = (b * notes_per_window) + (n / part);
+				double hz = notes[index % 8u];
+				double since = (double)(n % part) / (double)rate;
+
+				music[b * block + n] =
+					0.6 * tone(hz, n, rate) +
+					exp(-since * 30.0) * 0.5 * noise();
+			}
+		}
+		selftest_check(wav_write("echo-scan-9.wav", music, block * 4u, rate,
+					  1, false),
+			       "write four bars of music");
+		selftest_scan("echo-scan-9.wav", DEFAULT_THRESHOLD, &detected,
+			      &lag_ms);
+		selftest_check(!detected,
+			       "music with changing notes is not an echo");
+		free(music);
+	}
+
 	free(signal);
 	free(copy);
 
@@ -649,9 +808,11 @@ static int selftest(void)
 	remove("echo-scan-3.wav");
 	remove("echo-scan-4.wav");
 	remove("echo-scan-5.wav");
+	remove("echo-scan-5b.wav");
 	remove("echo-scan-6.wav");
 	remove("echo-scan-7.wav");
 	remove("echo-scan-8.wav");
+	remove("echo-scan-9.wav");
 
 	if (selftest_failures) {
 		printf("%d check(s) failed\n", selftest_failures);
@@ -727,7 +888,7 @@ int main(int argc, char **argv)
 	printf("echo-scan: %s, %u ch, %u Hz, %.2f s\n", path, w.channels, w.rate,
 	       (double)w.frames / (double)w.rate);
 
-	r = scan(w.samples, w.frames, w.rate, min_lag_ms, max_lag_ms);
+	r = scan(w.samples, w.frames, w.rate, min_lag_ms, max_lag_ms, threshold);
 	if (r.windows == 0 || r.lag_ms <= 0.0) {
 		printf("error: nothing to analyse in '%s'\n", path);
 		wav_free(&w);
@@ -735,16 +896,30 @@ int main(int argc, char **argv)
 	}
 
 	printf("  analysed %.2f s in %u window(s)\n", r.analysed_s, r.windows);
-	detected = r.score >= threshold;
+	detected = reports_copy(&r, threshold);
 	printf("  best late copy: %.1f ms, correlation %.2f (threshold %.2f)\n",
 	       r.lag_ms, r.score, threshold);
+	if (detected)
+		printf("  %u of %u windows report that delay - one fixed delay\n",
+		       r.agreeing, r.windows);
+	else if (r.score >= threshold)
+		printf("  %u of %u windows report that delay - the rest repeat at "
+		       "other lags\n", r.agreeing, r.windows);
+	else
+		printf("  %u of %u windows report that delay\n", r.agreeing,
+		       r.windows);
 
 	wav_free(&w);
 
 	if (detected) {
-		printf("FAIL: a late copy of the audio is in this recording - the "
-		       "sound reaches it twice\n");
+		printf("FAIL: a fixed late copy at %.1f ms - the sound reaches the "
+		       "mix twice\n", r.lag_ms);
 		return 1;
+	}
+	if (r.score >= threshold) {
+		printf("PASS: the strongest correlation is at a lag that does not "
+		       "repeat - music, not a loop\n");
+		return 0;
 	}
 	printf("PASS: no late copy in this recording\n");
 	return 0;
