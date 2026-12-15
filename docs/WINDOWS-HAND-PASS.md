@@ -34,10 +34,12 @@ the log, fix first, then start the pass again.
 | 5 | Device change | Select a USB headset as the **Output Device**, play something, then unplug the headset. Plug it back after a few seconds. | Unplugged: the status line says the device stopped working, the combo keeps the device (shown as *Not connected*), OBS keeps running and the rest of the mix does not stop. Plugged back: it plays again within a few seconds without selecting it again. |
 | 6 | Device change (switch) | With the headset playing, select a different output device. | The sound moves to the new device immediately, with no error in the log and no gap longer than a moment. |
 | 7 | Monitoring loop | In **Settings -> Audio**, set the *Monitoring Device* to the device *Desktop Audio* records, then tick **Monitor Master Bus**. Then set another monitoring device. | While both use the same device the dock shows the red warning and names the Desktop Audio source; with another monitoring device, and with **Monitor Master Bus** unticked, the warning is gone. |
+| 8 | Monitoring loop (SteelSeries GG) | With SteelSeries GG running, set a *Desktop Audio* source to a Sonar device (for example *SteelSeries Sonar - Gaming*) and the *Monitoring Device* to a real output device (headphones or speakers), then tick **Monitor Master Bus**. Then set the *Monitoring Device* to the same Sonar device. | Sonar capture with a real monitoring device: no warning (GG plays the captured Sonar device on the real device, so the bus does not come back). Capture and monitoring on the same Sonar device: the red warning appears and names the Desktop Audio source. Untick **Monitor Master Bus**: the warning is gone. |
 
 Steps 5 and 6 also cover the case where the device is opened twice - select the
-headset again after a re-plug to see that the second open works. Step 7 needs no
-sound: it compares the two device settings and the warning they produce.
+headset again after a re-plug to see that the second open works. Steps 7 and 8
+need no sound of their own: they compare the two device settings and the warning
+they produce. Step 8 needs SteelSeries GG with its Sonar virtual devices.
 
 ## When a step fails
 
