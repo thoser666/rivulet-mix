@@ -38,7 +38,13 @@ hear, or what to write down.
     device Desktop Audio records and tick **Monitor Master Bus**: the dock shows
     the red warning naming that source. Pick another monitoring device, or
     untick **Monitor Master Bus**: the warning goes away.
-14. **Get the commit.** In the folder the package was built from:
+14. **Monitoring loop (SteelSeries GG).** With SteelSeries GG running, set a
+    *Desktop Audio* source to a Sonar device (for example *SteelSeries Sonar -
+    Gaming*) and the *Monitoring Device* (Settings -> Audio) to real headphones
+    or speakers, and tick **Monitor Master Bus**: no warning. Set the *Monitoring
+    Device* to the same Sonar device: the red warning naming that source appears.
+    Untick **Monitor Master Bus**: the warning goes away.
+15. **Get the commit.** In the folder the package was built from:
 
     ```bash
     git log -1 --format=%H
@@ -47,11 +53,11 @@ hear, or what to write down.
     That full hash is what goes into `- Commit tested:`. For a dry-run package
     from `release.yml`, use the `github.sha` the run printed - the commit you
     dispatched from.
-15. **Write the record.** Copy the template below into
+16. **Write the record.** Copy the template below into
     `docs/hand-pass/<version>.md` and fill in every line: date, OBS version,
     Windows version, device, package, commit, and one row per step. Use `ok` or
     `failed` - nothing else.
-16. **Check it before the tag:**
+17. **Check it before the tag:**
 
     ```bash
     bash .github/scripts/check-hand-pass.sh <version>
@@ -60,7 +66,7 @@ hear, or what to write down.
     It has to print `Hand pass recorded for <version>: tested at <sha>, no source
     change since.` If it names changed files, the record names an older commit -
     do the pass again on the new package.
-17. **After the pass:** docs commits only. Any change under `src/`,
+18. **After the pass:** docs commits only. Any change under `src/`,
     `CMakeLists.txt`, `cmake/`, `data/` or `installer/` makes the record stale
     and the tag fails.
 
@@ -89,6 +95,7 @@ Copy this into `docs/hand-pass/<version>.md` and fill it in. Keep the
 | 5 Unplug | ok | `stopped working`, then reopened itself after the re-plug |
 | 6 Switch | ok | new `device output started` line, sound followed |
 | 7 Monitoring loop | ok | warning named "Desktop Audio", gone after the device change |
+| 8 Monitoring loop (SteelSeries GG) | ok | no warning with real headphones, warning named "Desktop Audio" on the Sonar device |
 ```
 
 A result of `failed` belongs in the file only with what you saw and what
