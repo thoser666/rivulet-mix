@@ -9,7 +9,7 @@ The README explains what the plugin does for a user; this is the inside.
 | --- | --- | --- |
 | OBS audio thread | the raw mix callbacks (tracks 1-6), the master bus, gain/mute, the limiter, the meters, the timestamp of the bus | open a device, touch Qt, wait on a lock longer than 5 ms |
 | UI thread (Qt) | the dock, the device list, opening and closing the output device, settings | read audio buffers directly |
-| device retry timer | reopening a device that is missing or busy, once a second | open a device while the audio thread is inside a write |
+| device and loop timer | reopening a device that is missing or busy, and checking the monitoring loop, once a second | open a device while the audio thread is inside a write |
 
 The dock reads a level snapshot at about 30 Hz; the audio thread only writes it
 under a mutex. That is the whole contract between the two.
@@ -21,14 +21,14 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | File | Job |
 | --- | --- |
 | `src/plugin-main.c` | module load: registers the source, initialises the bus, hooks the frontend events, starts the device timer |
-| `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, limiter, meters, monitoring source, per-profile settings, trim journal, status line, device retry |
+| `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, limiter, meters, monitoring source, per-profile settings, trim journal, status line, device retry, monitoring loop check |
 | `src/master-mix-source.c` | the private `master_audio_mix_source` that carries the bus into OBS' monitoring |
 | `src/master-mix-dsp.c` | mixdown, gain and clamp, peak hold, the limiter - no OBS types |
 | `src/master-mix-ts.h` | the timestamp arithmetic that feeds the bus back into OBS, including the 40 ms lead |
 | `src/master-mix-cycle.c` | which audio cycle a block belongs to |
 | `src/master-mix-trim.c` | *Trim All Sources*: which source had which volume, and the journal that repairs them after a crash |
-| `src/master-mix-device.c` | the device list and the saved selection |
-| `src/master-mix-timer.h` | the retry timer |
+| `src/master-mix-device.c` | the device list, the saved selection, and which playback paths close the monitoring loop |
+| `src/master-mix-timer.h` | the device retry and loop check timer |
 | `src/master-mix-output.h` | the backend interface: open, write, stop, lost |
 | `src/master-mix-output-win.c` | WASAPI backend, push mode, 100 ms shared buffer |
 | `src/master-mix-output-pulse.c` | PulseAudio/PipeWire backend |
@@ -64,11 +64,14 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   through the mixer. That closes the direct loop only. Monitoring plays the bus
   on OBS' monitoring device, and a **Desktop Audio** source on that same device
   captures it and feeds it back into the tracks - one trip per loop, each
-  delayed by the 40 ms lead plus the device and capture buffers. The dock reads
-  the monitoring device from OBS' audio settings (`MonitoringDeviceId` in the
-  profile config), compares it with the device of every active Desktop Audio
-  source routed to an output track, and shows a warning while they match - it
-  can name the loop, not close it. A setting of "Default" on either side is
+  delayed by the 40 ms lead plus the device and capture buffers. The plugin's
+  timer reads the monitoring device from OBS' audio settings
+  (`MonitoringDeviceId` in the profile config), compares it with the device of
+  every active Desktop Audio source routed to an output track (and with the
+  direct output device), and names the loop while they match - it can name the
+  loop, not close it. Running the check on the module's timer instead of the
+  dock's refresh means it also reaches the OBS log with the dock closed; the
+  dock only renders the result. A setting of "Default" on either side is
   resolved to the current default endpoint (WASAPI / PulseAudio) before the
   comparison, so a concrete device next to it is not skipped. `echo-scan`
   measures a recording of it.
@@ -80,7 +83,10 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 ## Where the tests are
 
 `tests/` holds one suite per OBS-free module (DSP, timestamps, cycle, trim,
-device list). The plugin build and the headless PulseAudio run are in
-`docker/` and in `linux-plugin-build.yml`; the Windows build is in
-`msvc-build.yml`. What neither can do - load the DLL in OBS and move the fader -
-is `docs/WINDOWS-HAND-PASS.md`.
+device list, loop path flags and the once-per-appearance log state). The plugin
+build and the headless PulseAudio run (which includes a monitoring-loop case,
+`MM_TEST_LOOP=1`) are in `docker/` and in `linux-plugin-build.yml`; the Windows build is in
+`msvc-build.yml`, which also smoke-loads the package in a portable OBS
+(`.github/scripts/obs-smoke-test.ps1`) and waits for the plugin's load and dock
+lines. What neither can do - hear the bus and move the fader in a real session
+- is `docs/WINDOWS-HAND-PASS.md`.

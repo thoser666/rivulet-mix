@@ -1,8 +1,10 @@
 # Windows hand pass
 
-CI compiles the DLL for Windows but never loads it in OBS, so this is the check
-that only a machine with OBS and real audio output can do. Do it on Windows with
-OBS 33 and the package the release will publish, once per release.
+CI compiles the DLL and smoke-loads it in a portable OBS without an audio
+device - it can prove that the module loads and the dock is created, not that
+anything is heard. So this is the check that only a machine with OBS and real
+audio output can do. Do it on Windows with OBS 33 and the package the release
+will publish, once per release.
 
 The package around the DLL - what the installer writes, removes and leaves
 behind - is [INSTALLER-CHECK.md](INSTALLER-CHECK.md).
@@ -33,13 +35,15 @@ the log, fix first, then start the pass again.
 | 4 | Limiter | Turn the source up and the fader to 150 % so the bus is hot, then tick **Limiter**. | The dock shows `Limiter -<n> dB` while it holds the bus, the sound stays clean instead of crackling, and the master meter sits at about -1 dBFS. Untick it: the label goes and the bus is no longer held. The setting is still there after a restart. |
 | 5 | Device change | Select a USB headset as the **Output Device**, play something, then unplug the headset. Plug it back after a few seconds. | Unplugged: the status line says the device stopped working, the combo keeps the device (shown as *Not connected*), OBS keeps running and the rest of the mix does not stop. Plugged back: it plays again within a few seconds without selecting it again. |
 | 6 | Device change (switch) | With the headset playing, select a different output device. | The sound moves to the new device immediately, with no error in the log and no gap longer than a moment. |
-| 7 | Monitoring loop | In **Settings -> Audio**, set the *Monitoring Device* to the device *Desktop Audio* records, then tick **Monitor Master Bus**. Then set another monitoring device. | While both use the same device the dock shows the red warning and names the Desktop Audio source; with another monitoring device, and with **Monitor Master Bus** unticked, the warning is gone. |
-| 8 | Monitoring loop (SteelSeries GG) | With SteelSeries GG running, set a *Desktop Audio* source to a Sonar device (for example *SteelSeries Sonar - Gaming*) and the *Monitoring Device* to a real output device (headphones or speakers), then tick **Monitor Master Bus**. Then set the *Monitoring Device* to the same Sonar device. | Sonar capture with a real monitoring device: no warning (GG plays the captured Sonar device on the real device, so the bus does not come back). Capture and monitoring on the same Sonar device: the red warning appears and names the Desktop Audio source. Untick **Monitor Master Bus**: the warning is gone. |
+| 7 | Monitoring loop | In **Settings -> Audio**, set the *Monitoring Device* to the device *Desktop Audio* records, then tick **Monitor Master Bus**. Then set another monitoring device. | While both use the same device the dock shows the red warning, names the Desktop Audio source and the device, and says to change the Monitoring Device; with another monitoring device, and with **Monitor Master Bus** unticked, the warning is gone. With the dock closed, the OBS log has one `[Master Audio Mix] ... monitoring loop` line while the loop lasts, and no new line after it ends. |
+| 8 | Monitoring loop (SteelSeries GG) | With SteelSeries GG running, set a *Desktop Audio* source to a Sonar device (for example *SteelSeries Sonar - Gaming*) and the *Monitoring Device* to a real output device (headphones or speakers), then tick **Monitor Master Bus**. Then set the *Monitoring Device* to the same Sonar device. | Sonar capture with a real monitoring device: no warning (GG plays the captured Sonar device on the real device, so the bus does not come back). Capture and monitoring on the same Sonar device: the red warning appears, names the Desktop Audio source and the Sonar device, and says to change the Monitoring Device. Untick **Monitor Master Bus**: the warning is gone. |
 
 Steps 5 and 6 also cover the case where the device is opened twice - select the
 headset again after a re-plug to see that the second open works. Steps 7 and 8
 need no sound of their own: they compare the two device settings and the warning
-they produce. Step 8 needs SteelSeries GG with its Sonar virtual devices.
+they produce. The warning also checks the direct **Output Device** when it is
+set instead of **Monitor Master Bus**, and its log line is written even when the
+dock is closed. Step 8 needs SteelSeries GG with its Sonar virtual devices.
 
 ## When a step fails
 

@@ -58,6 +58,16 @@ jobs:
             .ci-deps/obs-deps-qt6-${{ env.OBS_DEPS_VERSION }}-x64
           key: obs-sdk-v2-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
 
+      # The portable OBS zip the smoke test loads the plugin in (~150 MB): a
+      # cache of its own, keyed on the version only. Inside the SDK cache it
+      # would never be saved on a hit (the cache entry predates the file) and
+      # the zip would be downloaded on every run.
+      - name: Restore portable OBS cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ci-deps/downloads/OBS-Studio-${{ env.OBS_STUDIO_VERSION }}-Windows-x64.zip
+          key: obs-portable-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}
+
       - name: Build plugin with MSVC against the OBS SDK
         shell: pwsh
         run: |
@@ -65,6 +75,17 @@ jobs:
             -ObsStudioVersion $env:OBS_STUDIO_VERSION `
             -ObsDepsVersion $env:OBS_DEPS_VERSION `
             -Configuration Release
+
+      # Compiling and linking does not prove that OBS loads the DLL. This
+      # starts the official portable OBS with the built package and waits for
+      # the plugin's load and dock lines in the OBS log (see
+      # obs-smoke-test.ps1). Headless: tray only, no audio device needed.
+      - name: Smoke-load the plugin in portable OBS
+        shell: pwsh
+        run: |
+          .github/scripts/obs-smoke-test.ps1 `
+            -PluginDir release\pkg\master-audio-mix `
+            -ObsStudioVersion $env:OBS_STUDIO_VERSION
 
       # The repository is public, so every artifact here is downloadable by
       # anyone: a branch build is a download for whoever pushed, not an archive.
@@ -84,5 +105,6 @@ jobs:
           path: |
             release/
             .ci-deps/*.log
+            ${{ runner.temp }}/obs-smoke/obs/config/obs-studio/logs/
           if-no-files-found: ignore
           retention-days: 7

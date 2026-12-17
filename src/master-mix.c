@@ -20,6 +20,7 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <callback/calldata.h>
+#include <util/config-file.h>
 #include <util/dstr.h>
 #include <util/platform.h>
 #include <util/threading.h>
@@ -111,6 +112,19 @@ struct master_mix {
 	bool output_device_failure_reported;
 	/* Time of the last look at the device list for a pending selection. */
 	uint64_t output_device_checked;
+	/* Monitoring loop check (UI thread only): whether a Desktop Audio
+	 * source records a device the bus plays on, found on the module's
+	 * timer so the OBS log gets a warning line even with the dock closed. */
+	struct master_mix_monitor_loop loop;
+	uint64_t loop_checked_ns;
+	bool loop_logged;
+	/* Cached default endpoint the loop comparison resolved, for a side
+	 * that is set to "default". A failed resolution is cached as well
+	 * (attempted stays true with loop_default_id NULL), so an audio server
+	 * that is not answering is not asked again every second. */
+	char *loop_default_id;
+	uint64_t loop_default_checked_ns;
+	bool loop_default_attempted;
 	/* Outputs the UI thread swapped out; the audio thread destroys them on
 	 * its next block (see "Direct device output ownership" below). */
 	struct master_mix_retired_output *retired;
@@ -837,6 +851,213 @@ static int trim_journal_repair(struct master_mix *mix)
 	return repaired;
 }
 
+/* Monitoring loop check
+ *
+ * The master bus is played on a device (OBS monitoring or the direct output
+ * device), and a Desktop Audio source records that same device and sums the
+ * bus back into the tracks. The plugin cannot close the loop, but it can name
+ * it. The check used to run only in the dock's refresh loop, so a closed dock
+ * meant neither a warning nor a log line; it now runs on the module's timer
+ * (master_mix_device_tick) and can be forced by the dock after a change. The
+ * dock only renders the result. UI thread only. */
+
+static const char *loop_paths_text(unsigned paths)
+{
+	if (paths == (MASTER_MIX_LOOP_PATH_MONITORING |
+		      MASTER_MIX_LOOP_PATH_OUTPUT))
+		return "monitoring and the output device";
+	if (paths & MASTER_MIX_LOOP_PATH_MONITORING)
+		return "monitoring";
+	return "the output device";
+}
+
+static bool is_desktop_audio_source_id(const char *id)
+{
+	if (!id)
+		return false;
+	return strcmp(id, "wasapi_output_capture") == 0 ||
+	       strcmp(id, "pulse_output_capture") == 0 ||
+	       strcmp(id, "coreaudio_output_capture") == 0;
+}
+
+/* "Audio"/"MonitoringDeviceId" is the key Settings > Audio writes; a missing
+ * key means the default device, exactly as in OBS itself. */
+static void monitoring_device_id(char *out, size_t size)
+{
+	config_t *config = obs_frontend_get_profile_config();
+	const char *id = config ? config_get_string(config, "Audio",
+						   "MonitoringDeviceId")
+				: NULL;
+	if (!id || !*id)
+		id = "default";
+	snprintf(out, size, "%s", id);
+}
+
+struct loop_device_name {
+	const char *id;
+	char name[MASTER_MIX_LOOP_DEVICE_MAX];
+	bool found;
+};
+
+static bool loop_device_name_cb(void *data, const char *name, const char *id)
+{
+	struct loop_device_name *lookup = data;
+
+	if (!lookup->id || !id || strcmp(lookup->id, id) != 0)
+		return true;
+	if (!name || !*name)
+		return true;
+	snprintf(lookup->name, sizeof(lookup->name), "%s", name);
+	lookup->found = true;
+	return false;
+}
+
+/* Defined below the source scan: the scan resolves the default endpoint lazily
+ * through it when a source device says "default". */
+static const char *loop_default_output_id(struct master_mix *mix, uint64_t now);
+
+struct monitor_loop_scan {
+	struct master_mix *mix;
+	uint64_t now;
+	const char *monitor_id;
+	const char *output_id;
+	const char *default_id;
+	struct master_mix_monitor_loop loop;
+};
+
+static bool find_monitor_loop_source(void *data, obs_source_t *source)
+{
+	struct monitor_loop_scan *scan = data;
+
+	if (scan->loop.active)
+		return false; /* one source is enough to name the loop */
+	if (!is_desktop_audio_source_id(obs_source_get_id(source)))
+		return true;
+	if (!(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO))
+		return true;
+	/* An inactive source produces no audio, and a source that reaches no
+	 * output track is not part of the sum the bus is made of. */
+	if (!obs_source_active(source))
+		return true;
+	if (!(obs_source_get_audio_mixers(source) & 0x3Fu))
+		return true;
+
+	obs_data_t *settings = obs_source_get_settings(source);
+	const char *device = obs_data_get_string(settings, "device_id");
+
+	/* Resolve the default endpoint only when a side actually says
+	 * "default": querying WASAPI or PulseAudio can block for up to a
+	 * second on a busy server, and a concrete pair needs no answer. */
+	const char *default_id = scan->default_id;
+	if (!default_id && master_mix_device_is_default(device)) {
+		default_id = loop_default_output_id(scan->mix, scan->now);
+		scan->default_id = default_id;
+	}
+	const unsigned paths = master_mix_device_loop_paths(
+		device, scan->monitor_id, scan->output_id, default_id);
+	if (paths) {
+		const char *name = obs_source_get_name(source);
+		scan->loop.active = true;
+		scan->loop.paths = paths;
+		snprintf(scan->loop.source, sizeof(scan->loop.source), "%s",
+			 name && *name ? name : "Desktop Audio");
+
+		/* Show the device the user can recognise: resolve a "default"
+		 * source to the current default endpoint and look up its
+		 * friendly name, falling back to the id when it is not in the
+		 * enumerable list. */
+		const char *display_id = device ? device : "";
+		if (master_mix_device_is_default(device) && default_id &&
+		    *default_id)
+			display_id = default_id;
+
+		struct loop_device_name lookup = {display_id, {0}, false};
+		obs_enum_audio_monitoring_devices(loop_device_name_cb,
+						  &lookup);
+		snprintf(scan->loop.device, sizeof(scan->loop.device), "%s",
+			 lookup.found ? lookup.name : display_id);
+	}
+	obs_data_release(settings);
+	return !scan->loop.active;
+}
+
+/* The backend resolves "default" without opening a device. Asking WASAPI or
+ * PulseAudio is not free, so the answer is kept for five seconds while the
+ * check itself runs once a second. */
+static const char *loop_default_output_id(struct master_mix *mix, uint64_t now)
+{
+	if (mix->loop_default_attempted &&
+	    now >= mix->loop_default_checked_ns &&
+	    now - mix->loop_default_checked_ns <= 5000000000ULL)
+		return mix->loop_default_id;
+
+	bfree(mix->loop_default_id);
+	mix->loop_default_id = master_mix_default_output_device_id();
+	mix->loop_default_checked_ns = now;
+	mix->loop_default_attempted = true;
+	return mix->loop_default_id;
+}
+
+/* Runs the check at most once a second unless @p force is set (the dock asks
+ * right after a change). One log line per appearance: a loop that stays does
+ * not repeat it, and once it is gone the next one is news again. */
+static void monitor_loop_check(struct master_mix *mix, bool force)
+{
+	const uint64_t now = os_gettime_ns();
+	if (!force && !master_mix_device_retry_due(now, mix->loop_checked_ns,
+						 1000000000ULL))
+		return;
+	mix->loop_checked_ns = now;
+
+	struct monitor_loop_scan scan;
+	memset(&scan, 0, sizeof(scan));
+
+	char monitor_id[MASTER_MIX_LOOP_DEVICE_MAX] = "";
+	if (mix->monitoring)
+		monitoring_device_id(monitor_id, sizeof(monitor_id));
+	const char *output_id = mix->output_device_id && *mix->output_device_id
+					? mix->output_device_id
+					: "";
+	scan.monitor_id = monitor_id;
+	scan.output_id = output_id;
+
+	if (*monitor_id || *output_id) {
+		if (master_mix_device_is_default(monitor_id) ||
+		    master_mix_device_is_default(output_id))
+			scan.default_id = loop_default_output_id(mix, now);
+		scan.mix = mix;
+		scan.now = now;
+		obs_enum_sources(find_monitor_loop_source, &scan);
+	}
+
+	mix->loop = scan.loop;
+	if (master_mix_device_loop_should_log(mix->loop.active,
+					      &mix->loop_logged)) {
+		blog(LOG_WARNING,
+		     "[Master Audio Mix] Desktop Audio source '%s' records the "
+		     "device '%s' the master bus plays on via %s: the bus is "
+		     "summed into itself (monitoring loop)",
+		     mix->loop.source, mix->loop.device,
+		     loop_paths_text(mix->loop.paths));
+	}
+}
+
+void master_mix_refresh_monitor_loop(void)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	monitor_loop_check(mix, true);
+}
+
+bool master_mix_get_monitor_loop(struct master_mix_monitor_loop *out)
+{
+	if (!out)
+		return false;
+	*out = g_mix.loop;
+	return out->active;
+}
+
 /* Public API */
 
 bool master_mix_init(void)
@@ -964,6 +1185,13 @@ void master_mix_shutdown(void)
 	mix->output_device_open_attempts = 0;
 	mix->output_device_failure_reported = false;
 	mix->output_device_checked = 0;
+	memset(&mix->loop, 0, sizeof(mix->loop));
+	mix->loop_checked_ns = 0;
+	mix->loop_logged = false;
+	bfree(mix->loop_default_id);
+	mix->loop_default_id = NULL;
+	mix->loop_default_checked_ns = 0;
+	mix->loop_default_attempted = false;
 
 	if (mix->source) {
 		obs_source_set_audio_active(mix->source, false);
@@ -1579,6 +1807,9 @@ void master_mix_device_tick(void)
 		return;
 
 	output_device_retry(mix);
+	/* Independent of the dock, so the OBS log gets the loop warning in a
+	 * session whose dock was never opened. */
+	monitor_loop_check(mix, false);
 }
 
 void master_mix_clear_status(void)

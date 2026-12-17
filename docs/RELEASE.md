@@ -23,7 +23,7 @@ by the server. You do not need to remember this file, but you do need a branch.
 
 | Check | Workflow | What a red run means |
 | --- | --- | --- |
-| `Build (MSVC x64, OBS SDK)` | `msvc-build.yml` | The Windows plugin no longer builds against OBS 33, or a test fails |
+| `Build (MSVC x64, OBS SDK)` | `msvc-build.yml` | The Windows plugin no longer builds against OBS 33, a test fails, or the built DLL does not load in portable OBS |
 | `Build (GCC, libobs-dev, PulseAudio)` | `linux-plugin-build.yml` | The Linux plugin or the PulseAudio backend no longer builds (`-Werror`, `-Wl,--no-undefined`) |
 | `Tests (plain)` | `linux-tests.yml` | A unit test fails, with `-Werror` |
 | `Tests (tsan)` | `linux-tests.yml` | ThreadSanitizer reports a race |
@@ -92,8 +92,9 @@ to read, so they are written down here:
   OBS release compiles this module unchanged. Red means find out first whether
   OBS changed its plugin API or the build here broke - a red run is no blocker
   by itself, an unexplained one is.
-- **Windows hand pass in OBS 33.** CI compiles the DLL but never loads it.
-  The steps and what counts as passed are in
+- **Windows hand pass in OBS 33.** CI compiles the DLL and smoke-loads it in
+  portable OBS without an audio device; it cannot hear the bus or move the
+  fader. The steps and what counts as passed are in
   [WINDOWS-HAND-PASS.md](WINDOWS-HAND-PASS.md): load the DLL, meter, mute,
   limiter, device change. The result goes into `docs/hand-pass/<version>.md`;
   a tag without that file, or with `src/`, `CMakeLists.txt` or `data/` changed

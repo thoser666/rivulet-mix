@@ -47,6 +47,14 @@
 #                           running on the plugin's own timer instead of the
 #                           dock's meter refresh.
 #
+#   MM_TEST_LOOP            set to 1 for the monitoring-loop case: the scene
+#                           collection has a Desktop Audio source on the
+#                           default sink, monitoring is on and the master gain
+#                           is 0 (so the loop is detected without running
+#                           away). The plugin has to log one monitoring-loop
+#                           line that names the source and the device, and
+#                           must not repeat it while the loop stays.
+#
 #   MM_TEST_LOST_DEVICE     a sink name that exists at startup and is unloaded
 #                           while the master plays on it, then created again.
 #                           The plugin has to notice the loss, say so in the
@@ -98,6 +106,14 @@ if [ -n "${lost_device}" ]; then
 		exit 2
 	fi
 	device=${lost_device}
+fi
+
+loop_test=${MM_TEST_LOOP:-0}
+if [ "${loop_test}" = "1" ]; then
+	if [ "${expect_failure}" = "1" ] || [ -n "${late_device}" ] || [ -n "${lost_device}" ]; then
+		echo "error: MM_TEST_LOOP excludes the other MM_TEST_* modes" >&2
+		exit 2
+	fi
 fi
 
 keep_work=0
@@ -297,11 +313,25 @@ printf '%s' "${basic_ini}" > "${config_root}/user.ini"
 
 profile_dir="${config_root}/basic/profiles/Untitled"
 mkdir -p "${profile_dir}" "${config_root}/basic/scenes"
-printf '[General]\nName=Untitled\n' > "${profile_dir}/basic.ini"
-printf '{"current_scene":"","scene_order":[],"sources":[]}\n' \
-	> "${config_root}/basic/scenes/Untitled.json"
-printf '{"output_device":"%s"}\n' "${device}" \
-	> "${profile_dir}/master-audio-mix.json"
+if [ "${loop_test}" = "1" ]; then
+	# Desktop Audio as a global output source on the default sink, OBS
+	# monitoring on the default device (the plugin reads a missing
+	# MonitoringDeviceId as "default" just as OBS does), and the master gain
+	# at 0 so the detected loop stays silent instead of building up.
+	printf '[General]\nName=Untitled\n\n[Audio]\nMonitoringDeviceId=default\n' \
+		> "${profile_dir}/basic.ini"
+	printf '%s\n' \
+		'{"current_scene":"","scene_order":[],"sources":[],"DesktopAudioDevice1":{"id":"pulse_output_capture","versioned_id":"pulse_output_capture","name":"Desktop Audio","settings":{"device_id":"default"},"mixers":255,"sync":0,"flags":0,"volume":0.0,"balance":0.5,"enabled":true,"muted":false,"monitoring_type":0,"private_settings":{}}}' \
+		> "${config_root}/basic/scenes/Untitled.json"
+	printf '{"monitoring":true,"gain":0.0}\n' \
+		> "${profile_dir}/master-audio-mix.json"
+else
+	printf '[General]\nName=Untitled\n' > "${profile_dir}/basic.ini"
+	printf '{"current_scene":"","scene_order":[],"sources":[]}\n' \
+		> "${config_root}/basic/scenes/Untitled.json"
+	printf '{"output_device":"%s"}\n' "${device}" \
+		> "${profile_dir}/master-audio-mix.json"
+fi
 
 # setsid puts xvfb-run, Xvfb and OBS into one process group of their own, so
 # cleanup can take all three down together (see cleanup()).
@@ -416,6 +446,39 @@ elif [ -n "${late_device}" ]; then
 			fail=1
 		else
 			echo "== the late device was opened and is playing"
+		fi
+	fi
+elif [ "${loop_test}" = "1" ]; then
+	echo "== waiting for the monitoring loop warning"
+	if ! wait_for_log 'monitoring loop' 200; then
+		echo "error: the plugin did not log the monitoring loop" >&2
+		fail=1
+	else
+		line=$(grep 'monitoring loop' "${work}/obs.log" | head -n 1)
+		echo "${line}"
+		case "${line}" in
+		*"Desktop Audio"*) ;;
+		*) echo "error: the loop line does not name the source: ${line}" >&2; fail=1 ;;
+			esac
+		case "${line}" in
+		*"MasterMixTest"*) ;;
+		*) echo "error: the loop line does not name the device: ${line}" >&2; fail=1 ;;
+			esac
+		case "${line}" in
+		*"via monitoring"*) ;;
+		*) echo "error: the loop line does not name the monitoring path: ${line}" >&2; fail=1 ;;
+			esac
+
+		# The warning is written once per appearance, not once per
+		# timer tick: the loop is still present a few seconds later and
+		# the log must still hold exactly one line.
+		sleep 3
+		count=$(grep -c 'monitoring loop' "${work}/obs.log" || true)
+		if [ "${count:-0}" != "1" ]; then
+			echo "error: the monitoring loop was logged ${count:-0} times, expected 1" >&2
+			fail=1
+		else
+			echo "== the loop was logged once and named source, device and path"
 		fi
 	fi
 elif [ -n "${lost_device}" ]; then
@@ -583,6 +646,8 @@ fi
 
 if [ "${expect_failure}" = "1" ]; then
 	echo "== PASS: the missing device '${device}' was kept and reported"
+elif [ "${loop_test}" = "1" ]; then
+	echo "== PASS: the monitoring loop was detected and logged once"
 elif [ -n "${late_device}" ]; then
 	echo "== PASS: the device '${late_device}' appeared later and was opened by itself"
 elif [ -n "${lost_device}" ]; then

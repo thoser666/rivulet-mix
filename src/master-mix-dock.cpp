@@ -21,7 +21,6 @@
 #include <obs-frontend-api.h>
 #include <util/bmem.h>
 #include <util/config-file.h>
-#include <util/platform.h>
 
 #include <QAbstractItemView>
 #include <QByteArray>
@@ -46,7 +45,6 @@
 
 #include "master-mix-device.h"
 #include "master-mix-dsp.h"
-#include "master-mix-output.h"
 #include "master-mix.h"
 
 /* Meter widget */
@@ -236,9 +234,6 @@ private:
 	/* Throttles the 30 Hz refresh loop down to one track-name poll per
 	 * second (names are edited in OBS' settings, not here). */
 	int m_labelTick = 0;
-	/* True while the loop warning is on screen, so the log line is
-	 * written once per appearance and not once per poll. */
-	bool m_monitorLoopLogged = false;
 };
 
 struct DeviceListEntry {
@@ -249,127 +244,6 @@ static bool add_device_entry(void *data, const char *name, const char *id)
 {
 	auto *list = static_cast<DeviceListEntry *>(data);
 	list->combo->addItem(QString::fromUtf8(name), QString::fromUtf8(id));
-	return true;
-}
-
-/* The monitoring loop: the master bus is played on a device, and a Desktop
- * Audio source records that device and feeds it back into the tracks. OBS
- * keeps the selected monitoring device private, but writes it to the profile
- * config - "Audio"/"MonitoringDeviceId", the key Settings > Audio sets. An
- * empty monitor_id or output_id means that path is off. */
-struct MonitorLoopCheck {
-	QString monitor_id;
-	QString output_id;
-	QString loop_source;
-	bool found = false;
-};
-
-static QString monitoringDeviceId()
-{
-	config_t *config = obs_frontend_get_profile_config();
-	const char *id =
-		config ? config_get_string(config, "Audio",
-					   "MonitoringDeviceId")
-		       : nullptr;
-	/* A missing key means the default device, exactly as in OBS itself. */
-	if (!id || !*id)
-		return QStringLiteral("default");
-	return QString::fromUtf8(id);
-}
-
-/* OBS records Desktop Audio with one source per device, and that source uses
- * the same device ids as the monitoring path. */
-static bool isDesktopAudioSource(const char *id)
-{
-	if (!id)
-		return false;
-	const QString sourceId = QString::fromLatin1(id);
-	return sourceId == QStringLiteral("wasapi_output_capture") ||
-	       sourceId == QStringLiteral("pulse_output_capture") ||
-	       sourceId == QStringLiteral("coreaudio_output_capture");
-}
-
-static bool isDefaultDeviceId(const QString &id)
-{
-	return id.compare(QStringLiteral("default"), Qt::CaseInsensitive) == 0;
-}
-
-/* "default" stands for the endpoint the system plays on right now. The backend
- * resolves it to an id (WASAPI's default render endpoint, PulseAudio's default
- * sink) without opening a device; the answer is kept for five seconds because
- * the dock asks once a second and the query is not free. */
-static QString systemDefaultOutputId()
-{
-	static char *cached = nullptr;
-	static uint64_t cachedNs = 0;
-	const uint64_t now = os_gettime_ns();
-
-	if (!cached || now < cachedNs || now - cachedNs > 5000000000ULL) {
-		bfree(cached);
-		cached = master_mix_default_output_device_id();
-		cachedNs = now;
-	}
-
-	return cached ? QString::fromUtf8(cached) : QString();
-}
-
-/* Device ids are compared as the operating system writes them. "default" is
- * not a device but "whatever the system plays on": it matches itself, and it
- * matches a concrete id when that id is the current default endpoint - the
- * state a fresh profile is in, and the one where Desktop Audio follows the
- * system output while monitoring names the device it plays on. */
-static bool sameDevice(const QString &a, const QString &b)
-{
-	if (a.isEmpty() || b.isEmpty())
-		return false;
-
-	const bool aDefault = isDefaultDeviceId(a);
-	const bool bDefault = isDefaultDeviceId(b);
-	/* Only needed when one side is the placeholder: resolving it asks the
-	 * audio system and costs more than comparing two ids. */
-	const QString resolved =
-		aDefault != bDefault ? systemDefaultOutputId() : QString();
-
-	const QByteArray aBytes = a.toUtf8();
-	const QByteArray bBytes = b.toUtf8();
-	const QByteArray defaultBytes = resolved.toUtf8();
-	return master_mix_device_same(aBytes.constData(), bBytes.constData(),
-				      defaultBytes.isEmpty()
-					      ? nullptr
-					      : defaultBytes.constData());
-}
-
-static bool findMonitorLoopSource(void *data, obs_source_t *source)
-{
-	auto *check = static_cast<MonitorLoopCheck *>(data);
-
-	if (check->found)
-		return false; /* one source is enough to name the loop */
-	if (!isDesktopAudioSource(obs_source_get_id(source)))
-		return true;
-	if (!(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO))
-		return true;
-	/* An inactive source produces no audio, and a source that reaches no
-	 * output track is not part of the sum the bus is made of. */
-	if (!obs_source_active(source))
-		return true;
-	if (!(obs_source_get_audio_mixers(source) & 0x3Fu))
-		return true;
-
-	obs_data_t *settings = obs_source_get_settings(source);
-	const QString device =
-		QString::fromUtf8(obs_data_get_string(settings, "device_id"));
-	obs_data_release(settings);
-
-	if (sameDevice(device, check->monitor_id) ||
-	    sameDevice(device, check->output_id)) {
-		const char *name = obs_source_get_name(source);
-		check->found = true;
-		check->loop_source = name && *name
-					     ? QString::fromUtf8(name)
-					     : QStringLiteral("Desktop Audio");
-		return false;
-	}
 	return true;
 }
 
@@ -506,8 +380,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	/* The loop the plugin cannot close, only name: the bus is played on a
 	 * device, and a Desktop Audio source records that same device. Shown
 	 * while both are true, so the reverb is explained where it is heard. */
-	m_monitorLoopWarning = new QLabel(
-		obs_module_text("MasterAudioMix.MonitorLoopWarning"), this);
+	m_monitorLoopWarning = new QLabel(this);
 	m_monitorLoopWarning->setWordWrap(true);
 	m_monitorLoopWarning->setStyleSheet(
 		"color: #ff5c5c; font-weight: bold; font-size: 10px;");
@@ -598,6 +471,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	connect(m_monitorButton, &QPushButton::toggled, this,
 		[this](bool checked) {
 			master_mix_set_monitoring(checked);
+			master_mix_refresh_monitor_loop();
 			refreshMonitorLoopWarning();
 			scheduleSave();
 		});
@@ -615,6 +489,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			const QString id =
 				m_deviceCombo->itemData(index).toString();
 			master_mix_set_output_device(id.toUtf8().constData());
+			master_mix_refresh_monitor_loop();
 			refreshMonitorLoopWarning();
 			scheduleSave();
 		});
@@ -662,6 +537,11 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 
 	/* Initial track names from OBS' profile (falls back to "Track N"). */
 	refreshTrackLabels();
+
+	/* The loop check belongs to the core; run it once so a loop that is
+	 * already there is shown without waiting for the timer. */
+	master_mix_refresh_monitor_loop();
+	refreshMonitorLoopWarning();
 
 	/* Meter refresh loop (~30 Hz). */
 	m_timer = new QTimer(this);
@@ -935,44 +815,37 @@ void MasterMixDock::refreshTrackLabels()
 }
 
 /* Shows the loop warning while a device the bus plays on is the device a
- * Desktop Audio source records. Both paths are checked: OBS monitoring (the
- * profile's Monitoring Device) and the direct output device. The source has to
- * be active and routed to an output track, otherwise nothing comes back into
- * the sum. */
+ * Desktop Audio source records. The check itself lives in the core and runs
+ * on the plugin's timer, so it also works with the dock closed; this only
+ * renders the result. Both paths are checked: OBS monitoring (the profile's
+ * Monitoring Device) and the direct output device. The text names the source
+ * and the device and tells the user which setting to change for the path
+ * that closes the loop. */
 void MasterMixDock::refreshMonitorLoopWarning()
 {
-	MonitorLoopCheck check;
-	if (master_mix_get_monitoring())
-		check.monitor_id = monitoringDeviceId();
-	const char *output = master_mix_get_output_device();
-	if (output && *output)
-		check.output_id = QString::fromUtf8(output);
+	struct master_mix_monitor_loop loop;
+	const bool active = master_mix_get_monitor_loop(&loop);
 
-	if (!check.monitor_id.isEmpty() || !check.output_id.isEmpty())
-		obs_enum_sources(findMonitorLoopSource, &check);
-
-	const bool loop = check.found;
-	if (loop) {
+	if (active) {
+		const char *key = "MasterAudioMix.MonitorLoopWarning";
+		if (loop.paths == (MASTER_MIX_LOOP_PATH_MONITORING |
+				   MASTER_MIX_LOOP_PATH_OUTPUT))
+			key = "MasterAudioMix.MonitorLoopWarningBoth";
+		else if (loop.paths & MASTER_MIX_LOOP_PATH_OUTPUT)
+			key = "MasterAudioMix.MonitorLoopWarningOutput";
+		QString device = QString::fromUtf8(loop.device);
+		/* Unresolved "default" is a placeholder, not a device name. */
+		if (device.compare(QStringLiteral("default"),
+				   Qt::CaseInsensitive) == 0)
+			device = QString::fromUtf8(
+				obs_module_text("MasterAudioMix.OutputDeviceDefault"));
 		m_monitorLoopWarning->setText(
-			QString::fromUtf8(obs_module_text(
-				"MasterAudioMix.MonitorLoopWarning"))
-				.arg(check.loop_source));
+			QString::fromUtf8(obs_module_text(key))
+				.arg(QString::fromUtf8(loop.source))
+				.arg(device));
 	}
-	if (loop != m_monitorLoopWarning->isVisible())
-		m_monitorLoopWarning->setVisible(loop);
-
-	if (!loop) {
-		m_monitorLoopLogged = false;
-	} else if (!m_monitorLoopLogged) {
-		/* Written once per appearance, so obs.log explains a headless or
-		 * dock-less run too. */
-		m_monitorLoopLogged = true;
-		blog(LOG_WARNING,
-		     "[Master Audio Mix] Desktop Audio source '%s' records the "
-		     "device the master bus plays on: the bus is summed into "
-		     "itself (monitoring loop)",
-		     check.loop_source.toUtf8().constData());
-	}
+	if (active != m_monitorLoopWarning->isVisible())
+		m_monitorLoopWarning->setVisible(active);
 }
 
 /* Re-reads the controls from the core after a profile switch. The core
@@ -1009,6 +882,11 @@ void MasterMixDock::refreshControls()
 
 	/* Track names are stored per profile. */
 	refreshTrackLabels();
+
+	/* The check belongs to the core; refresh it for the new profile so the
+	 * warning follows the monitoring and output settings right away. */
+	master_mix_refresh_monitor_loop();
+	refreshMonitorLoopWarning();
 }
 
 void MasterMixDock::scheduleSave()

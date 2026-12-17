@@ -146,6 +146,14 @@ jobs:
             .ci-deps/obs-deps-qt6-${{ env.OBS_DEPS_VERSION }}-x64
           key: obs-sdk-v2-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
 
+      # The portable OBS zip the smoke test loads the plugin in: its own cache,
+      # keyed on the version only (see msvc-build.yml).
+      - name: Restore portable OBS cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ci-deps/downloads/OBS-Studio-${{ env.OBS_STUDIO_VERSION }}-Windows-x64.zip
+          key: obs-portable-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}
+
       # Also runs the unit tests and writes
       # release/master-audio-mix-<version>-windows-x64.zip and
       # release/echo-scan-<version>-windows-x64.exe.
@@ -261,6 +269,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "echo-scan-$version-windows-x64.exe --selftest exited with $LASTEXITCODE"
           }
+
+      # The release package has to load in a real OBS, not only compile: start
+      # the official portable OBS with the built package and wait for the
+      # plugin's load and dock lines in the OBS log (see obs-smoke-test.ps1).
+      - name: Smoke-load the plugin in portable OBS
+        shell: pwsh
+        run: |
+          .github/scripts/obs-smoke-test.ps1 `
+            -PluginDir release\pkg\master-audio-mix `
+            -ObsStudioVersion $env:OBS_STUDIO_VERSION
 
       # Only the publish job in this run reads these, so they live one day:
       # what stays is the release asset, not an artifact anyone can download.
