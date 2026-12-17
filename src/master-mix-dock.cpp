@@ -217,6 +217,9 @@ private:
 	QCheckBox *m_trimCheck = nullptr;
 	QLabel *m_trimWarning = nullptr;
 	QLabel *m_monitorLoopWarning = nullptr;
+	QWidget *m_monitorLoopActions = nullptr;
+	QPushButton *m_loopDisableMonitorButton = nullptr;
+	QPushButton *m_loopChangeDeviceButton = nullptr;
 	QLabel *m_statusLabel = nullptr;
 	QPushButton *m_statusClose = nullptr;
 	QLabel *m_clipLabel = nullptr;
@@ -386,6 +389,31 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		"color: #ff5c5c; font-weight: bold; font-size: 10px;");
 	m_monitorLoopWarning->setVisible(false);
 
+	/* Direct fixes for the monitoring loop: unchecking Monitor Master Bus
+	 * ends it at once, and the settings button opens OBS Settings where the
+	 * Monitoring Device lives. Shown only while monitoring closes the loop;
+	 * a loop through the Output Device is fixed with the combo above. */
+	m_monitorLoopActions = new QWidget(this);
+	auto *loopActionsRow = new QHBoxLayout(m_monitorLoopActions);
+	loopActionsRow->setContentsMargins(0, 0, 0, 0);
+	loopActionsRow->setSpacing(4);
+	m_loopDisableMonitorButton = new QPushButton(
+		obs_module_text(
+			"MasterAudioMix.MonitorLoopActionDisableMonitoring"),
+		m_monitorLoopActions);
+	m_loopDisableMonitorButton->setToolTip(obs_module_text(
+		"MasterAudioMix.MonitorLoopActionDisableMonitoringTip"));
+	loopActionsRow->addWidget(m_loopDisableMonitorButton);
+	m_loopChangeDeviceButton = new QPushButton(
+		obs_module_text(
+			"MasterAudioMix.MonitorLoopActionChangeMonitoring"),
+		m_monitorLoopActions);
+	m_loopChangeDeviceButton->setToolTip(obs_module_text(
+		"MasterAudioMix.MonitorLoopActionChangeMonitoringTip"));
+	loopActionsRow->addWidget(m_loopChangeDeviceButton);
+	loopActionsRow->addStretch(1);
+	m_monitorLoopActions->setVisible(false);
+
 	/* One-line status for failures that used to end up in the OBS log only
 	 * (device could not be opened, settings could not be saved, trim
 	 * journal could not be applied completely). Dismissible, because a
@@ -453,6 +481,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	root->addWidget(m_trimCheck);
 	root->addWidget(m_trimWarning);
 	root->addWidget(m_monitorLoopWarning);
+	root->addWidget(m_monitorLoopActions);
 	root->addLayout(statusRow);
 	root->addLayout(clipRow);
 	root->addStretch(0);
@@ -510,6 +539,18 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	});
 	connect(m_statusClose, &QPushButton::clicked, this,
 		[]() { master_mix_clear_status(); });
+	/* The warning's actions act through the controls: unchecking the monitor
+	 * button runs its handler (core state, loop check, save), so the warning
+	 * clears through the same path as a manual click. The settings call can
+	 * return after the user changed the device; recheck right away, and the
+	 * timer also catches it when the dialog is modeless. */
+	connect(m_loopDisableMonitorButton, &QPushButton::clicked, this,
+		[this]() { m_monitorButton->setChecked(false); });
+	connect(m_loopChangeDeviceButton, &QPushButton::clicked, this, [this]() {
+		obs_frontend_open_settings();
+		master_mix_refresh_monitor_loop();
+		refreshMonitorLoopWarning();
+	});
 
 	/* Initial state from the core.
 	 *
@@ -825,6 +866,8 @@ void MasterMixDock::refreshMonitorLoopWarning()
 {
 	struct master_mix_monitor_loop loop;
 	const bool active = master_mix_get_monitor_loop(&loop);
+	const unsigned actions =
+		active ? master_mix_device_loop_actions(loop.paths) : 0;
 
 	if (active) {
 		const char *key = "MasterAudioMix.MonitorLoopWarning";
@@ -846,6 +889,14 @@ void MasterMixDock::refreshMonitorLoopWarning()
 	}
 	if (active != m_monitorLoopWarning->isVisible())
 		m_monitorLoopWarning->setVisible(active);
+
+	const bool showDisable = (actions &
+				  MASTER_MIX_LOOP_ACTION_DISABLE_MONITORING) != 0;
+	const bool showChange = (actions &
+				 MASTER_MIX_LOOP_ACTION_CHANGE_MONITORING_DEVICE) != 0;
+	m_loopDisableMonitorButton->setVisible(showDisable);
+	m_loopChangeDeviceButton->setVisible(showChange);
+	m_monitorLoopActions->setVisible(showDisable || showChange);
 }
 
 /* Re-reads the controls from the core after a profile switch. The core

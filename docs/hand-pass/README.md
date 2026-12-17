@@ -36,15 +36,20 @@ hear, or what to write down.
 12. **Switch.** Pick another output device: the sound moves at once, no error.
 13. **Monitoring loop.** Set the *Monitoring Device* (Settings -> Audio) to the
     device Desktop Audio records and tick **Monitor Master Bus**: the dock shows
-    the red warning naming that source and the device. Pick another monitoring
-    device, or untick **Monitor Master Bus**: the warning goes away. Close the
-    dock while the loop is there: the OBS log gets one `monitoring loop` line.
+    the red warning naming that source and the device, with **Turn Off
+    Monitoring** and **Change Monitoring Device...**. Click **Turn Off
+    Monitoring**: **Monitor Master Bus** is unticked and the warning is gone.
+    Tick it again and click **Change Monitoring Device...**: OBS Settings opens.
+    Pick another monitoring device there and close the settings: the warning goes
+    away. Close the dock while the loop is there: the OBS log gets one
+    `monitoring loop` line.
 14. **Monitoring loop (SteelSeries GG).** With SteelSeries GG running, set a
     *Desktop Audio* source to a Sonar device (for example *SteelSeries Sonar -
     Gaming*) and the *Monitoring Device* (Settings -> Audio) to real headphones
     or speakers, and tick **Monitor Master Bus**: no warning. Set the *Monitoring
-    Device* to the same Sonar device: the red warning naming that source appears.
-    Untick **Monitor Master Bus**: the warning goes away.
+    Device* to the same Sonar device: the red warning naming that source appears,
+    with **Turn Off Monitoring** and **Change Monitoring Device...**. Click **Turn
+    Off Monitoring**: the warning goes away and **Monitor Master Bus** is unticked.
 15. **Get the commit.** In the folder the package was built from:
 
     ```bash
@@ -95,8 +100,8 @@ Copy this into `docs/hand-pass/<version>.md` and fill it in. Keep the
 | 4 Limiter | ok | `Limiter -3.2 dB`, no crackle at 150 % |
 | 5 Unplug | ok | `stopped working`, then reopened itself after the re-plug |
 | 6 Switch | ok | new `device output started` line, sound followed |
-| 7 Monitoring loop | ok | warning named "Desktop Audio" and the device, gone after the device change; one log line with the dock closed |
-| 8 Monitoring loop (SteelSeries GG) | ok | no warning with real headphones, warning named "Desktop Audio" and the Sonar device on the Sonar device |
+| 7 Monitoring loop | ok | warning named "Desktop Audio" and the device; Turn Off Monitoring cleared it; Change Monitoring Device opened OBS Settings; one log line with the dock closed |
+| 8 Monitoring loop (SteelSeries GG) | ok | no warning with real headphones; warning named "Desktop Audio" and the Sonar device on the Sonar device; Turn Off Monitoring cleared it |
 ```
 
 A result of `failed` belongs in the file only with what you saw and what

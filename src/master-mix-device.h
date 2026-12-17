@@ -170,6 +170,29 @@ unsigned master_mix_device_loop_paths(const char *source_device,
  */
 bool master_mix_device_loop_should_log(bool active, bool *logged);
 
+/**
+ * Bit flags returned by master_mix_device_loop_actions(): the direct fixes
+ * the dock offers at the monitoring loop warning.
+ */
+enum master_mix_loop_action {
+	MASTER_MIX_LOOP_ACTION_NONE = 0,
+	/** Uncheck Monitor Master Bus, so monitoring stops playing the bus. */
+	MASTER_MIX_LOOP_ACTION_DISABLE_MONITORING = 1 << 0,
+	/** Open OBS Settings so the Monitoring Device can be changed. */
+	MASTER_MIX_LOOP_ACTION_CHANGE_MONITORING_DEVICE = 1 << 1,
+};
+
+/**
+ * Which direct actions the loop warning offers for @p paths
+ * (master_mix_loop_path flags).
+ *
+ * Both actions address the monitoring path, so they are offered exactly when
+ * monitoring closes the loop. A loop through the direct output device keeps
+ * the Output Device combo in the dock as its fix and offers no monitoring
+ * action.
+ */
+unsigned master_mix_device_loop_actions(unsigned paths);
+
 #ifdef __cplusplus
 }
 #endif

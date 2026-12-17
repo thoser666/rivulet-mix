@@ -239,6 +239,32 @@ static void test_loop_paths(void)
 	      MASTER_MIX_LOOP_PATH_MONITORING);
 }
 
+static void test_loop_actions(void)
+{
+	const unsigned both_paths = MASTER_MIX_LOOP_PATH_MONITORING |
+				    MASTER_MIX_LOOP_PATH_OUTPUT;
+	const unsigned expected =
+		MASTER_MIX_LOOP_ACTION_DISABLE_MONITORING |
+		MASTER_MIX_LOOP_ACTION_CHANGE_MONITORING_DEVICE;
+
+	/* No loop, or a loop through the direct output only: the dock's Output
+	 * Device combo is the fix there, so no monitoring action is offered. */
+	CHECK(master_mix_device_loop_actions(MASTER_MIX_LOOP_PATH_NONE) ==
+	      MASTER_MIX_LOOP_ACTION_NONE);
+	CHECK(master_mix_device_loop_actions(MASTER_MIX_LOOP_PATH_OUTPUT) ==
+	      MASTER_MIX_LOOP_ACTION_NONE);
+
+	/* Monitoring closes the loop: turning it off and opening the settings
+	 * are both offered, with or without the output path. */
+	CHECK(master_mix_device_loop_actions(MASTER_MIX_LOOP_PATH_MONITORING) ==
+	      expected);
+	CHECK(master_mix_device_loop_actions(both_paths) == expected);
+
+	/* Unknown bits alone are not a monitoring loop. */
+	CHECK(master_mix_device_loop_actions(1u << 10) ==
+	      MASTER_MIX_LOOP_ACTION_NONE);
+}
+
 /* ---------------------------------------------------------------------- */
 
 int main(void)
@@ -252,6 +278,7 @@ int main(void)
 	test_default_keyword();
 	test_loop_paths();
 	test_loop_should_log();
+	test_loop_actions();
 	test_retry_interval();
 	test_open_retry_delay();
 

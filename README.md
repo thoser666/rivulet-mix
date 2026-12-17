@@ -228,6 +228,13 @@ system plays on right now, so a concrete device next to it is compared with the
 real default instead of being skipped. The loop itself stays: the plugin owns
 neither OBS' monitoring nor the capture source.
 
+When monitoring closes the loop, the warning also offers two buttons: **Turn
+Off Monitoring** unchecks **Monitor Master Bus**, and **Change Monitoring
+Device...** opens OBS Settings so the Monitoring Device can be changed there.
+Both appear only while monitoring closes the loop; a loop through the direct
+output device keeps the **Output Device** combo in the dock as its fix and
+shows no monitoring button.
+
 What to check, in this order:
 
 1. **Settings -> Audio:** the *Monitoring Device* and the *Desktop Audio* device
@@ -403,7 +410,7 @@ ctest --test-dir build --output-on-failure
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
 | `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, the load policy for profile switches and resuming the mode, and the scene-collection switch (base volumes restored before OBS saves, nothing carried into the next collection) |
-| `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound), and which playback paths close the loop for a Desktop Audio source (monitoring only, output device only, both, none; with a concrete id and with `default` resolved against the current endpoint), the `default` keyword check, and the once-per-appearance log state (one line per appearance, reset when the loop ends, NULL state safe) |
+| `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound), and which playback paths close the loop for a Desktop Audio source (monitoring only, output device only, both, none; with a concrete id and with `default` resolved against the current endpoint), the `default` keyword check, the once-per-appearance log state (one line per appearance, reset when the loop ends, NULL state safe), and which direct fixes the loop warning offers for monitoring and output-only loops (both buttons when monitoring closes the loop, none for output-only) |
 | `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -6 dB and one at -12 dB sit below the default threshold and above a lowered one; a monitoring loop at 0.9 gain is reported and one at 0.5 gain needs the lowered threshold; a bar of music with changing notes is not reported, which is the case the default is calibrated against; and `--compare` blames the monitoring path only when the copy is in one of the two recordings |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources

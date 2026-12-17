@@ -27,7 +27,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | `src/master-mix-ts.h` | the timestamp arithmetic that feeds the bus back into OBS, including the 40 ms lead |
 | `src/master-mix-cycle.c` | which audio cycle a block belongs to |
 | `src/master-mix-trim.c` | *Trim All Sources*: which source had which volume, and the journal that repairs them after a crash |
-| `src/master-mix-device.c` | the device list, the saved selection, and which playback paths close the monitoring loop |
+| `src/master-mix-device.c` | the device list, the saved selection, which playback paths close the monitoring loop, and which fixes the warning offers |
 | `src/master-mix-timer.h` | the device retry and loop check timer |
 | `src/master-mix-output.h` | the backend interface: open, write, stop, lost |
 | `src/master-mix-output-win.c` | WASAPI backend, push mode, 100 ms shared buffer |
@@ -71,7 +71,10 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   direct output device), and names the loop while they match - it can name the
   loop, not close it. Running the check on the module's timer instead of the
   dock's refresh means it also reaches the OBS log with the dock closed; the
-  dock only renders the result. A setting of "Default" on either side is
+  dock only renders the result. At the warning it offers **Turn Off Monitoring**
+and **Change Monitoring Device...** (opens OBS Settings) when monitoring
+closes the loop; the choice is `master_mix_device_loop_actions()` in
+`src/master-mix-device.c`. A setting of "Default" on either side is
   resolved to the current default endpoint (WASAPI / PulseAudio) before the
   comparison, so a concrete device next to it is not skipped. `echo-scan`
   measures a recording of it.
@@ -83,7 +86,8 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 ## Where the tests are
 
 `tests/` holds one suite per OBS-free module (DSP, timestamps, cycle, trim,
-device list, loop path flags and the once-per-appearance log state). The plugin
+device list, loop path flags, the once-per-appearance log state and the fixes
+the warning offers). The plugin
 build and the headless PulseAudio run (which includes a monitoring-loop case,
 `MM_TEST_LOOP=1`) are in `docker/` and in `linux-plugin-build.yml`; the Windows build is in
 `msvc-build.yml`, which also smoke-loads the package in a portable OBS

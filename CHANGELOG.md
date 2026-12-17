@@ -20,6 +20,14 @@
   device. The headless PulseAudio test now also sets up a Desktop Audio source
   on the default sink with monitoring on (`MM_TEST_LOOP=1`) and asserts one log
   line naming source, device and path, not repeated across timer ticks.
+- **Direct fixes at the loop warning.** When monitoring closes the loop, the
+  dock's red warning now carries two buttons: **Turn Off Monitoring** unchecks
+  **Monitor Master Bus** at once, and **Change Monitoring Device...** opens OBS
+  Settings so the Monitoring Device can be changed there. Both appear only
+  while monitoring closes the loop; a loop through the direct output device
+  keeps the **Output Device** combo in the dock as its fix and shows no
+  monitoring button. The choice is the pure `master_mix_device_loop_actions()`
+  and is covered by `master-mix-device-tests`.
 - **Windows smoke-load before publish.** `msvc-build.yml` and the Windows job
   of `release.yml` now start the official portable OBS Studio 33.0.3 with the
   built package and wait for `[Master Audio Mix] loaded successfully` and
