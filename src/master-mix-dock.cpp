@@ -21,7 +21,6 @@
 #include <obs-frontend-api.h>
 #include <util/bmem.h>
 #include <util/config-file.h>
-#include <util/platform.h>
 
 #include <QAbstractItemView>
 #include <QByteArray>
@@ -46,7 +45,6 @@
 
 #include "master-mix-device.h"
 #include "master-mix-dsp.h"
-#include "master-mix-output.h"
 #include "master-mix.h"
 
 /* Meter widget */
@@ -835,10 +833,16 @@ void MasterMixDock::refreshMonitorLoopWarning()
 			key = "MasterAudioMix.MonitorLoopWarningBoth";
 		else if (loop.paths & MASTER_MIX_LOOP_PATH_OUTPUT)
 			key = "MasterAudioMix.MonitorLoopWarningOutput";
+		QString device = QString::fromUtf8(loop.device);
+		/* Unresolved "default" is a placeholder, not a device name. */
+		if (device.compare(QStringLiteral("default"),
+				   Qt::CaseInsensitive) == 0)
+			device = QString::fromUtf8(
+				obs_module_text("MasterAudioMix.OutputDeviceDefault"));
 		m_monitorLoopWarning->setText(
 			QString::fromUtf8(obs_module_text(key))
 				.arg(QString::fromUtf8(loop.source))
-				.arg(QString::fromUtf8(loop.device)));
+				.arg(device));
 	}
 	if (active != m_monitorLoopWarning->isVisible())
 		m_monitorLoopWarning->setVisible(active);

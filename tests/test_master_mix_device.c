@@ -162,6 +162,41 @@ static void test_same_device(void)
 	CHECK(master_mix_device_same(present_id, "DEFAULT", present_id));
 }
 
+static void test_default_keyword(void)
+{
+	CHECK(master_mix_device_is_default("default"));
+	CHECK(master_mix_device_is_default("Default"));
+	CHECK(master_mix_device_is_default("DEFAULT"));
+	CHECK(!master_mix_device_is_default(NULL));
+	CHECK(!master_mix_device_is_default(""));
+	CHECK(!master_mix_device_is_default(present_id));
+	CHECK(!master_mix_device_is_default("default sink"));
+}
+
+static void test_loop_should_log(void)
+{
+	bool logged = false;
+
+	/* No loop: nothing to log, state stays clear. */
+	CHECK(!master_mix_device_loop_should_log(false, &logged));
+	CHECK(!logged);
+
+	/* The first check that finds the loop logs it, once. */
+	CHECK(master_mix_device_loop_should_log(true, &logged));
+	CHECK(logged);
+	CHECK(!master_mix_device_loop_should_log(true, &logged));
+	CHECK(!master_mix_device_loop_should_log(true, &logged));
+
+	/* The loop ends, and the next appearance is news again. */
+	CHECK(!master_mix_device_loop_should_log(false, &logged));
+	CHECK(!logged);
+	CHECK(master_mix_device_loop_should_log(true, &logged));
+
+	/* A missing state pointer never claims a new appearance. */
+	CHECK(!master_mix_device_loop_should_log(true, NULL));
+	CHECK(!master_mix_device_loop_should_log(false, NULL));
+}
+
 static void test_loop_paths(void)
 {
 	const unsigned both = MASTER_MIX_LOOP_PATH_MONITORING |
@@ -214,7 +249,9 @@ int main(void)
 	test_missing_device_keeps_the_selection();
 	test_unknown_list_opens();
 	test_same_device();
+	test_default_keyword();
 	test_loop_paths();
+	test_loop_should_log();
 	test_retry_interval();
 	test_open_retry_delay();
 

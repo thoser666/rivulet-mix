@@ -119,9 +119,12 @@ struct master_mix {
 	uint64_t loop_checked_ns;
 	bool loop_logged;
 	/* Cached default endpoint the loop comparison resolved, for a side
-	 * that is set to "default". */
+	 * that is set to "default". A failed resolution is cached as well
+	 * (attempted stays true with loop_default_id NULL), so an audio server
+	 * that is not answering is not asked again every second. */
 	char *loop_default_id;
 	uint64_t loop_default_checked_ns;
+	bool loop_default_attempted;
 	/* Outputs the UI thread swapped out; the audio thread destroys them on
 	 * its next block (see "Direct device output ownership" below). */
 	struct master_mix_retired_output *retired;
@@ -910,6 +913,8 @@ static bool loop_device_name_cb(void *data, const char *name, const char *id)
 }
 
 struct monitor_loop_scan {
+	struct master_mix *mix;
+	uint64_t now;
 	const char *monitor_id;
 	const char *output_id;
 	const char *default_id;
@@ -935,8 +940,17 @@ static bool find_monitor_loop_source(void *data, obs_source_t *source)
 
 	obs_data_t *settings = obs_source_get_settings(source);
 	const char *device = obs_data_get_string(settings, "device_id");
+
+	/* Resolve the default endpoint only when a side actually says
+	 * "default": querying WASAPI or PulseAudio can block for up to a
+	 * second on a busy server, and a concrete pair needs no answer. */
+	const char *default_id = scan->default_id;
+	if (!default_id && master_mix_device_is_default(device)) {
+		default_id = loop_default_output_id(scan->mix, scan->now);
+		scan->default_id = default_id;
+	}
 	const unsigned paths = master_mix_device_loop_paths(
-		device, scan->monitor_id, scan->output_id, scan->default_id);
+		device, scan->monitor_id, scan->output_id, default_id);
 	if (paths) {
 		const char *name = obs_source_get_name(source);
 		scan->loop.active = true;
@@ -949,9 +963,9 @@ static bool find_monitor_loop_source(void *data, obs_source_t *source)
 		 * friendly name, falling back to the id when it is not in the
 		 * enumerable list. */
 		const char *display_id = device ? device : "";
-		if (master_mix_device_same(device, "default", NULL) &&
-		    scan->default_id && *scan->default_id)
-			display_id = scan->default_id;
+		if (master_mix_device_is_default(device) && default_id &&
+		    *default_id)
+			display_id = default_id;
 
 		struct loop_device_name lookup = {display_id, {0}, false};
 		obs_enum_audio_monitoring_devices(loop_device_name_cb,
@@ -968,13 +982,15 @@ static bool find_monitor_loop_source(void *data, obs_source_t *source)
  * check itself runs once a second. */
 static const char *loop_default_output_id(struct master_mix *mix, uint64_t now)
 {
-	if (mix->loop_default_id && now >= mix->loop_default_checked_ns &&
+	if (mix->loop_default_attempted &&
+	    now >= mix->loop_default_checked_ns &&
 	    now - mix->loop_default_checked_ns <= 5000000000ULL)
 		return mix->loop_default_id;
 
 	bfree(mix->loop_default_id);
 	mix->loop_default_id = master_mix_default_output_device_id();
 	mix->loop_default_checked_ns = now;
+	mix->loop_default_attempted = true;
 	return mix->loop_default_id;
 }
 
@@ -1002,24 +1018,24 @@ static void monitor_loop_check(struct master_mix *mix, bool force)
 	scan.output_id = output_id;
 
 	if (*monitor_id || *output_id) {
-		scan.default_id = loop_default_output_id(mix, now);
+		if (master_mix_device_is_default(monitor_id) ||
+		    master_mix_device_is_default(output_id))
+			scan.default_id = loop_default_output_id(mix, now);
+		scan.mix = mix;
+		scan.now = now;
 		obs_enum_sources(find_monitor_loop_source, &scan);
 	}
 
 	mix->loop = scan.loop;
-	if (!mix->loop.active) {
-		mix->loop_logged = false;
-		return;
+	if (master_mix_device_loop_should_log(mix->loop.active,
+					      &mix->loop_logged)) {
+		blog(LOG_WARNING,
+		     "[Master Audio Mix] Desktop Audio source '%s' records the "
+		     "device '%s' the master bus plays on via %s: the bus is "
+		     "summed into itself (monitoring loop)",
+		     mix->loop.source, mix->loop.device,
+		     loop_paths_text(mix->loop.paths));
 	}
-	if (mix->loop_logged)
-		return;
-	mix->loop_logged = true;
-	blog(LOG_WARNING,
-	     "[Master Audio Mix] Desktop Audio source '%s' records the device "
-	     "'%s' the master bus plays on via %s: the bus is summed into "
-	     "itself (monitoring loop)",
-	     mix->loop.source, mix->loop.device,
-	     loop_paths_text(mix->loop.paths));
 }
 
 void master_mix_refresh_monitor_loop(void)
@@ -1171,6 +1187,7 @@ void master_mix_shutdown(void)
 	bfree(mix->loop_default_id);
 	mix->loop_default_id = NULL;
 	mix->loop_default_checked_ns = 0;
+	mix->loop_default_attempted = false;
 
 	if (mix->source) {
 		obs_source_set_audio_active(mix->source, false);

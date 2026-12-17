@@ -119,6 +119,13 @@ bool master_mix_device_same(const char *a, const char *b,
 			    const char *default_id);
 
 /**
+ * Whether @p id is the "default" keyword (matched without case, NULL and ""
+ * are not). A caller that compares several ids resolves the current default
+ * endpoint only when at least one of them answers true here.
+ */
+bool master_mix_device_is_default(const char *id);
+
+/**
  * Bit flags returned by master_mix_device_loop_paths(): which playback path of
  * the master bus reaches the device a Desktop Audio source records.
  */
@@ -149,6 +156,19 @@ unsigned master_mix_device_loop_paths(const char *source_device,
 				      const char *monitor_id,
 				      const char *output_id,
 				      const char *default_id);
+
+/**
+ * Advances the once-per-appearance log state for the monitoring loop check.
+ *
+ * @param active  whether the loop is present right now;
+ * @param logged  the caller's state, owned by the caller (false initially).
+ *
+ * Returns true exactly when a loop appears after it was gone (or on the first
+ * check that finds one), which is when the OBS log should get its warning line.
+ * A loop that stays does not repeat the line, and leaving the loop resets the
+ * state so the next appearance is news again. A NULL @p logged reports false.
+ */
+bool master_mix_device_loop_should_log(bool active, bool *logged);
 
 #ifdef __cplusplus
 }

@@ -55,7 +55,6 @@ if (-not $ObsStudioHash) {
 $ScriptHome = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path (Join-Path $ScriptHome '..\..')).Path
 
-if (-not $PluginDir) { $PluginDir = 'release\pkg\master-audio-mix' }
 if (-not (Test-Path -LiteralPath $PluginDir)) {
     throw "plugin directory '$PluginDir' not found"
 }

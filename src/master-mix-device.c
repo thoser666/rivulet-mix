@@ -92,6 +92,11 @@ static bool is_default_id(const char *id)
 	return false;
 }
 
+bool master_mix_device_is_default(const char *id)
+{
+	return is_default_id(id);
+}
+
 bool master_mix_device_same(const char *a, const char *b, const char *default_id)
 {
 	/* An empty side is "no device" (monitoring off, direct output off). */
@@ -131,4 +136,18 @@ unsigned master_mix_device_loop_paths(const char *source_device,
 	if (master_mix_device_same(source_device, output_id, default_id))
 		paths |= MASTER_MIX_LOOP_PATH_OUTPUT;
 	return paths;
+}
+
+bool master_mix_device_loop_should_log(bool active, bool *logged)
+{
+	if (!logged)
+		return false;
+	if (!active) {
+		*logged = false;
+		return false;
+	}
+	if (*logged)
+		return false;
+	*logged = true;
+	return true;
 }

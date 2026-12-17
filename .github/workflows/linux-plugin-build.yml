@@ -153,6 +153,17 @@ jobs:
           MM_TEST_LOST_DEVICE: mm_lost_sink
         run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale "$RUNNER_TEMP/pulse/lost"
 
+      # The monitoring loop check runs in the core on the plugin's own timer.
+      # This run gives OBS a Desktop Audio source on the default sink and
+      # monitoring on the same device (gain 0 so the loop stays silent) and
+      # asserts that exactly one warning line appears, naming the source, the
+      # device and the monitoring path. It is the runtime test for the check
+      # that no longer needs the dock.
+      - name: Run the monitoring-loop case in headless OBS
+        env:
+          MM_TEST_LOOP: '1'
+        run: bash .github/scripts/pulse-headless-test.sh build/master-audio-mix.so data/locale "$RUNNER_TEMP/pulse/loop"
+
       # The script dumps both log tails to stderr when it fails, but a tail is
       # rarely the whole story: with a work directory (the third argument above)
       # it keeps obs.log and pulse.log, and this uploads them.
