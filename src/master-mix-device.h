@@ -118,6 +118,38 @@ uint64_t master_mix_device_open_retry_delay_ns(unsigned attempt);
 bool master_mix_device_same(const char *a, const char *b,
 			    const char *default_id);
 
+/**
+ * Bit flags returned by master_mix_device_loop_paths(): which playback path of
+ * the master bus reaches the device a Desktop Audio source records.
+ */
+enum master_mix_loop_path {
+	MASTER_MIX_LOOP_PATH_NONE = 0,
+	/** OBS monitoring plays the bus on the device (Monitor Master Bus). */
+	MASTER_MIX_LOOP_PATH_MONITORING = 1 << 0,
+	/** The direct output device plays the bus on the device. */
+	MASTER_MIX_LOOP_PATH_OUTPUT = 1 << 1,
+};
+
+/**
+ * Which playback paths close the loop for one source.
+ *
+ * @param source_device  the device a Desktop Audio source captures;
+ * @param monitor_id     the OBS monitoring device (NULL or "" when monitoring
+ *                       is off);
+ * @param output_id      the direct output device (NULL or "" when it is off);
+ * @param default_id     the current default endpoint, as resolved by the
+ *                       backend (NULL when it could not be resolved).
+ *
+ * Each side is compared with master_mix_device_same(), so a "default" on the
+ * source side and on a playback side resolves against the same endpoint.
+ * Returns a combination of master_mix_loop_path flags; MASTER_MIX_LOOP_PATH_NONE
+ * means the source closes no loop.
+ */
+unsigned master_mix_device_loop_paths(const char *source_device,
+				      const char *monitor_id,
+				      const char *output_id,
+				      const char *default_id);
+
 #ifdef __cplusplus
 }
 #endif

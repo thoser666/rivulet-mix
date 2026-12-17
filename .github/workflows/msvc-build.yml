@@ -56,6 +56,7 @@ jobs:
             .ci-deps/bin
             .ci-deps/obs-deps-${{ env.OBS_DEPS_VERSION }}-x64
             .ci-deps/obs-deps-qt6-${{ env.OBS_DEPS_VERSION }}-x64
+            .ci-deps/downloads/OBS-Studio-${{ env.OBS_STUDIO_VERSION }}-Windows-x64.zip
           key: obs-sdk-v2-${{ runner.os }}-${{ env.OBS_STUDIO_VERSION }}-${{ env.OBS_DEPS_VERSION }}-${{ hashFiles('.github/scripts/build-windows-msvc.ps1') }}
 
       - name: Build plugin with MSVC against the OBS SDK
@@ -65,6 +66,17 @@ jobs:
             -ObsStudioVersion $env:OBS_STUDIO_VERSION `
             -ObsDepsVersion $env:OBS_DEPS_VERSION `
             -Configuration Release
+
+      # Compiling and linking does not prove that OBS loads the DLL. This
+      # starts the official portable OBS with the built package and waits for
+      # the plugin's load and dock lines in the OBS log (see
+      # obs-smoke-test.ps1). Headless: tray only, no audio device needed.
+      - name: Smoke-load the plugin in portable OBS
+        shell: pwsh
+        run: |
+          .github/scripts/obs-smoke-test.ps1 `
+            -PluginDir release\pkg\master-audio-mix `
+            -ObsStudioVersion $env:OBS_STUDIO_VERSION
 
       # The repository is public, so every artifact here is downloadable by
       # anyone: a branch build is a download for whoever pushed, not an archive.
@@ -84,5 +96,6 @@ jobs:
           path: |
             release/
             .ci-deps/*.log
+            ${{ runner.temp }}/obs-smoke/obs/config/obs-studio/logs/
           if-no-files-found: ignore
           retention-days: 7

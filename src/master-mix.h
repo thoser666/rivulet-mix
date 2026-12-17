@@ -22,6 +22,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "master-mix-device.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -122,6 +124,43 @@ struct master_mix_status {
 	/** Message-specific numbers, unused slots are 0. */
 	int values[MASTER_MIX_STATUS_VALUES_MAX];
 };
+
+/** Size of master_mix_monitor_loop::source, including the terminating NUL. */
+#define MASTER_MIX_LOOP_SOURCE_MAX 128
+
+/** Size of master_mix_monitor_loop::device, including the terminating NUL. */
+#define MASTER_MIX_LOOP_DEVICE_MAX 256
+
+/**
+ * The current monitoring loop, found by the plugin's own timer on the UI
+ * thread (independent of the dock): a Desktop Audio source records the device
+ * the master bus plays on, through OBS monitoring or through the direct output
+ * device (or both).
+ */
+struct master_mix_monitor_loop {
+	/** True while a source closes the loop. */
+	bool active;
+	/** Which playback path closes it (master_mix_loop_path flags). */
+	unsigned paths;
+	/** Name of the Desktop Audio source that captures the device. */
+	char source[MASTER_MIX_LOOP_SOURCE_MAX];
+	/** Name (or id) of the device that is captured and played on. */
+	char device[MASTER_MIX_LOOP_DEVICE_MAX];
+};
+
+/**
+ * Runs the monitoring loop check right away (UI thread). The module's own timer
+ * also calls it once a second, so the loop is noticed and reaches the OBS log
+ * even when the dock is closed. The log gets one warning line per appearance.
+ */
+void master_mix_refresh_monitor_loop(void);
+
+/**
+ * Copies the last monitoring loop check into @p out and returns whether a loop
+ * is active. Call from the UI thread. A closed dock reads this to show the
+ * warning; the check itself does not depend on the dock.
+ */
+bool master_mix_get_monitor_loop(struct master_mix_monitor_loop *out);
 
 /** Initialises the master bus. Must be called after the plugin's source
  *  type has been registered. Returns false on failure. */

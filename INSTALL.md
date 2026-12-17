@@ -242,9 +242,11 @@ aus, Monitor-Lautstärke 100 %, Monitoring aus, kein Gerät).
   „Monitor Master Bus" spielt den Bus auf dem Monitoring-Gerät, und Desktop
   Audio nimmt genau dieses Gerät ab. Sind beide dasselbe Gerät (Standard: beide
   „Standard"), landet der Bus wieder im Mix — mit der Monitoring-Verzögerung als
-  späte Kopie. Das Dock warnt rot, solange Monitoring- oder Ausgabegerät das
-  Gerät einer aktiven Desktop-Audio-Quelle ist. Steht eine Seite auf „Standard“,
-  fragt das Dock beim Audio-System nach dem aktuellen Standard-Endpunkt
+  späte Kopie. Das Plugin warnt rot im Dock, solange Monitoring- oder Ausgabegerät das
+  Gerät einer aktiven Desktop-Audio-Quelle ist; der Timer des Plugins prüft auch
+  bei geschlossenem Dock und schreibt einmal je Auftreten eine Warnzeile ins
+  OBS-Log. Steht eine Seite auf „Standard“,
+  fragt der Timer beim Audio-System nach dem aktuellen Standard-Endpunkt
   (WASAPI bzw. PulseAudio) — ohne ein Gerät zu öffnen. Prüfen: Einstellungen → Audio,
   Monitoring-Gerät und Desktop-Audio-Gerät müssen verschieden sein. Messen
   statt hören: 10 s aufnehmen, nach WAV wandeln, `echo-scan` laufen lassen
@@ -255,8 +257,8 @@ aus, Monitor-Lautstärke 100 %, Monitoring aus, kein Gerät).
 ## Windows-Gerätepfade prüfen (manuell)
 
 Der Gerätepfad des WASAPI-Backends ist auf Windows noch **nie ausgeführt**
-worden: Die Windows-CI kompiliert und linkt ihn, aber nichts öffnet dort ein
-Gerät. Der Headless-Test im Container deckt Öffnen, Warten und Wiederöffnen nur
+worden: Die Windows-CI kompiliert und linkt ihn und lädt das Plugin in einem
+portablen OBS (Smoke-Test), aber nichts öffnet dort ein Gerät. Der Headless-Test im Container deckt Öffnen, Warten und Wiederöffnen nur
 für PulseAudio ab — ein Runner ohne Audio-Endgerät kann keines verlieren. Diese
 drei Fälle deshalb vor einem Release einmal von Hand durchspielen.
 

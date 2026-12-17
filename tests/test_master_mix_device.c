@@ -162,6 +162,48 @@ static void test_same_device(void)
 	CHECK(master_mix_device_same(present_id, "DEFAULT", present_id));
 }
 
+static void test_loop_paths(void)
+{
+	const unsigned both = MASTER_MIX_LOOP_PATH_MONITORING |
+			      MASTER_MIX_LOOP_PATH_OUTPUT;
+
+	/* A source without a device captures nothing. */
+	CHECK(master_mix_device_loop_paths(NULL, present_id, present_id,
+					   present_id) == 0);
+	CHECK(master_mix_device_loop_paths("", present_id, present_id,
+					   present_id) == 0);
+
+	/* Both paths off, or a source on another device: no loop. */
+	CHECK(master_mix_device_loop_paths(present_id, NULL, NULL,
+					   present_id) == 0);
+	CHECK(master_mix_device_loop_paths(present_id, "", "",
+					   present_id) == 0);
+	CHECK(master_mix_device_loop_paths(missing_id, present_id, "",
+					   present_id) == 0);
+
+	/* Monitoring only, output device only, and both on the same device. */
+	CHECK(master_mix_device_loop_paths(present_id, present_id, "", NULL) ==
+	      MASTER_MIX_LOOP_PATH_MONITORING);
+	CHECK(master_mix_device_loop_paths(present_id, "", present_id, NULL) ==
+	      MASTER_MIX_LOOP_PATH_OUTPUT);
+	CHECK(master_mix_device_loop_paths(present_id, present_id, present_id,
+					   NULL) == both);
+
+	/* One side "default": the source and the playback path are the same
+	 * output when the named device is the resolved default endpoint. */
+	CHECK(master_mix_device_loop_paths("default", present_id, "",
+					   present_id) ==
+	      MASTER_MIX_LOOP_PATH_MONITORING);
+	CHECK(master_mix_device_loop_paths(present_id, "default", "",
+					   present_id) ==
+	      MASTER_MIX_LOOP_PATH_MONITORING);
+	CHECK(master_mix_device_loop_paths("default", present_id, "",
+					   missing_id) == 0);
+	CHECK(master_mix_device_loop_paths("default", "default", "",
+					   NULL) ==
+	      MASTER_MIX_LOOP_PATH_MONITORING);
+}
+
 /* ---------------------------------------------------------------------- */
 
 int main(void)
@@ -172,6 +214,7 @@ int main(void)
 	test_missing_device_keeps_the_selection();
 	test_unknown_list_opens();
 	test_same_device();
+	test_loop_paths();
 	test_retry_interval();
 	test_open_retry_delay();
 

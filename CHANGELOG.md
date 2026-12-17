@@ -4,17 +4,26 @@
 
 ### Added
 
-- **The dock warns when monitoring closes the loop.** The monitoring device is
-  read from OBS' audio settings (`MonitoringDeviceId` in the profile) and
+- **The plugin warns when monitoring closes the loop.** The monitoring device
+  is read from OBS' audio settings (`MonitoringDeviceId` in the profile) and
   compared with the device of every active Desktop Audio source that is routed
-  to an output track - and with the direct output device. While one of them
-  matches, the dock shows a warning that names the source, and the OBS log gets
-  one line. That is the monitor-path reverb: the bus is played on a device,
-  captured again and summed into itself. "Default" is resolved to the endpoint
-  the system plays on right now - WASAPI's default render endpoint on Windows,
-  the default sink on PulseAudio - so a source on "Default" also matches a
-  concrete monitoring or output device that is that endpoint, and the reverse,
-  without opening a device.
+  to an output track - and with the direct output device. The check runs on the
+  plugin's own timer, so it works with the dock closed: the OBS log gets one
+  warning line per appearance, and an open dock shows a red warning that names
+  the source and the device and says which setting to change for the path that
+  closes the loop (Monitoring Device, Output Device, or both). That is the
+  monitor-path reverb: the bus is played on a device, captured again and summed
+  into itself. "Default" is resolved to the endpoint the system plays on right
+  now - WASAPI's default render endpoint on Windows, the default sink on
+  PulseAudio - so a source on "Default" also matches a concrete monitoring or
+  output device that is that endpoint, and the reverse, without opening a
+  device.
+- **Windows smoke-load before publish.** `msvc-build.yml` and the Windows job
+  of `release.yml` now start the official portable OBS Studio 33.0.3 with the
+  built package and wait for `[Master Audio Mix] loaded successfully` and
+  `dock created` in the OBS log (`.github/scripts/obs-smoke-test.ps1`). A DLL
+  that compiles but does not load in OBS fails the build before the hand pass,
+  not at a user.
 - **`echo-scan --compare`.** Two recordings of the same material, one with
   monitoring and one without, are scanned together: the tool takes the delay it
   finds in the recording with monitoring and asks the other one for the same
