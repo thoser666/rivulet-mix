@@ -280,6 +280,20 @@ jobs:
             -PluginDir release\pkg\master-audio-mix `
             -ObsStudioVersion $env:OBS_STUDIO_VERSION
 
+      # docs/INSTALLER-CHECK.md, automated as far as Windows allows: fresh
+      # install, upgrade over the latest published release, legacy cleanup,
+      # silent uninstall with another plugin left in place, and the portable
+      # zip layout (see installer-check.ps1).
+      - name: Check the installer and uninstaller
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          .github/scripts/installer-check.ps1 `
+            -SetupPath "release\RivuletMix-${{ needs.version.outputs.version }}-Setup.exe" `
+            -ZipPath "release\master-audio-mix-${{ needs.version.outputs.version }}-windows-x64.zip" `
+            -ExpectedVersion "${{ needs.version.outputs.version }}"
+
       # Only the publish job in this run reads these, so they live one day:
       # what stays is the release asset, not an artifact anyone can download.
       - name: Upload the Windows files

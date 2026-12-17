@@ -722,6 +722,12 @@ unzip into OBS' user plugin folder, see INSTALL.md):
 3. Configures the plugin with `find_package(libobs)` / `find_package(Qt6)`
    against that SDK, builds with MSVC (Release), runs the unit tests and
    packages `bin/64bit` + `data/locale` into the artifact zip.
+4. Builds `RivuletMix-<version>-Setup.exe` with Inno Setup and runs
+   `.github/scripts/installer-check.ps1`: silent fresh install, upgrade over
+   the latest published release, legacy-copy cleanup, silent uninstall with
+   another plugin left untouched, and the portable zip layout. The same check
+   runs in the Windows job of `release.yml`; what remains manual is in
+   [docs/INSTALLER-CHECK.md](docs/INSTALLER-CHECK.md).
 
 The SDK (download + build, several minutes) is cached with `actions/cache` —
 only the SDK directories (install prefix, obs-deps, Qt6), never the plugin
