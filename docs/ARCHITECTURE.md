@@ -83,8 +83,9 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 ## Where the tests are
 
 `tests/` holds one suite per OBS-free module (DSP, timestamps, cycle, trim,
-device list, loop path flags). The plugin build and the headless PulseAudio
-run are in `docker/` and in `linux-plugin-build.yml`; the Windows build is in
+device list, loop path flags and the once-per-appearance log state). The plugin
+build and the headless PulseAudio run (which includes a monitoring-loop case,
+`MM_TEST_LOOP=1`) are in `docker/` and in `linux-plugin-build.yml`; the Windows build is in
 `msvc-build.yml`, which also smoke-loads the package in a portable OBS
 (`.github/scripts/obs-smoke-test.ps1`) and waits for the plugin's load and dock
 lines. What neither can do - hear the bus and move the fader in a real session

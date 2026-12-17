@@ -403,7 +403,7 @@ ctest --test-dir build --output-on-failure
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
 | `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, the load policy for profile switches and resuming the mode, and the scene-collection switch (base volumes restored before OBS saves, nothing carried into the next collection) |
-| `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound), and which playback paths close the loop for a Desktop Audio source (monitoring only, output device only, both, none; with a concrete id and with `default` resolved against the current endpoint) |
+| `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound), and which playback paths close the loop for a Desktop Audio source (monitoring only, output device only, both, none; with a concrete id and with `default` resolved against the current endpoint), the `default` keyword check, and the once-per-appearance log state (one line per appearance, reset when the loop ends, NULL state safe) |
 | `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -6 dB and one at -12 dB sit below the default threshold and above a lowered one; a monitoring loop at 0.9 gain is reported and one at 0.5 gain needs the lowered threshold; a bar of music with changing notes is not reported, which is the case the default is calibrated against; and `--compare` blames the monitoring path only when the copy is in one of the two recordings |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
@@ -613,6 +613,13 @@ test of the Linux backend (no GPU, no desktop session needed):
    check counts the lines because the first open logged the same one - a stream
    that exists on some other sink does not pass. That is the regression test for
    the lost path, which had no runtime coverage before.
+8. runs a fifth time with `MM_TEST_LOOP=1`: the throw-away scene collection has
+   a Desktop Audio source on the default sink, monitoring is on and the master
+   gain is 0 (so the detected loop stays silent). The core's timer has to put
+   exactly one `monitoring loop` line into the OBS log that names the source,
+   the device and the monitoring path, and must not repeat it while the loop
+   stays. That is the runtime test for the loop check that no longer needs the
+   dock.
 
 Each run keeps its own work directory (OBS log, PulseAudio log, the throw-away
 OBS configuration), so a failed job uploads the whole log instead of the tail
@@ -659,7 +666,7 @@ together cover the whole range a release can land in. The base image is pinned b
 | `tests` | configure with `-DMASTER_MIX_TESTS_WERROR=ON`, build, run the seven suites through `ctest` (no SDK needed) |
 | `tsan` | the same suites under ThreadSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=thread`) - the `tsan` leg of the Linux test workflow |
 | `asan` | the same suites under AddressSanitizer + UndefinedBehaviorSanitizer (`-DMASTER_MIX_TESTS_SANITIZE=address,undefined`), with the same `TSAN_OPTIONS`/`ASAN_OPTIONS`/`UBSAN_OPTIONS` as CI, so a sanitizer report fails the step instead of only warning |
-| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, four times: a working device, a device that is not connected, a device that appears while OBS runs, and one that is unloaded while the master plays on it and comes back. Every run keeps its `obs.log` and `pulse.log` in `build/docker/pulse/<run>/`, which is what a failed CI run uploads |
+| `pulse` | `.github/scripts/pulse-headless-test.sh` against the module built by `plugin`, five times: a working device, a device that is not connected, a device that appears while OBS runs, one that is unloaded while the master plays on it and comes back, and a monitoring loop that has to be logged once with source, device and path. Every run keeps its `obs.log` and `pulse.log` in `build/docker/pulse/<run>/`, which is what a failed CI run uploads |
 | `all` (default) | every step above, in that order: `locale`, `docs`, `plugin`, `tests`, `tsan`, `asan`, `pulse` |
 
 Only the toolchain lives in the image; the checkout is bind-mounted at `/src`,

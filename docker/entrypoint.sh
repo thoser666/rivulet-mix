@@ -196,6 +196,16 @@ run_pulse_test() {
 	MM_TEST_LOST_DEVICE=mm_lost_sink \
 		bash "$src/.github/scripts/pulse-headless-test.sh" \
 		"$module" "$src/data/locale" "$pulse_work/lost"
+
+	# Fifth scenario: the monitoring loop check, which runs in the core on the
+	# plugin's own timer. Desktop Audio captures the default sink, monitoring
+	# plays on it and the master gain is 0, so the loop is detected without
+	# building up; the warning has to be logged once and name source, device
+	# and path.
+	echo "== headless PulseAudio test: a monitoring loop"
+	MM_TEST_LOOP=1 \
+		bash "$src/.github/scripts/pulse-headless-test.sh" \
+		"$module" "$src/data/locale" "$pulse_work/loop"
 }
 
 run_locale_check() {

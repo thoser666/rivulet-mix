@@ -17,7 +17,9 @@
   now - WASAPI's default render endpoint on Windows, the default sink on
   PulseAudio - so a source on "Default" also matches a concrete monitoring or
   output device that is that endpoint, and the reverse, without opening a
-  device.
+  device. The headless PulseAudio test now also sets up a Desktop Audio source
+  on the default sink with monitoring on (`MM_TEST_LOOP=1`) and asserts one log
+  line naming source, device and path, not repeated across timer ticks.
 - **Windows smoke-load before publish.** `msvc-build.yml` and the Windows job
   of `release.yml` now start the official portable OBS Studio 33.0.3 with the
   built package and wait for `[Master Audio Mix] loaded successfully` and
