@@ -23,12 +23,14 @@
 #include <util/config-file.h>
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMainWindow>
 #include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -248,6 +250,26 @@ static bool add_device_entry(void *data, const char *name, const char *id)
 	auto *list = static_cast<DeviceListEntry *>(data);
 	list->combo->addItem(QString::fromUtf8(name), QString::fromUtf8(id));
 	return true;
+}
+
+/* OBS has no frontend API call that opens Settings. Triggering the main
+ * window's own Settings action is the same path as File -> Settings; if a
+ * future OBS UI drops that action, say so in the log instead of crashing. */
+static void openOBSSettings()
+{
+	auto *mainWindow = static_cast<QMainWindow *>(
+		obs_frontend_get_main_window());
+	QAction *action = mainWindow
+				  ? mainWindow->findChild<QAction *>(
+					    QStringLiteral("action_Settings"))
+				  : nullptr;
+	if (action) {
+		action->trigger();
+		return;
+	}
+	blog(LOG_WARNING,
+	     "[Master Audio Mix] could not open OBS Settings; open Settings -> "
+	     "Audio manually");
 }
 
 /* Rebuilds the Output Device combo from the current device list: Off, Default,
@@ -547,7 +569,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	connect(m_loopDisableMonitorButton, &QPushButton::clicked, this,
 		[this]() { m_monitorButton->setChecked(false); });
 	connect(m_loopChangeDeviceButton, &QPushButton::clicked, this, [this]() {
-		obs_frontend_open_settings();
+		openOBSSettings();
 		master_mix_refresh_monitor_loop();
 		refreshMonitorLoopWarning();
 	});
