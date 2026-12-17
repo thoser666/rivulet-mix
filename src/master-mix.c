@@ -912,6 +912,10 @@ static bool loop_device_name_cb(void *data, const char *name, const char *id)
 	return false;
 }
 
+/* Defined below the source scan: the scan resolves the default endpoint lazily
+ * through it when a source device says "default". */
+static const char *loop_default_output_id(struct master_mix *mix, uint64_t now);
+
 struct monitor_loop_scan {
 	struct master_mix *mix;
 	uint64_t now;
