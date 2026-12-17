@@ -247,7 +247,10 @@ aus, Monitor-Lautstärke 100 %, Monitoring aus, kein Gerät).
   bei geschlossenem Dock und schreibt einmal je Auftreten eine Warnzeile ins
   OBS-Log. Steht eine Seite auf „Standard“,
   fragt der Timer beim Audio-System nach dem aktuellen Standard-Endpunkt
-  (WASAPI bzw. PulseAudio) — ohne ein Gerät zu öffnen. Prüfen: Einstellungen → Audio,
+  (WASAPI bzw. PulseAudio) — ohne ein Gerät zu öffnen. Schließt das Monitoring den Loop,
+  bietet die Warnung im Dock zwei Knöpfe: „Überwachung ausschalten“ deaktiviert
+  „Monitor Master Bus“, „Monitoring-Gerät ändern…“ öffnet die OBS-Einstellungen.
+  Prüfen: Einstellungen → Audio,
   Monitoring-Gerät und Desktop-Audio-Gerät müssen verschieden sein. Messen
   statt hören: 10 s aufnehmen, nach WAV wandeln, `echo-scan` laufen lassen
   (siehe „Hall in einer Aufnahme messen"). Siehe README → „Feedback warning".

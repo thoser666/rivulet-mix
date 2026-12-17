@@ -151,3 +151,15 @@ bool master_mix_device_loop_should_log(bool active, bool *logged)
 	*logged = true;
 	return true;
 }
+
+unsigned master_mix_device_loop_actions(unsigned paths)
+{
+	/* The buttons act on the monitoring path only. A loop through the
+	 * direct output is fixed with the Output Device combo right above the
+	 * warning, so it gets no monitoring action. */
+	if (!(paths & MASTER_MIX_LOOP_PATH_MONITORING))
+		return MASTER_MIX_LOOP_ACTION_NONE;
+
+	return MASTER_MIX_LOOP_ACTION_DISABLE_MONITORING |
+	       MASTER_MIX_LOOP_ACTION_CHANGE_MONITORING_DEVICE;
+}
