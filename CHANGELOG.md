@@ -55,6 +55,15 @@
   `obs-plugins\64bit` copy, uninstall and the portable zip. The text checks
   fail when the installer stops removing that copy while the checklist still
   claims it does.
+- **Installer check in CI.** `.github/scripts/installer-check.ps1` runs in
+  `msvc-build.yml` and in the Windows job of `release.yml`. It builds the
+  installer on every Windows build and checks silent fresh install (installed
+  tree byte-identical to the zip, manifest and setup version), upgrade over
+  the latest published release, legacy-copy cleanup with another plugin left
+  untouched, silent uninstall (plugin folder and legacy copies removed, other
+  plugin kept), and the portable zip layout. What needs a real OBS session -
+  seeing the dock in Docks, the *Apps & features* entry and uninstalling
+  through it - stays in the manual pass.
 - **Feature form.** `.github/ISSUE_TEMPLATE/feature_request.yml` for ideas and
   questions, which have no log to attach. `check-issue-forms.pl` keeps both
   forms valid and keeps the security pointer in the bug form.

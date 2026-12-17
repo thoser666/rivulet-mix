@@ -106,9 +106,14 @@ to read, so they are written down here:
   the level in your ears is not.
 - **Installer check.** [INSTALLER-CHECK.md](INSTALLER-CHECK.md) tests the
   package around the DLL: fresh install, upgrade over the previous version,
-  the legacy `obs-plugins\64bit` copy, uninstall and the portable zip. The
-  hand pass tests the plugin; this tests what the installer writes and
-  removes.
+  the legacy `obs-plugins\64bit` copy, uninstall and the portable zip. CI
+  automates the mechanical part on every Windows build and on the tagged build
+  (`.github/scripts/installer-check.ps1`): fresh install, upgrade over the
+  latest published release, legacy cleanup, silent uninstall with another
+  plugin left in place, and the portable zip layout. What stays by hand is
+  what needs a real OBS session: start OBS with the installed package and see
+  the dock in **Docks**, check the *Apps & features* entry, and start portable
+  OBS from the unzipped folder.
 
 Run the dry run below before the tag, so the workflow itself is known to work.
 

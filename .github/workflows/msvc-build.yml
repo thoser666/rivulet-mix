@@ -87,6 +87,53 @@ jobs:
             -PluginDir release\pkg\master-audio-mix `
             -ObsStudioVersion $env:OBS_STUDIO_VERSION
 
+      # The installer is the file Windows users run, so build it on every
+      # Windows build too and check what it writes and removes. The script
+      # refuses to run when a plugin or OBS already exists on the runner.
+      - name: Stage the plugin DLL for the installer
+        shell: pwsh
+        run: |
+          $dll = ".ci-deps\build-plugin\Release\master-audio-mix.dll"
+          if (-not (Test-Path $dll)) {
+            $found = Get-ChildItem -Path .ci-deps\build-plugin -Recurse `
+              -Filter master-audio-mix.dll |
+              Where-Object { $_.FullName -match '\\Release\\' } |
+              Select-Object -First 1
+            if (-not $found) { throw "master-audio-mix.dll not found under .ci-deps\build-plugin" }
+            $dll = $found.FullName
+          }
+          New-Item -ItemType Directory -Force build-msvc\Release | Out-Null
+          Copy-Item $dll build-msvc\Release\master-audio-mix.dll -Force
+
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            Write-Host "ISCC.exe not on the image - installing it"
+            choco install innosetup --no-progress -y
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
+          $version = (Get-Content release\pkg\master-audio-mix\data\manifest.json -Raw | ConvertFrom-Json).version
+          & $iscc "/DMyAppVersion=$version" "installer\RivuletMixInstaller.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe exited with $LASTEXITCODE" }
+
+      # docs/INSTALLER-CHECK.md, automated as far as Windows allows: fresh
+      # install, upgrade over the latest published release, legacy cleanup,
+      # silent uninstall with another plugin left in place, and the portable
+      # zip layout (see installer-check.ps1).
+      - name: Check the installer and uninstaller
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content release\pkg\master-audio-mix\data\manifest.json -Raw | ConvertFrom-Json).version
+          .github/scripts/installer-check.ps1 `
+            -SetupPath "release\RivuletMix-$version-Setup.exe" `
+            -ZipPath "release\master-audio-mix-$version-windows-x64.zip" `
+            -ExpectedVersion $version
+
       # The repository is public, so every artifact here is downloadable by
       # anyone: a branch build is a download for whoever pushed, not an archive.
       - name: Upload artifact
@@ -106,5 +153,6 @@ jobs:
             release/
             .ci-deps/*.log
             ${{ runner.temp }}/obs-smoke/obs/config/obs-studio/logs/
+            ${{ runner.temp }}/installer-check/
           if-no-files-found: ignore
           retention-days: 7
