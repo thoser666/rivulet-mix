@@ -42,10 +42,6 @@
 #include "master-mix-trim.h"
 #include "master-mix-ts.h"
 
-/* An output the UI thread replaced and the audio thread still has to destroy
- * (defined next to the ownership helpers below). */
-struct master_mix_retired_output;
-
 /* Internal state */
 
 struct master_mix {
@@ -75,6 +71,9 @@ struct master_mix {
 
 	/* Control state (UI thread writes, audio thread reads). */
 	pthread_mutex_t ctrl_mutex;
+	/* Serialises use of the output objects (audio thread) with swapping and
+	 * destroying them (UI thread). See "Direct device output ownership". */
+	pthread_mutex_t outputs_mutex;
 	float gain;
 	/* Monitor volume: a playback-only stage behind the limiter and behind
 	 * the level snapshot (see master_mix_set_monitor_gain). */
@@ -188,9 +187,6 @@ struct master_mix {
 	char *loop_default_id;
 	uint64_t loop_default_checked_ns;
 	bool loop_default_attempted;
-	/* Outputs the UI thread swapped out; the audio thread destroys them on
-	 * its next block (see "Direct device output ownership" below). */
-	struct master_mix_retired_output *retired;
 	obs_source_t *source;
 
 	/* "Trim All Sources" mode: scales every routed source's volume by
@@ -289,54 +285,19 @@ static void report_status(enum master_mix_status_kind kind,
 
 /* Direct device output ownership
  *
- * The UI thread selects (and therefore replaces) the output, the audio
- * thread is the only one that writes to it. Tearing an output down while
- * the audio thread is inside master_mix_output_audio() would be a
- * use-after-free - and, worse, would stop a WASAPI client or disconnect a
- * PulseAudio stream under an active write.
+ * The UI thread selects (and therefore replaces) outputs, the audio thread
+ * is the only one that writes to them. Tearing an output down while the
+ * audio thread is inside master_mix_output_audio() would be a use-after-free
+ * - and would stop a WASAPI client or disconnect a PulseAudio stream under
+ * an active write. It must also not happen on the audio thread itself:
+ * closing a device can block.
  *
- * So the UI thread never destroys an output: it swaps the pointer under
- * ctrl_mutex and hands the previous one to this list. The audio thread
- * drains the list at the start of its next block, at which point nothing
- * can be using those outputs any more. */
-
-struct master_mix_retired_output {
-	struct master_mix_output *output;
-	struct master_mix_retired_output *next;
-};
-
-/* Hand an output to the audio thread for disposal. UI thread only. */
-static void output_retire(struct master_mix *mix,
-			  struct master_mix_output *output)
-{
-	if (!output)
-		return;
-
-	struct master_mix_retired_output *node = bzalloc(sizeof(*node));
-	node->output = output;
-
-	pthread_mutex_lock(&mix->ctrl_mutex);
-	node->next = mix->retired;
-	mix->retired = node;
-	pthread_mutex_unlock(&mix->ctrl_mutex);
-}
-
-/* Destroys every retired output. Audio thread (or shutdown, after the raw
- * audio callbacks have been detached). */
-static void take_retired_outputs(struct master_mix *mix)
-{
-	pthread_mutex_lock(&mix->ctrl_mutex);
-	struct master_mix_retired_output *node = mix->retired;
-	mix->retired = NULL;
-	pthread_mutex_unlock(&mix->ctrl_mutex);
-
-	while (node) {
-		struct master_mix_retired_output *next = node->next;
-		master_mix_output_destroy(node->output);
-		bfree(node);
-		node = next;
-	}
-}
+ * outputs_mutex draws the line: the audio thread holds it while it uses the
+ * output pointers (it never blocks beyond one block), and the UI thread holds
+ * it while it swaps a pointer and waits for that block to finish. The old
+ * output is destroyed on the UI thread after the lock is released, when no
+ * audio block can still be using it. Every replacement happens on the UI
+ * thread; shutdown runs after the raw callbacks are detached. */
 
 /* Audio thread */
 
@@ -346,17 +307,12 @@ static void finalise_master(struct master_mix *mix)
 	const size_t frames = mix->cycles.frames ? mix->cycles.frames
 						: mix->mix_frames;
 
-	/* Dispose of outputs the UI thread replaced since the last block,
-	 * before taking the current one (see "Direct device output
-	 * ownership" above). */
-	take_retired_outputs(mix);
-
-	/* Read control state once per block. In Trim All Sources mode the
-	 * fader already acts on every source (the real mix), so the bus
-	 * itself must not apply the gain again - the meter then shows the
-	 * actual trimmed mix. The output pointer is read under the same lock
-	 * as the gain: the UI thread only swaps it out and queues the old one
-	 * for this thread to free. */
+	/* Read control state and the output pointers once per block. In Trim
+	 * All Sources mode the fader already acts on every source (the real
+	 * mix), so the bus itself must not apply the gain again - the meter
+	 * then shows the actual trimmed mix. outputs_mutex is held while the
+	 * outputs are used: the UI thread takes it to swap a pointer and waits
+	 * for this block, then destroys the old output outside the lock. */
 	float gain;
 	float monitor_gain;
 	bool limiter_enabled;
@@ -377,6 +333,7 @@ static void finalise_master(struct master_mix *mix)
 	struct master_mix_output *send_output[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	int send_track[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	float send_gain[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	pthread_mutex_lock(&mix->outputs_mutex);
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	gain = mix->muted ? 0.0f : (mix->trim_mode ? 1.0f : mix->gain);
 	monitor_gain = mix->monitor_gain;
@@ -582,6 +539,11 @@ static void finalise_master(struct master_mix *mix)
 		ad.timestamp = mix->cycles.last_timestamp;
 		master_mix_output_audio(output, &ad);
 	}
+
+	/* The outputs are no longer touched in this block. Releasing the lock
+	 * here lets the UI thread replace and destroy them while OBS handles
+	 * the private source below. */
+	pthread_mutex_unlock(&mix->outputs_mutex);
 
 	/* Feed the mastered bus into OBS as an internal (private) source.
 	 * OBS resamples and remixes it, so it can be monitored (Settings >
@@ -1355,8 +1317,10 @@ bool master_mix_init(void)
 	master_mix_loudness_init(&mix->loudness, mix->sample_rate, mix->channels);
 
 	pthread_mutex_init_value(&mix->ctrl_mutex);
+	pthread_mutex_init_value(&mix->outputs_mutex);
 	pthread_mutex_init_value(&mix->levels_mutex);
 	if (pthread_mutex_init(&mix->ctrl_mutex, NULL) != 0 ||
+	    pthread_mutex_init(&mix->outputs_mutex, NULL) != 0 ||
 	    pthread_mutex_init(&mix->levels_mutex, NULL) != 0) {
 		blog(LOG_ERROR, "[Master Audio Mix] failed to init mutexes");
 		return false;
@@ -1441,8 +1405,7 @@ void master_mix_shutdown(void)
 		obs_remove_raw_audio_callback(i, on_mix_audio, mix);
 
 	/* Detached above, so no audio callback can be inside an output any
-	 * more: the current one and everything the UI thread retired can be
-	 * torn down here. */
+	 * more: the current outputs can be torn down here on the UI thread. */
 	if (mix->output) {
 		master_mix_output_destroy(mix->output);
 		mix->output = NULL;
@@ -1456,7 +1419,6 @@ void master_mix_shutdown(void)
 		mix->send_buffers[i] = NULL;
 	}
 	mix->monitor_output_count = 0;
-	take_retired_outputs(mix);
 	bfree(mix->output_device_id);
 	mix->output_device_id = NULL;
 	mix->output_device_pending = false;
@@ -1486,6 +1448,7 @@ void master_mix_shutdown(void)
 	mix->bus = NULL;
 
 	pthread_mutex_destroy(&mix->ctrl_mutex);
+	pthread_mutex_destroy(&mix->outputs_mutex);
 	pthread_mutex_destroy(&mix->levels_mutex);
 
 	/* g_profile_path is kept: the frontend EXIT event saves the settings
@@ -2085,36 +2048,38 @@ static bool output_device_exists(const char *device_id, bool *enumeration_ok)
 	return lookup.found;
 }
 
-/* Swaps in a new output (NULL stops the device output) and hands the previous
- * one to the audio thread for disposal. UI thread only: the pointer is swapped
- * under ctrl_mutex, and the old output is retired instead of destroyed because
- * the audio thread may still be inside a write on it. */
+/* Swaps in a new output (NULL stops the device output). UI thread only: the
+ * pointer is swapped under outputs_mutex, which waits for an audio block that
+ * is still writing to the old output, and the old output is destroyed after
+ * the lock is released, so the audio thread never closes a device. */
 static void output_device_install(struct master_mix *mix,
 				  struct master_mix_output *next)
 {
+	pthread_mutex_lock(&mix->outputs_mutex);
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	struct master_mix_output *previous = mix->output;
 	mix->output = next;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
+	pthread_mutex_unlock(&mix->outputs_mutex);
 
-	output_retire(mix, previous);
+	master_mix_output_destroy(previous);
 }
 
-/* Extra per-track monitor outputs. Same ownership rule as the main output:
- * the UI thread swaps a slot under ctrl_mutex and retires the old output for
- * the audio thread to destroy on its next block. */
+/* Extra per-track monitor outputs. Same ownership rule as the main output. */
 static void send_slot_install(struct master_mix *mix, size_t index,
 			      struct master_mix_output *output, int track,
 			      float gain)
 {
+	pthread_mutex_lock(&mix->outputs_mutex);
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	struct master_mix_output *previous = mix->send_slots[index].output;
 	mix->send_slots[index].output = output;
 	mix->send_slots[index].track = track;
 	mix->send_slots[index].gain = gain;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
+	pthread_mutex_unlock(&mix->outputs_mutex);
 
-	output_retire(mix, previous);
+	master_mix_output_destroy(previous);
 }
 
 /* True when no output (main or send) is waiting for its device or retrying. */
@@ -2129,45 +2094,62 @@ static bool send_outputs_healthy(const struct master_mix *mix)
 	return true;
 }
 
-/* Opens one output per configured send. Called from the UI thread after any
- * change to the send list (add, update, remove, profile load). */
-static void send_slots_rebuild(struct master_mix *mix)
+/* Clears the device error once every output is healthy again. */
+static void send_outputs_refresh_status(struct master_mix *mix)
 {
-	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
-		struct master_mix_output *output = NULL;
-		const bool used = i < mix->monitor_output_count;
-		const char *device = used ? mix->monitor_outputs[i].device : "";
-		if (used && *device) {
-			output = master_mix_output_create(device);
-			if (!output) {
-				blog(LOG_WARNING,
-				     "[Master Audio Mix] failed to open monitor output "
-				     "'%s'; retrying",
-				     device);
-				report_status(MASTER_MIX_STATUS_ERROR,
-					      STATUS_TOPIC_DEVICE,
-					      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
-					      device, NULL, 0);
-				mix->send_retry[i] = true;
-				mix->send_failure_reported[i] = true;
-				mix->send_checked[i] = os_gettime_ns();
-			} else {
-				mix->send_retry[i] = false;
-				mix->send_failure_reported[i] = false;
-			}
+	if (send_outputs_healthy(mix))
+		status_clear_topic(STATUS_TOPIC_DEVICE);
+}
+
+static void send_bump_revision(struct master_mix *mix)
+{
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+/* Opens one send's output and installs it. Other sends are not touched.
+ * Covers a single list change and one step of a full rebuild. UI thread only. */
+static void send_slot_open(struct master_mix *mix, size_t i)
+{
+	struct master_mix_output *output = NULL;
+	const bool used = i < mix->monitor_output_count;
+	const char *device = used ? mix->monitor_outputs[i].device : "";
+	if (used && *device) {
+		output = master_mix_output_create(device);
+		if (!output) {
+			blog(LOG_WARNING,
+			     "[Master Audio Mix] failed to open monitor output "
+			     "'%s'; retrying",
+			     device);
+			report_status(MASTER_MIX_STATUS_ERROR,
+				      STATUS_TOPIC_DEVICE,
+				      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
+				      device, NULL, 0);
+			mix->send_retry[i] = true;
+			mix->send_failure_reported[i] = true;
+			mix->send_checked[i] = os_gettime_ns();
 		} else {
 			mix->send_retry[i] = false;
 			mix->send_failure_reported[i] = false;
 		}
-		send_slot_install(mix, i, output,
-				  used ? mix->monitor_outputs[i].track : 0,
-				  used ? mix->monitor_outputs[i].gain : 1.0f);
+	} else {
+		mix->send_retry[i] = false;
+		mix->send_failure_reported[i] = false;
 	}
-	if (send_outputs_healthy(mix))
-		status_clear_topic(STATUS_TOPIC_DEVICE);
-	pthread_mutex_lock(&mix->ctrl_mutex);
-	mix->revision++;
-	pthread_mutex_unlock(&mix->ctrl_mutex);
+	send_slot_install(mix, i, output,
+			  used ? mix->monitor_outputs[i].track : 0,
+			  used ? mix->monitor_outputs[i].gain : 1.0f);
+}
+
+/* Opens one output per configured send. Called from the UI thread on a profile
+ * load, where the whole send list changes. */
+static void send_slots_rebuild(struct master_mix *mix)
+{
+	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++)
+		send_slot_open(mix, i);
+	send_outputs_refresh_status(mix);
+	send_bump_revision(mix);
 }
 
 size_t master_mix_get_monitor_outputs(struct master_mix_monitor_output *out,
@@ -2204,7 +2186,9 @@ bool master_mix_add_monitor_output(const char *device_id, int track,
 						      : track);
 	cfg->gain = master_mix_track_gain_clamp(gain);
 	mix->monitor_output_count++;
-	send_slots_rebuild(mix);
+	send_slot_open(mix, mix->monitor_output_count - 1);
+	send_outputs_refresh_status(mix);
+	send_bump_revision(mix);
 	return true;
 }
 
@@ -2225,7 +2209,10 @@ bool master_mix_update_monitor_output(size_t index, const char *device_id,
 						      : track);
 	cfg->gain = master_mix_track_gain_clamp(gain);
 	if (device_changed) {
-		send_slots_rebuild(mix);
+		/* Only this send is reopened; the other sends keep their outputs. */
+		send_slot_open(mix, index);
+		send_outputs_refresh_status(mix);
+		send_bump_revision(mix);
 	} else {
 		pthread_mutex_lock(&mix->ctrl_mutex);
 		mix->send_slots[index].track = cfg->track;
@@ -2241,12 +2228,31 @@ bool master_mix_remove_monitor_output(size_t index)
 	struct master_mix *mix = &g_mix;
 	if (!mix->active || index >= mix->monitor_output_count)
 		return false;
-	for (size_t i = index; i + 1 < mix->monitor_output_count; i++)
+	/* Shift the remaining sends in place and close only the removed output;
+	 * the later sends keep their open outputs. */
+	pthread_mutex_lock(&mix->outputs_mutex);
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	struct master_mix_output *removed = mix->send_slots[index].output;
+	for (size_t i = index; i + 1 < mix->monitor_output_count; i++) {
 		mix->monitor_outputs[i] = mix->monitor_outputs[i + 1];
+		mix->send_slots[i] = mix->send_slots[i + 1];
+		mix->send_retry[i] = mix->send_retry[i + 1];
+		mix->send_failure_reported[i] = mix->send_failure_reported[i + 1];
+		mix->send_checked[i] = mix->send_checked[i + 1];
+	}
 	mix->monitor_output_count--;
 	memset(&mix->monitor_outputs[mix->monitor_output_count], 0,
 	       sizeof(mix->monitor_outputs[0]));
-	send_slots_rebuild(mix);
+	memset(&mix->send_slots[mix->monitor_output_count], 0,
+	       sizeof(mix->send_slots[0]));
+	mix->send_retry[mix->monitor_output_count] = false;
+	mix->send_failure_reported[mix->monitor_output_count] = false;
+	mix->send_checked[mix->monitor_output_count] = 0;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	pthread_mutex_unlock(&mix->outputs_mutex);
+	master_mix_output_destroy(removed);
+	send_outputs_refresh_status(mix);
 	return true;
 }
 
@@ -3077,8 +3083,7 @@ void master_mix_load_settings(void)
 
 	/* Extra per-track monitor outputs of this profile. The configs are
 	 * read here and the devices opened by send_slots_rebuild on this UI
-	 * thread; outputs of the profile we left are retired to the audio
-	 * thread. */
+	 * thread; outputs of the profile we left are destroyed here too. */
 	struct master_mix_monitor_output
 		loaded_sends[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	size_t loaded_send_count = 0;

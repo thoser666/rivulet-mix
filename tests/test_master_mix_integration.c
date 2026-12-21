@@ -372,9 +372,12 @@ static void test_monitor_send_lifecycle_and_retry(void)
 	CHECK(configs[0].track == 3);
 	CHECK_NEAR(configs[0].gain, 0.5, 1e-5);
 
-	/* New device reopens the slot. */
+	/* New device reopens the slot; the replaced output is destroyed right
+	 * away on the UI thread, not left for the audio thread. */
 	CHECK(master_mix_update_monitor_output(0, "devB", 3, 0.5f));
 	CHECK(obs_stub_outputs_created() == 3);
+	CHECK(obs_stub_outputs_destroyed() == 2);
+	CHECK(obs_stub_live_outputs() == 1);
 	CHECK(master_mix_get_monitor_outputs(configs,
 					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
 	      1);
@@ -385,17 +388,36 @@ static void test_monitor_send_lifecycle_and_retry(void)
 	CHECK(master_mix_add_monitor_output("devB", 0, 0.5f));
 	CHECK(master_mix_add_monitor_output("devA", 1, 1.0f));
 	CHECK(!master_mix_add_monitor_output("devB", 0, 0.5f));
+	CHECK(obs_stub_outputs_created() == 6);
+	CHECK(obs_stub_outputs_destroyed() == 2);
+	CHECK(obs_stub_live_outputs() == 4);
 	CHECK(master_mix_get_monitor_outputs(configs,
 					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
 	      4);
 
-	/* Removing shifts later sends down and frees a slot again. */
+	/* Changing one send's device reopens only that send: one create and
+	 * one destroy, the other three outputs stay open. */
+	CHECK(master_mix_update_monitor_output(2, "devA", 0, 0.5f));
+	CHECK(obs_stub_outputs_created() == 7);
+	CHECK(obs_stub_outputs_destroyed() == 3);
+	CHECK(obs_stub_live_outputs() == 4);
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      4);
+	CHECK(strcmp(configs[0].device, "devB") == 0);
+	CHECK(strcmp(configs[2].device, "devA") == 0);
+
+	/* Removing shifts later sends down, frees a slot again, and closes only
+	 * the removed output. */
 	CHECK(!master_mix_update_monitor_output(4, "devA", 0, 1.0f));
 	CHECK(master_mix_remove_monitor_output(1));
+	CHECK(obs_stub_outputs_created() == 7);
+	CHECK(obs_stub_outputs_destroyed() == 4);
+	CHECK(obs_stub_live_outputs() == 3);
 	CHECK(master_mix_get_monitor_outputs(configs,
 					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
 	      3);
-	CHECK(strcmp(configs[1].device, "devB") == 0);
+	CHECK(strcmp(configs[1].device, "devA") == 0);
 	CHECK(configs[1].track == 0);
 	CHECK(strcmp(configs[2].device, "devA") == 0);
 	CHECK(configs[2].track == 1);
@@ -404,10 +426,15 @@ static void test_monitor_send_lifecycle_and_retry(void)
 	CHECK(master_mix_remove_monitor_output(0));
 	CHECK(master_mix_remove_monitor_output(0));
 	CHECK(master_mix_remove_monitor_output(0));
+	CHECK(obs_stub_outputs_destroyed() == 7);
+	CHECK(obs_stub_live_outputs() == 0);
 	CHECK(master_mix_get_monitor_outputs(configs,
 					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
 	      0);
 	CHECK(master_mix_add_monitor_output("devA", 0, 1.0f));
+	CHECK(obs_stub_outputs_created() == 8);
+	CHECK(obs_stub_outputs_destroyed() == 7);
+	CHECK(obs_stub_live_outputs() == 1);
 
 	teardown();
 }
