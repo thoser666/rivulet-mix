@@ -17,11 +17,9 @@
 # LIBOBS_API_MAJOR_VER >= 33 (the monitoring API switch) are not compiled here,
 # so queries against those lines are not answered. The MSVC job compiles them.
 #
-# The workflow is not a required check on develop. It starts out as information:
-# a CodeQL result needs a reviewer who decides whether it is a real finding, and
-# a required check that fails on a false positive blocks every pull request.
-# Once it has run clean a few times, add "Analyze (C/C++)" to the required
-# checks in the develop ruleset.
+# "Analyze (C/C++)" is a required check on develop (ruleset 29019194), so the
+# pull_request trigger has no path filter: a markdown-only change runs it too
+# and cannot leave a pull request waiting for a check that never starts.
 #
 # The two codeql-action steps are pinned by commit SHA like every other action
 # (see docs/RELEASE.md); Dependabot reads the `# v4.39.6` comments and proposes
@@ -32,10 +30,8 @@ name: CodeQL
 on:
   push:
     branches: [develop]
-    paths-ignore: ['**.md']
   pull_request:
     branches: [develop]
-    paths-ignore: ['**.md']
   # Weekly, so a new query pack or a changed OBS header is covered without a
   # commit. Monday, like the dependency update.
   schedule:

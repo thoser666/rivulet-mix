@@ -7,7 +7,7 @@
 # proposes the next release of the same major version.
 #
 # One pull request per week, with every action bump grouped into it: each pull
-# request runs all six required checks, and four separate bumps would run them
+# request runs all seven required checks, and four separate bumps would run them
 # four times for the same review.
 version: 2
 updates:
