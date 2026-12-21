@@ -98,9 +98,10 @@ to read, so they are written down here:
   portable OBS without an audio device; it cannot hear the bus or move the
   fader. The steps and what counts as passed are in
   [WINDOWS-HAND-PASS.md](WINDOWS-HAND-PASS.md): load the DLL, meter, mute,
-  limiter, device change. The result goes into `docs/hand-pass/<version>.md`;
-  a tag without that file, or with `src/`, `CMakeLists.txt` or `data/` changed
-  after the commit it names, fails the version job before anything is built.
+  limiter, device change, the mixer controls of step 9. The result goes into
+  `docs/hand-pass/<version>.md`; a tag without that file, or with `src/`,
+  `CMakeLists.txt`, `cmake/`, `data/` or `installer/` changed after the commit
+  it names, fails the version job before anything is built.
   A dry run is exempt, because it produces the package the pass is done on.
 - **Listen to the monitor volume.** Set it to 100 %, 50 % and 0 %. The
   headphones have to follow while the master meter and the clipping

@@ -50,9 +50,9 @@
   covers both outcomes.
 - **Release gate for the Windows hand pass.** A tag fails before either
   platform is built unless `docs/hand-pass/<version>.md` exists and nothing in
-  `src/`, `CMakeLists.txt` or `data/` changed since the commit that record
-  names. A dry run stays possible without it, because it builds the package the
-  pass is done on.
+  `src/`, `CMakeLists.txt`, `cmake/`, `data/` or `installer/` changed since the
+  commit that record names. A dry run stays possible without it, because it
+  builds the package the pass is done on.
 - **One check for the pinned OBS versions.** The two workflow files, the
   `$Pinned*` constants and the parameter defaults in
   `build-windows-msvc.ps1` have to agree; a half-done version bump now fails a
@@ -150,6 +150,22 @@
   and the OBS version it links against are therefore the same in every rebuild;
   a fix or a new OBS reaches the image only by moving both pins. `docker/run.sh`
   stops a build whose image date and snapshot date disagree.
+
+### Known issues
+
+Found in the Windows hand pass for 1.1.1 (`docs/hand-pass/1.1.1.md`); all three
+are cosmetic and do not change what is applied or saved.
+
+- **The percent label under the master fader can be stale.** After recalling a
+  preset and after an OBS restart it keeps the value from before - 100 % while
+  the fader is at 80 %, for example. The fader and the saved gain are right.
+- **The preset combo after a restart.** It shows the first preset although the
+  restored state belongs to another one; the name of the selected preset is not
+  saved.
+- **Clipping indicator with Limiter or Compressor on.** It shows the mix before
+  the master fader and the effects (above 0 dBFS) and therefore also lights
+  while the limiter or compressor hold the output below 0 dBFS. Reset Peak
+  clears it; the master meter shows the output level.
 
 ## 1.1.0 — 2026-12-10
 
