@@ -175,6 +175,28 @@ if(MASTER_MIX_BUILD_TESTS)
     tests/test_master_mix_track.c
   )
 
+  # Integration tests for the OBS-facing glue in master-mix.c (preset cursor,
+  # trim recall, send lifecycle/retry, loop detection, settings round trip).
+  # The real master-mix.c runs against the small OBS API stubs in
+  # tests/obs-stubs, so the target still needs no OBS SDK or Qt.
+  master_mix_add_test(master-mix-integration-tests
+    src/master-mix.c
+    src/master-mix-dsp.c
+    src/master-mix-cycle.c
+    src/master-mix-trim.c
+    src/master-mix-device.c
+    src/master-mix-loudness.c
+    src/master-mix-compress.c
+    src/master-mix-duck.c
+    src/master-mix-preset.c
+    src/master-mix-track.c
+    tests/test_master_mix_integration.c
+    tests/obs-stubs/obs-stub.c
+  )
+  target_include_directories(master-mix-integration-tests BEFORE
+    PRIVATE tests/obs-stubs
+  )
+
   # Not a suite of the plugin: a tool that measures a recording. It reports a
   # late copy of the audio (the monitor path feeding the mix twice) at its lag
   # and strength, so reverb is a number instead of an impression. Its self-test
