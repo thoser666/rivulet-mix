@@ -341,6 +341,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	m_fader->setRange(0, 150);
 	m_fader->setValue(100);
 	m_fader->setTickPosition(QSlider::TicksRight);
+	m_fader->setToolTip(obs_module_text("MasterAudioMix.FaderTip"));
 	masterCol->addWidget(m_fader, 1);
 
 	m_valueLabel = new QLabel("100%", this);

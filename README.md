@@ -49,7 +49,7 @@ is not supported. See
 | Master meter | Post-fader peak of the master bus, dB-scaled, with peak hold. |
 | Clipping indicator | Lights up when the pre-fader mix exceeds 0 dBFS. |
 | Track meters | Peak level of each of the six output track mixes (1–6). Labels use the track names from OBS' advanced output settings (Settings → Output → Advanced → Audio) and update live. Without a track name, the dock uses the name of the source that is routed to exactly one track (for example "Mic" or "Game"); the tooltip lists every source on the track. Tracks with neither fall back to "Track N". |
-| Master fader | 0–150 % linear gain for the master bus. |
+| Master fader | 0–150 % linear gain for the master bus. Without **Monitor Master Bus** or an **Output Device** it only changes the master meter; it affects OBS' stream/record mix only in *Trim All Sources* mode. |
 | Mute | Silences the master bus. |
 | Limiter | Optional soft limiter on the master bus: instant attack, 100 ms release, -1 dBFS threshold. It keeps a hot mix from hard-clipping, preserves the stereo image (one gain for all channels) and shows its current gain reduction in the dock. Off by default, persisted per profile. It acts on what the plugin outputs (monitoring, direct device output, the master meter); OBS' stream/record mix is unaffected unless *Trim All Sources* is on. |
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). Do not monitor to the device that OBS records as Desktop Audio: that device plays the bus and captures it again, which is the reverb this plugin cannot prevent - the dock and the OBS log warn while that is the case, see [Feedback warning](#feedback-warning). |

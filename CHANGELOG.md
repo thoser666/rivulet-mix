@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Master fader tooltip.** The dock's master fader tooltip and the README
+  now say what the fader changes: without **Monitor Master Bus** or an
+  **Output Device** only the master meter, and OBS' stream/record mix only
+  with **Trim All Sources**.
 - **The plugin warns when monitoring closes the loop.** The monitoring device
   is read from OBS' audio settings (`MonitoringDeviceId` in the profile) and
   compared with the device of every active Desktop Audio source that is routed
