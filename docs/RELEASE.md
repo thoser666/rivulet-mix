@@ -6,10 +6,10 @@ by the server. You do not need to remember this file, but you do need a branch.
 ## The rule
 
 - **Pull requests only.** `develop` is covered by the ruleset
-  *develop: CI checks before merge* (id 29019194). It requires six checks on the
-  pull request head and has **no bypass** — not for the owner either.
+  *develop: CI checks before merge* (id 29019194). It requires seven checks on
+  the pull request head and has **no bypass** — not for the owner either.
 - A direct push fails before anything is written:
-  `GH013 … - 6 of 6 required status checks are expected`. The checks cannot run
+  `GH013 … - 7 of 7 required status checks are expected`. The checks cannot run
   for a commit that the remote does not have yet, so the push can never pass.
 - The ruleset *develop: no force push, no deletion* (id 29019193) blocks
   `git push --force` to `develop` and deleting the branch.
@@ -19,11 +19,12 @@ by the server. You do not need to remember this file, but you do need a branch.
 - The pull request does not have to be up to date with `develop` before the
   merge (`strict_required_status_checks_policy: false`), so no rebase loop.
 
-## The six required checks
+## The seven required checks
 
 | Check | Workflow | What a red run means |
 | --- | --- | --- |
 | `Build (MSVC x64, OBS SDK)` | `msvc-build.yml` | The Windows plugin no longer builds against OBS 33, a test fails, or the built DLL does not load in portable OBS |
+| `Analyze (C/C++)` | `codeql.yml` | CodeQL reports a C/C++ finding that has to be judged and fixed or dismissed with a reason |
 | `Build (GCC, libobs-dev, PulseAudio)` | `linux-plugin-build.yml` | The Linux plugin or the PulseAudio backend no longer builds (`-Werror`, `-Wl,--no-undefined`) |
 | `Tests (plain)` | `linux-tests.yml` | A unit test fails, with `-Werror` |
 | `Tests (tsan)` | `linux-tests.yml` | ThreadSanitizer reports a race |
@@ -34,11 +35,12 @@ by the server. You do not need to remember this file, but you do need a branch.
 `check-docs.pl` changed, and it is **not** required. `Locale keys and docs`
 runs `check-docs.pl` as well, so the check happens either way.
 
-**A documentation-only change runs all six checks too.** Until 2026-12-10 the
+**A documentation-only change runs all seven checks too.** Until 2026-12-10 the
 three code workflows ignored `**.md` on `pull_request`. A pull request that
 touched only markdown therefore started just one check and stayed unmergeable
 for good ("5 of 6 required status checks are expected"). The `pull_request`
-trigger now has no path filter; the `push` trigger still has one.
+trigger now has no path filter in the build, test and CodeQL workflows; the
+`push` trigger of the build and test workflows still has one, CodeQL has none.
 
 ## The flow
 
@@ -54,7 +56,7 @@ gh pr merge --squash --delete-branch
 ```
 
 `gh pr merge --auto --squash` queues the merge instead: GitHub merges the pull
-request by itself as soon as all six checks are green. That saves a wait.
+request by itself as soon as all seven checks are green. That saves a wait.
 
 The merge commit is created on the server and needs no checks of its own. Only
 the pull request head is measured.
@@ -85,7 +87,7 @@ The Windows build without a full SDK:
 CI reports most of this, but two things cannot run themselves and one is a run
 to read, so they are written down here:
 
-- All six checks are green on `develop`, and `CHANGELOG.md` has a section
+- All seven checks are green on `develop`, and `CHANGELOG.md` has a section
   for the version - the publish job stops without it.
 - **Look at the newest `OBS Next` run** (Actions -> OBS Next (weekly)). It
   builds against the newest OBS Studio, a beta included. Green means the next

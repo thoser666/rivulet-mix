@@ -1,8 +1,8 @@
 # Contributing
 
 Every change reaches `develop` through a pull request. A direct push is
-rejected by the server, and six required checks block the merge button until
-they are green. The rule in full - the six checks, the emergency switch, and
+rejected by the server, and seven required checks block the merge button until
+they are green. The rule in full - the seven checks, the emergency switch, and
 what to do when a check hangs - is in [docs/RELEASE.md](docs/RELEASE.md).
 
 ## The short version
@@ -18,7 +18,7 @@ gh pr create --base develop --fill  # fills in .github/PULL_REQUEST_TEMPLATE.md
 
 - **Use the pull request template.** It is the file
   [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md): what
-  changes and why, then the six checks. Fill it in, do not delete it.
+  changes and why, then the seven checks. Fill it in, do not delete it.
 - **Say what you tested.** Green CI is not the whole story for anything that
   touches the audio path. Name the OBS version and the device you tried.
 
@@ -63,10 +63,10 @@ removed legacy-copy step fails the text checks.
   The OBS version statements have to agree; `check-docs.pl` enforces that.
 - A commit message says why the change is needed. The diff already says what.
 - CodeQL runs over the C and C++ sources (`.github/workflows/codeql.yml`) with
-  the Linux build as its build step. It is information, not a required check:
-  a result needs a person who decides whether it is real. The buffer and length
-  path - ring buffer, DSP edges, timestamp arithmetic - is what it is there
-  for, because no test reaches all of those paths.
+  the Linux build as its build step. `Analyze (C/C++)` is a required check on
+  `develop`; a finding has to be fixed or dismissed with a reason. The buffer
+  and length path - ring buffer, DSP edges, timestamp arithmetic - is what it
+  is there for, because no test reaches all of those paths.
 
 ## Releases
 
