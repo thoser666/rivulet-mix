@@ -144,6 +144,37 @@ if(MASTER_MIX_BUILD_TESTS)
     tests/test_master_mix_device.c
   )
 
+  # Loudness / RMS / true-peak meter (K-weighting, momentary and short-term
+  # LUFS, streaming warning flags).
+  master_mix_add_test(master-mix-loudness-tests
+    src/master-mix-loudness.c
+    tests/test_master_mix_loudness.c
+  )
+
+  # Master-bus compressor (feed-forward, stereo linked).
+  master_mix_add_test(master-mix-compress-tests
+    src/master-mix-compress.c
+    tests/test_master_mix_compress.c
+  )
+
+  # Auto-ducking envelope (trigger track lowers target track).
+  master_mix_add_test(master-mix-duck-tests
+    src/master-mix-duck.c
+    tests/test_master_mix_duck.c
+  )
+
+  # Mixer presets: state defaults, sanitizing, store operations.
+  master_mix_add_test(master-mix-preset-tests
+    src/master-mix-preset.c
+    tests/test_master_mix_preset.c
+  )
+
+  # Per-track faders and mute (plugin bus stage).
+  master_mix_add_test(master-mix-track-tests
+    src/master-mix-track.c
+    tests/test_master_mix_track.c
+  )
+
   # Not a suite of the plugin: a tool that measures a recording. It reports a
   # late copy of the audio (the monitor path feeding the mix twice) at its lag
   # and strength, so reverb is a number instead of an impression. Its self-test
@@ -216,6 +247,16 @@ add_library(master-audio-mix MODULE
   src/master-mix-trim.c
   src/master-mix-dsp.h
   src/master-mix-dsp.c
+  src/master-mix-loudness.h
+  src/master-mix-loudness.c
+  src/master-mix-compress.h
+  src/master-mix-compress.c
+  src/master-mix-duck.h
+  src/master-mix-duck.c
+  src/master-mix-preset.h
+  src/master-mix-preset.c
+  src/master-mix-track.h
+  src/master-mix-track.c
   src/master-mix-output.h
   src/obs-ring-buffer.h
   ${MASTER_MIX_OUTPUT_SRC}

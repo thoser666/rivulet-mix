@@ -30,6 +30,12 @@ extern "C" {
 
 #define MASTER_MIX_MAX_TRACKS 6
 
+/** Maximum number of extra per-track monitor outputs (own device, own level). */
+#define MASTER_MIX_MAX_MONITOR_OUTPUTS 4
+
+/** Size of master_mix_monitor_output::device, including the terminating NUL. */
+#define MASTER_MIX_MONITOR_DEVICE_MAX 256
+
 /** Level snapshot shared between the audio thread (writer) and the
  *  UI thread (reader). */
 struct master_mix_levels {
@@ -53,8 +59,32 @@ struct master_mix_levels {
 	 *  (>= 0; 0 when it did not act or is switched off). */
 	float limiter_reduction;
 
-	/** Peak level of each of the 6 output track mixes. */
+	/** Gain reduction the master compressor applied in the last block, dB. */
+	float compressor_reduction;
+
+	/** RMS of the post-fader bus in the last block (linear, 0..1). */
+	float rms;
+
+	/** Inter-sample (4x) true-peak estimate of the post-fader bus. */
+	float true_peak;
+
+	/** Momentary (~400 ms) and short-term (~3 s) loudness in LUFS.
+	 *  -120 means silence / not measured yet. */
+	float momentary_lufs;
+	float short_lufs;
+
+	/** Peak level of each of the 6 output track mixes (post track
+	 *  fader/mute, so a muted track reads zero). */
 	float track_peaks[MASTER_MIX_MAX_TRACKS];
+};
+
+/** One configured per-track monitor output (extra device, own level). */
+struct master_mix_monitor_output {
+	char device[MASTER_MIX_MONITOR_DEVICE_MAX];
+	/** Output track 0..5 whose post-fader audio is played. */
+	int track;
+	/** Linear level 0..1.5. */
+	float gain;
 };
 
 /** Severity of a message the core reports to the dock. */
@@ -185,6 +215,70 @@ bool master_mix_get_muted(void);
  *  mixes itself (see "Trim All Sources"). Off by default. */
 void master_mix_set_limiter(bool enabled);
 bool master_mix_get_limiter(void);
+
+/** Per-track fader, 0.0 .. 1.5 (150 %). Applies to the plugin's master bus
+ *  and the per-track monitor outputs only; OBS' own stream/record mix is
+ *  unaffected. Default 1.0. */
+void master_mix_set_track_gain(int track, float gain);
+float master_mix_get_track_gain(int track);
+
+/** Mutes one track in the plugin's master bus (the track meter reads zero). */
+void master_mix_set_track_muted(int track, bool muted);
+bool master_mix_get_track_muted(int track);
+
+/** Master limiter parameters: threshold in dBFS (-20..0, default -1) and
+ *  release in ms (10..1000, default 100). */
+void master_mix_set_limiter_params(float threshold_db, float release_ms);
+void master_mix_get_limiter_params(float *threshold_db, float *release_ms);
+
+/** Optional master-bus compressor, before the limiter. */
+void master_mix_set_compressor(bool enabled);
+bool master_mix_get_compressor(void);
+void master_mix_set_compressor_params(float threshold_db, float ratio,
+				      float attack_ms, float release_ms);
+void master_mix_get_compressor_params(float *threshold_db, float *ratio,
+				      float *attack_ms,
+				      float *release_ms);
+
+/** Auto-ducking: lowers @p target_track while @p trigger_track is above
+ *  -30 dBFS, in the plugin bus only. Tracks are 0..5; amount 0..30 dB. */
+void master_mix_set_ducking(bool enabled);
+bool master_mix_get_ducking(void);
+void master_mix_set_ducking_params(int trigger_track, int target_track,
+				   float amount_db);
+void master_mix_get_ducking_params(int *trigger_track, int *target_track,
+				   float *amount_db);
+
+/** Meter readout mode: 0 = peak, 1 = RMS, 2 = short-term LUFS. */
+void master_mix_set_meter_mode(int mode);
+int master_mix_get_meter_mode(void);
+
+/** Extra per-track monitor outputs: up to MASTER_MIX_MAX_MONITOR_OUTPUTS
+ *  devices, each playing one track at its own level. */
+size_t master_mix_get_monitor_outputs(struct master_mix_monitor_output *out,
+				      size_t max);
+bool master_mix_add_monitor_output(const char *device_id, int track,
+				   float gain);
+bool master_mix_update_monitor_output(size_t index, const char *device_id,
+				      int track, float gain);
+bool master_mix_remove_monitor_output(size_t index);
+
+/** Mixer presets: save the current control state under a name, apply it
+ *  again, or step through the saved presets (hotkeys). */
+size_t master_mix_get_preset_count(void);
+const char *master_mix_get_preset_name(size_t index);
+bool master_mix_save_preset(const char *name);
+bool master_mix_delete_preset(size_t index);
+bool master_mix_apply_preset(size_t index);
+
+/** Monotonic counter bumped by every control change, so the dock can catch
+ *  up after a hotkey or preset without polling every widget. */
+unsigned master_mix_get_revision(void);
+
+/** Hotkey actions (thread-safe, called from OBS' hotkey callbacks): toggle
+ *  master mute, and apply the next/previous preset (@p direction +1/-1). */
+void master_mix_hotkey_toggle_mute(void);
+void master_mix_hotkey_step_preset(int direction);
 
 /** Monitor volume, 0.0 .. 1.0 (100 %). Scales only the two playback paths -
  *  the direct device output and OBS audio monitoring - and sits behind the

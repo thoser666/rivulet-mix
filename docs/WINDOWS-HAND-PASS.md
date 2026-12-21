@@ -47,6 +47,33 @@ dock is closed. Its two buttons appear only when monitoring closes the loop; a
 loop through the direct output device is fixed with the **Output Device** combo
 in the dock and offers no monitoring button. Step 8 needs SteelSeries GG with its Sonar virtual devices.
 
+### Mixer controls added on the plugin bus (step 9)
+
+Do this with OBS 33 and the package in place; it exercises the controls that
+act on the plugin's master bus, not on OBS' stream/record mix:
+
+1. **Track faders and mute:** route a source to one track, move that track's
+   fader and click its **M** button. The track meter must follow the fader and
+   read zero while muted; the source's own OBS fader must not move.
+2. **Limiter parameters:** tick **Limiter**, set threshold and release (for
+   example -6 dBFS / 200 ms). A hot mix must hold at the new threshold and the
+   dock must show the gain reduction.
+3. **Compressor:** tick **Compressor** and lower the threshold; the dock must
+   show `Comp -<n> dB` while it works, and the sound must get denser without
+   clipping.
+4. **Auto-ducking:** put a speech source on track 1 and music on track 2,
+   enable **Auto-Duck** with Speech = Track 1, Duck = Track 2. The music track
+   must drop while the speech track is above -30 dBFS and come back afterwards.
+5. **Monitor outputs:** add an output, pick a device, a track and a level. Only
+   that track must play on that device, independent of the master fader.
+6. **Meter and warning:** switch the meter readout between Peak, RMS and Short
+   LUFS; drive the mix above -14 LUFS or -1 dBTP and check the loudness warning
+   appears in the dock.
+7. **Presets and hotkeys:** save a preset, change a few controls, recall it.
+   Bind *Next mixer preset* and *Toggle master mute* under Settings -> Hotkeys
+   and check the dock follows.
+8. Restart OBS and check that the new settings and presets are still there.
+
 ## When a step fails
 
 Do not tag the release. Write the step number, what you did, what you saw, the
