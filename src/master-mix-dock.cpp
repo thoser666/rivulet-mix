@@ -257,7 +257,6 @@ private:
 	int m_sendRowCount = 0;
 	unsigned m_revision = 0;
 	QCheckBox *m_trimCheck = nullptr;
-	QCheckBox *m_trimCheck = nullptr;
 	QLabel *m_trimWarning = nullptr;
 	QLabel *m_monitorLoopWarning = nullptr;
 	QWidget *m_monitorLoopActions = nullptr;
