@@ -174,13 +174,12 @@ obs_source_t *obs_get_source_by_name(const char *name);
 obs_source_t *obs_get_source_by_uuid(const char *uuid);
 void obs_enum_sources(bool (*cb)(void *data, obs_source_t *source),
 		      void *data);
-void obs_add_raw_audio_callback(uint32_t mix_idx,
-				const struct audio_convert_info *info,
-				void (*callback)(void *param, size_t mix_idx,
-						 struct audio_data *data),
-				void *param);
+void obs_add_raw_audio_callback(
+	size_t mix_idx, const struct audio_convert_info *info,
+	void (*callback)(void *param, size_t mix_idx, struct audio_data *data),
+	void *param);
 void obs_remove_raw_audio_callback(
-	uint32_t mix_idx,
+	size_t mix_idx,
 	void (*callback)(void *param, size_t mix_idx, struct audio_data *data),
 	void *param);
 

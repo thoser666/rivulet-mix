@@ -840,7 +840,7 @@ void signal_handler_disconnect(signal_handler_t *handler, const char *signal,
 }
 
 void obs_add_raw_audio_callback(
-	uint32_t mix_idx, const struct audio_convert_info *info,
+	size_t mix_idx, const struct audio_convert_info *info,
 	void (*callback)(void *param, size_t mix_idx, struct audio_data *data),
 	void *param)
 {
@@ -851,7 +851,7 @@ void obs_add_raw_audio_callback(
 }
 
 void obs_remove_raw_audio_callback(
-	uint32_t mix_idx,
+	size_t mix_idx,
 	void (*callback)(void *param, size_t mix_idx, struct audio_data *data),
 	void *param)
 {
