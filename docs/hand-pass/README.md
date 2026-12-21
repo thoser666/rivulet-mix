@@ -50,7 +50,12 @@ hear, or what to write down.
     Device* to the same Sonar device: the red warning naming that source appears,
     with **Turn Off Monitoring** and **Change Monitoring Device...**. Click **Turn
     Off Monitoring**: the warning goes away and **Monitor Master Bus** is unticked.
-15. **Get the commit.** In the folder the package was built from:
+15. **Mixer controls.** Work the eight mixer-control checks of step 9 in
+    [WINDOWS-HAND-PASS.md](../WINDOWS-HAND-PASS.md): track faders and mute,
+    limiter threshold and release, compressor, auto-ducking, monitor outputs,
+    meter mode and loudness warning, presets and hotkeys, then restart OBS and
+    check that the new settings and the presets are still there.
+16. **Get the commit.** In the folder the package was built from:
 
     ```bash
     git log -1 --format=%H
@@ -59,11 +64,13 @@ hear, or what to write down.
     That full hash is what goes into `- Commit tested:`. For a dry-run package
     from `release.yml`, use the `github.sha` the run printed - the commit you
     dispatched from.
-16. **Write the record.** Copy the template below into
+17. **Write the record.** Copy the template below into
     `docs/hand-pass/<version>.md` and fill in every line: date, OBS version,
-    Windows version, device, package, commit, and one row per step. Use `ok` or
-    `failed` - nothing else.
-17. **Check it before the tag:**
+    Windows version, device, package, commit, and one row per step (1-9; the
+    note for step 9 sums up the mixer-control checks 9.1-9.8). Use `ok` or
+    `failed` - nothing else. If a check could not be done by ear, say in its
+    note what you checked instead: meters, dock labels, OBS log, settings file.
+18. **Check it before the tag:**
 
     ```bash
     bash .github/scripts/check-hand-pass.sh <version>
@@ -72,7 +79,7 @@ hear, or what to write down.
     It has to print `Hand pass recorded for <version>: tested at <sha>, no source
     change since.` If it names changed files, the record names an older commit -
     do the pass again on the new package.
-18. **After the pass:** docs commits only. Any change under `src/`,
+19. **After the pass:** docs commits only. Any change under `src/`,
     `CMakeLists.txt`, `cmake/`, `data/` or `installer/` makes the record stale
     and the tag fails.
 
@@ -102,16 +109,20 @@ Copy this into `docs/hand-pass/<version>.md` and fill it in. Keep the
 | 6 Switch | ok | new `device output started` line, sound followed |
 | 7 Monitoring loop | ok | warning named "Desktop Audio" and the device; Turn Off Monitoring cleared it; Change Monitoring Device opened OBS Settings; one log line with the dock closed |
 | 8 Monitoring loop (SteelSeries GG) | ok | no warning with real headphones; warning named "Desktop Audio" and the Sonar device on the Sonar device; Turn Off Monitoring cleared it |
+| 9 Mixer controls | ok | 9.1 track faders and mute; 9.2 limiter threshold and release; 9.3 compressor; 9.4 auto-ducking; 9.5 monitor outputs; 9.6 meter mode and loudness warning; 9.7 presets and hotkeys; 9.8 settings and presets after the restart |
 ```
+
+`docs/hand-pass/1.1.1.md` is the first record written this way, step 9
+included.
 
 A result of `failed` belongs in the file only with what you saw and what
 happened next; the release does not go out until it says `ok`.
 
 ## Why the commit line matters
 
-The check also refuses a tag when `src/`, `CMakeLists.txt` or `data/` changed
-after the commit named here: the tested DLL would then not be the shipped one.
-A docs-only commit after the pass is fine.
+The check also refuses a tag when `src/`, `CMakeLists.txt`, `cmake/`, `data/`
+or `installer/` changed after the commit named here: the tested package would
+then not be the shipped one. A docs-only commit after the pass is fine.
 
 ## Proving the gate
 
@@ -137,6 +148,6 @@ All jobs run the script from the branch, not from the tag.
 
 ## What is not required
 
-`1.1.0` was published before the gate existed and has no record. From the next
-version on, a tag without a file here fails the version job before anything is
-built.
+`1.1.0` was published before the gate existed and has no record. `1.1.1` is
+the first version with a record, in `docs/hand-pass/1.1.1.md`; a tag without a
+file here fails the version job before anything is built.
