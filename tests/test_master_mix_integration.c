@@ -1,0 +1,719 @@
+/*
+ * Integration tests for the OBS-facing logic in src/master-mix.c.
+ *
+ * The real master-mix.c and its OBS-free modules run against the small OBS
+ * API stubs in tests/obs-stubs: presets and their cursor, trim recall while
+ * Trim All Sources is active, monitor-output lifecycle and retries, loop
+ * detection through monitor outputs, and the settings round trip of the new
+ * fields.
+ *
+ * Copyright (C) 2026 Steffen Brumm
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "master-mix.h"
+#include "master-mix-preset.h"
+#include "obs-stub-control.h"
+#include "obs-stub.h"
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+#define CHECK(cond)                                                          \
+	do {                                                                 \
+		g_checks++;                                                  \
+		if (!(cond)) {                                               \
+			g_failures++;                                        \
+			fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__,       \
+				__LINE__, #cond);                            \
+		}                                                            \
+	} while (0)
+
+#define CHECK_NEAR(a, b, eps)                                                \
+	do {                                                                 \
+		g_checks++;                                                  \
+		const double _a = (a);                                       \
+		const double _b = (b);                                       \
+		if (fabs(_a - _b) > (eps)) {                                 \
+			g_failures++;                                        \
+			fprintf(stderr, "FAIL %s:%d: |%g - %g| > %g\n",     \
+				__FILE__, __LINE__, _a, _b, (double)(eps));  \
+		}                                                            \
+	} while (0)
+
+static const char *const kProfileDir = "/stub-profile";
+
+static void setup(void)
+{
+	obs_stub_reset();
+	obs_stub_set_profile_path(kProfileDir);
+	obs_stub_set_time_ns(1000000000000ULL);
+	CHECK(master_mix_init());
+}
+
+static void teardown(void)
+{
+	master_mix_shutdown();
+	master_mix_free_settings();
+	CHECK(obs_stub_live_outputs() == 0);
+	obs_stub_reset();
+}
+
+static bool status_is(enum master_mix_status_kind kind,
+		      enum master_mix_status_message message,
+		      const char *detail)
+{
+	struct master_mix_status status;
+	if (!master_mix_get_status(&status))
+		return false;
+	if (status.kind != kind || status.message != message)
+		return false;
+	return detail ? strcmp(status.detail, detail) == 0
+		      : status.detail[0] == '\0';
+}
+
+static void set_preset_a_state(void)
+{
+	master_mix_set_gain(0.80f);
+	master_mix_set_monitor_gain(0.60f);
+	master_mix_set_muted(true);
+	master_mix_set_limiter(true);
+	master_mix_set_limiter_params(-3.0f, 150.0f);
+	master_mix_set_compressor(true);
+	master_mix_set_compressor_params(-20.0f, 5.0f, 15.0f, 300.0f);
+	master_mix_set_ducking(true);
+	master_mix_set_ducking_params(2, 4, 9.0f);
+	master_mix_set_track_gain(2, 0.55f);
+	master_mix_set_track_muted(4, true);
+	master_mix_set_track_gain(0, 1.0f);
+	master_mix_set_track_muted(0, false);
+	master_mix_set_track_gain(1, 1.0f);
+	master_mix_set_track_muted(1, false);
+	master_mix_set_track_gain(3, 1.0f);
+	master_mix_set_track_muted(3, false);
+	master_mix_set_track_gain(4, 1.0f);
+	master_mix_set_track_gain(5, 1.0f);
+	master_mix_set_track_muted(5, false);
+}
+
+static void set_preset_b_state(void)
+{
+	master_mix_set_gain(1.20f);
+	master_mix_set_monitor_gain(1.0f);
+	master_mix_set_muted(false);
+	master_mix_set_limiter(false);
+	master_mix_set_limiter_params(-8.0f, 50.0f);
+	master_mix_set_compressor(false);
+	master_mix_set_compressor_params(-10.0f, 2.0f, 5.0f, 100.0f);
+	master_mix_set_ducking(false);
+	master_mix_set_ducking_params(0, 1, 3.0f);
+	master_mix_set_track_gain(2, 1.0f);
+	master_mix_set_track_muted(4, false);
+	master_mix_set_track_gain(0, 0.25f);
+	master_mix_set_track_muted(0, true);
+}
+
+static void check_preset_a_controls(void)
+{
+	CHECK_NEAR(master_mix_get_gain(), 0.80, 1e-5);
+	CHECK_NEAR(master_mix_get_monitor_gain(), 0.60, 1e-5);
+	CHECK(master_mix_get_muted());
+	CHECK(master_mix_get_limiter());
+	float limiter_threshold = 0.0f, limiter_release = 0.0f;
+	master_mix_get_limiter_params(&limiter_threshold, &limiter_release);
+	CHECK_NEAR(limiter_threshold, -3.0, 1e-5);
+	CHECK_NEAR(limiter_release, 150.0, 1e-5);
+	CHECK(master_mix_get_compressor());
+	float c_threshold = 0.0f, c_ratio = 0.0f, c_attack = 0.0f,
+	      c_release = 0.0f;
+	master_mix_get_compressor_params(&c_threshold, &c_ratio, &c_attack,
+					 &c_release);
+	CHECK_NEAR(c_threshold, -20.0, 1e-5);
+	CHECK_NEAR(c_ratio, 5.0, 1e-5);
+	CHECK_NEAR(c_attack, 15.0, 1e-5);
+	CHECK_NEAR(c_release, 300.0, 1e-5);
+	CHECK(master_mix_get_ducking());
+	int d_trigger = -1, d_target = -1;
+	float d_amount = 0.0f;
+	master_mix_get_ducking_params(&d_trigger, &d_target, &d_amount);
+	CHECK(d_trigger == 2);
+	CHECK(d_target == 4);
+	CHECK_NEAR(d_amount, 9.0, 1e-5);
+	CHECK_NEAR(master_mix_get_track_gain(2), 0.55, 1e-5);
+	CHECK(master_mix_get_track_muted(4));
+	CHECK(!master_mix_get_track_muted(0));
+}
+
+static void check_preset_b_controls(void)
+{
+	CHECK_NEAR(master_mix_get_gain(), 1.20, 1e-5);
+	CHECK_NEAR(master_mix_get_monitor_gain(), 1.0, 1e-5);
+	CHECK(!master_mix_get_muted());
+	CHECK(!master_mix_get_limiter());
+	float limiter_threshold = 0.0f, limiter_release = 0.0f;
+	master_mix_get_limiter_params(&limiter_threshold, &limiter_release);
+	CHECK_NEAR(limiter_threshold, -8.0, 1e-5);
+	CHECK_NEAR(limiter_release, 50.0, 1e-5);
+	CHECK(!master_mix_get_compressor());
+	CHECK(!master_mix_get_ducking());
+	CHECK_NEAR(master_mix_get_track_gain(2), 1.0, 1e-5);
+	CHECK(!master_mix_get_track_muted(4));
+	CHECK_NEAR(master_mix_get_track_gain(0), 0.25, 1e-5);
+	CHECK(master_mix_get_track_muted(0));
+}
+
+static void test_preset_apply_and_cursor(void)
+{
+	setup();
+
+	CHECK(master_mix_get_preset_count() == 0);
+	CHECK(master_mix_get_preset_index() == 0);
+	CHECK(!master_mix_apply_preset(0));
+	CHECK(!master_mix_delete_preset(0));
+
+	set_preset_a_state();
+	const unsigned before_save = master_mix_get_revision();
+	CHECK(master_mix_save_preset("Talk"));
+	CHECK(master_mix_get_preset_count() == 1);
+	CHECK(strcmp(master_mix_get_preset_name(0), "Talk") == 0);
+	CHECK(master_mix_get_preset_index() == 0);
+	CHECK(master_mix_get_revision() > before_save);
+
+	set_preset_b_state();
+	CHECK(master_mix_save_preset("Music"));
+	CHECK(master_mix_get_preset_count() == 2);
+	CHECK(strcmp(master_mix_get_preset_name(1), "Music") == 0);
+	/* Saving moves the cursor to the saved preset. */
+	CHECK(master_mix_get_preset_index() == 1);
+
+	const unsigned before_apply = master_mix_get_revision();
+	CHECK(master_mix_apply_preset(0));
+	CHECK(master_mix_get_preset_index() == 0);
+	CHECK(master_mix_get_revision() > before_apply);
+	check_preset_a_controls();
+
+	/* Hotkey stepping wraps in both directions and applies the state. */
+	master_mix_hotkey_step_preset(1);
+	CHECK(master_mix_get_preset_index() == 1);
+	check_preset_b_controls();
+	master_mix_hotkey_step_preset(1);
+	CHECK(master_mix_get_preset_index() == 0);
+	check_preset_a_controls();
+	master_mix_hotkey_step_preset(-1);
+	CHECK(master_mix_get_preset_index() == 1);
+	check_preset_b_controls();
+	CHECK(!master_mix_apply_preset(2));
+	CHECK(master_mix_get_preset_index() == 1);
+
+	/* Deleting an entry before the cursor moves the cursor down with it. */
+	CHECK(master_mix_delete_preset(0));
+	CHECK(master_mix_get_preset_count() == 1);
+	CHECK(strcmp(master_mix_get_preset_name(0), "Music") == 0);
+	CHECK(master_mix_get_preset_index() == 0);
+
+	/* Deleting the last entry resets the cursor and reports no preset. */
+	CHECK(master_mix_delete_preset(0));
+	CHECK(master_mix_get_preset_count() == 0);
+	CHECK(master_mix_get_preset_index() == 0);
+	CHECK(strcmp(master_mix_get_preset_name(0), "") == 0);
+	CHECK(!master_mix_delete_preset(0));
+
+	/* A name that cannot be stored changes neither count nor cursor. */
+	char long_name[MASTER_MIX_PRESET_NAME_MAX + 8];
+	memset(long_name, 'x', sizeof(long_name) - 1);
+	long_name[sizeof(long_name) - 1] = '\0';
+	CHECK(!master_mix_save_preset(long_name));
+	CHECK(master_mix_get_preset_count() == 0);
+	CHECK(master_mix_get_preset_index() == 0);
+
+	teardown();
+}
+
+static void test_trim_recall_on_preset_apply(void)
+{
+	setup();
+	struct obs_source *mic = obs_stub_add_source(
+		"audio_source", "Mic", "uuid-mic", "", 1, 0.8f,
+		OBS_SOURCE_AUDIO, true);
+	struct obs_source *music = obs_stub_add_source(
+		"audio_source", "Music", "uuid-music", "", 2, 0.4f,
+		OBS_SOURCE_AUDIO, true);
+	CHECK(mic != NULL);
+	CHECK(music != NULL);
+
+	/* Two presets with different master gains, saved while trim is off. */
+	master_mix_set_gain(1.0f);
+	CHECK(master_mix_save_preset("Loud"));
+	master_mix_set_gain(0.5f);
+	CHECK(master_mix_save_preset("Quiet"));
+	master_mix_set_gain(1.0f);
+	CHECK(!master_mix_get_trim_mode());
+
+	master_mix_set_trim_mode(true);
+	CHECK(master_mix_get_trim_mode());
+	/* Every routed source is tracked with its own volume as base volume
+	 * (the fader is at 100 %, so nothing changes yet). */
+	CHECK_NEAR(obs_stub_source_volume(mic), 0.8, 1e-4);
+	CHECK_NEAR(obs_stub_source_volume(music), 0.4, 1e-4);
+
+	/* Applying a preset in trim mode must move the sources with the
+	 * preset's master gain, not just bypass the bus. */
+	CHECK(master_mix_apply_preset(1)); /* Quiet = 0.5 */
+	CHECK_NEAR(master_mix_get_gain(), 0.5, 1e-5);
+	CHECK_NEAR(obs_stub_source_volume(mic), 0.4, 1e-4);
+	CHECK_NEAR(obs_stub_source_volume(music), 0.2, 1e-4);
+
+	CHECK(master_mix_apply_preset(0)); /* Loud = 1.0 */
+	CHECK_NEAR(obs_stub_source_volume(mic), 0.8, 1e-4);
+	CHECK_NEAR(obs_stub_source_volume(music), 0.4, 1e-4);
+
+	/* The hotkey path uses the same recall rule. */
+	master_mix_hotkey_step_preset(1); /* Loud(0) -> Quiet(1) */
+	CHECK(master_mix_get_preset_index() == 1);
+	CHECK_NEAR(master_mix_get_gain(), 0.5, 1e-5);
+	CHECK_NEAR(obs_stub_source_volume(mic), 0.4, 1e-4);
+	CHECK_NEAR(obs_stub_source_volume(music), 0.2, 1e-4);
+
+	/* Leaving trim mode restores the original faders. */
+	master_mix_set_trim_mode(false);
+	CHECK(!master_mix_get_trim_mode());
+	CHECK_NEAR(obs_stub_source_volume(mic), 0.8, 1e-4);
+	CHECK_NEAR(obs_stub_source_volume(music), 0.4, 1e-4);
+
+	teardown();
+}
+
+static void test_monitor_send_lifecycle_and_retry(void)
+{
+	setup();
+	obs_stub_add_endpoint("Device A", "devA");
+	obs_stub_add_endpoint("Device B", "devB");
+
+	struct master_mix_monitor_output configs[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      0);
+
+	/* Opening fails: the send is kept, retried, and the status names it. */
+	obs_stub_fail_output("devA", true);
+	const unsigned before_add = master_mix_get_revision();
+	CHECK(master_mix_add_monitor_output("devA", 2, 0.75f));
+	CHECK(master_mix_get_revision() > before_add);
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      1);
+	CHECK(strcmp(configs[0].device, "devA") == 0);
+	CHECK(configs[0].track == 2);
+	CHECK_NEAR(configs[0].gain, 0.75, 1e-5);
+	CHECK(status_is(MASTER_MIX_STATUS_ERROR,
+			MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED, "devA"));
+	CHECK(obs_stub_outputs_created() == 0);
+
+	/* Not due yet: no open attempt. */
+	struct master_mix_status status;
+	obs_stub_advance_time_ns(500000000ULL);
+	master_mix_device_tick();
+	CHECK(obs_stub_outputs_created() == 0);
+	CHECK(status_is(MASTER_MIX_STATUS_ERROR,
+			MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED, "devA"));
+
+	/* A retry that still fails does not bring a dismissed message back. */
+	master_mix_clear_status();
+	obs_stub_advance_time_ns(600000000ULL);
+	master_mix_device_tick();
+	CHECK(obs_stub_outputs_created() == 0);
+	CHECK(!master_mix_get_status(&status));
+
+	/* Device becomes available: the retry opens it and clears the error. */
+	obs_stub_fail_output("devA", false);
+	obs_stub_advance_time_ns(1000000000ULL);
+	master_mix_device_tick();
+	CHECK(obs_stub_outputs_created() == 1);
+	CHECK(!master_mix_get_status(&status));
+
+	/* Device stops working: warning, reopen once it is back. */
+	obs_stub_mark_output_lost("devA");
+	master_mix_device_tick();
+	CHECK(status_is(MASTER_MIX_STATUS_WARNING,
+			MASTER_MIX_STATUS_MESSAGE_DEVICE_LOST, "devA"));
+
+	obs_stub_fail_output("devA", true);
+	obs_stub_advance_time_ns(1000000000ULL);
+	master_mix_device_tick();
+	CHECK(status_is(MASTER_MIX_STATUS_ERROR,
+			MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED, "devA"));
+	CHECK(obs_stub_outputs_created() == 1);
+	master_mix_clear_status();
+	obs_stub_advance_time_ns(2000000000ULL);
+	master_mix_device_tick();
+	CHECK(!master_mix_get_status(&status));
+	CHECK(obs_stub_outputs_created() == 1);
+
+	obs_stub_fail_output("devA", false);
+	obs_stub_advance_time_ns(2000000000ULL);
+	master_mix_device_tick();
+	CHECK(!master_mix_get_status(&status));
+	CHECK(obs_stub_outputs_created() == 2);
+
+	/* Same device, new track/gain: update in place, no reopen. */
+	CHECK(master_mix_update_monitor_output(0, "devA", 3, 0.5f));
+	CHECK(obs_stub_outputs_created() == 2);
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      1);
+	CHECK(configs[0].track == 3);
+	CHECK_NEAR(configs[0].gain, 0.5, 1e-5);
+
+	/* New device reopens the slot. */
+	CHECK(master_mix_update_monitor_output(0, "devB", 3, 0.5f));
+	CHECK(obs_stub_outputs_created() == 3);
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      1);
+	CHECK(strcmp(configs[0].device, "devB") == 0);
+
+	/* Up to four sends, then add is refused. */
+	CHECK(master_mix_add_monitor_output("devA", 1, 1.0f));
+	CHECK(master_mix_add_monitor_output("devB", 0, 0.5f));
+	CHECK(master_mix_add_monitor_output("devA", 1, 1.0f));
+	CHECK(!master_mix_add_monitor_output("devB", 0, 0.5f));
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      4);
+
+	/* Removing shifts later sends down and frees a slot again. */
+	CHECK(!master_mix_update_monitor_output(4, "devA", 0, 1.0f));
+	CHECK(master_mix_remove_monitor_output(1));
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      3);
+	CHECK(strcmp(configs[1].device, "devB") == 0);
+	CHECK(configs[1].track == 0);
+	CHECK(strcmp(configs[2].device, "devA") == 0);
+	CHECK(configs[2].track == 1);
+	CHECK(!master_mix_remove_monitor_output(3));
+
+	CHECK(master_mix_remove_monitor_output(0));
+	CHECK(master_mix_remove_monitor_output(0));
+	CHECK(master_mix_remove_monitor_output(0));
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      0);
+	CHECK(master_mix_add_monitor_output("devA", 0, 1.0f));
+
+	teardown();
+}
+
+static void test_loop_detection_with_monitor_outputs(void)
+{
+	setup();
+	obs_stub_add_endpoint("Loop Device", "devLoop");
+	obs_stub_add_endpoint("Other Device", "devOther");
+	obs_stub_add_source("wasapi_output_capture", "Desktop Audio",
+			    "uuid-desktop", "devLoop", 1, 1.0f,
+			    OBS_SOURCE_AUDIO, true);
+
+	struct master_mix_monitor_loop loop;
+	CHECK(!master_mix_get_monitor_loop(&loop));
+
+	/* A monitor output on another device does not close the loop. */
+	CHECK(master_mix_add_monitor_output("devOther", 0, 1.0f));
+	master_mix_refresh_monitor_loop();
+	CHECK(!master_mix_get_monitor_loop(&loop));
+
+	/* A monitor output on the recorded device is the SEND path. */
+	CHECK(master_mix_add_monitor_output("devLoop", 1, 1.0f));
+	master_mix_refresh_monitor_loop();
+	CHECK(master_mix_get_monitor_loop(&loop));
+	CHECK(loop.paths == MASTER_MIX_LOOP_PATH_SEND);
+	CHECK(strcmp(loop.source, "Desktop Audio") == 0);
+	CHECK(strcmp(loop.device, "Loop Device") == 0);
+
+	CHECK(master_mix_remove_monitor_output(1));
+	master_mix_refresh_monitor_loop();
+	CHECK(!master_mix_get_monitor_loop(&loop));
+
+	/* Monitoring on the recorded device is the MONITORING path. */
+	master_mix_set_monitoring(true);
+	obs_stub_set_monitoring_device("devLoop");
+	master_mix_refresh_monitor_loop();
+	CHECK(master_mix_get_monitor_loop(&loop));
+	CHECK(loop.paths == MASTER_MIX_LOOP_PATH_MONITORING);
+
+	/* Plus the direct output device: both standard paths. */
+	master_mix_set_output_device("devLoop");
+	master_mix_refresh_monitor_loop();
+	CHECK(master_mix_get_monitor_loop(&loop));
+	CHECK(loop.paths == (MASTER_MIX_LOOP_PATH_MONITORING |
+			     MASTER_MIX_LOOP_PATH_OUTPUT));
+
+	/* Only the output device remains. */
+	master_mix_set_monitoring(false);
+	master_mix_refresh_monitor_loop();
+	CHECK(master_mix_get_monitor_loop(&loop));
+	CHECK(loop.paths == MASTER_MIX_LOOP_PATH_OUTPUT);
+
+	master_mix_set_output_device("");
+	master_mix_refresh_monitor_loop();
+	CHECK(!master_mix_get_monitor_loop(&loop));
+
+	/* With a send back on devLoop the loop returns. */
+	CHECK(master_mix_add_monitor_output("devLoop", 2, 0.8f));
+	master_mix_refresh_monitor_loop();
+	CHECK(master_mix_get_monitor_loop(&loop));
+	CHECK(loop.paths == MASTER_MIX_LOOP_PATH_SEND);
+
+	teardown();
+}
+
+static void set_roundtrip_top_level(void)
+{
+	master_mix_set_gain(0.61f);
+	master_mix_set_monitor_gain(0.55f);
+	master_mix_set_muted(false);
+	master_mix_set_limiter(true);
+	master_mix_set_limiter_params(-4.5f, 300.0f);
+	master_mix_set_compressor(true);
+	master_mix_set_compressor_params(-15.0f, 3.5f, 12.0f, 450.0f);
+	master_mix_set_ducking(true);
+	master_mix_set_ducking_params(1, 3, 7.5f);
+	const float gains[MASTER_MIX_MAX_TRACKS] = {0.11f, 0.22f, 0.33f,
+						    0.44f, 0.55f, 0.66f};
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		master_mix_set_track_gain(i, gains[i]);
+		master_mix_set_track_muted(i, i == 2 || i == 5);
+	}
+	master_mix_set_meter_mode(1);
+	master_mix_set_monitoring(true);
+	master_mix_set_output_device("devOut");
+	CHECK(master_mix_add_monitor_output("devA", 3, 0.6f));
+	CHECK(master_mix_add_monitor_output("devB", 5, 1.2f));
+}
+
+static void test_settings_roundtrip_new_fields(void)
+{
+	setup();
+	obs_stub_add_endpoint("Device A", "devA");
+	obs_stub_add_endpoint("Device B", "devB");
+	obs_stub_add_endpoint("Device Out", "devOut");
+
+	set_preset_a_state();
+	master_mix_set_meter_mode(2);
+	CHECK(master_mix_save_preset("A"));
+	set_preset_b_state();
+	master_mix_set_track_muted(0, true);
+	CHECK(master_mix_save_preset("B"));
+
+	set_roundtrip_top_level();
+	master_mix_save_settings();
+
+	/* The stored data contains the new fields before any reload. */
+	struct obs_data *saved = obs_stub_saved_data(kProfileDir);
+	CHECK(saved != NULL);
+	if (saved) {
+		CHECK_NEAR(obs_data_get_double(saved, "gain"), 0.61, 1e-4);
+		CHECK(obs_data_get_bool(saved, "limiter"));
+		CHECK_NEAR(obs_data_get_double(saved, "limiter_threshold_db"),
+			   -4.5, 1e-4);
+		CHECK_NEAR(obs_data_get_double(saved, "limiter_release_ms"),
+			   300.0, 1e-4);
+		CHECK(obs_data_get_bool(saved, "compressor"));
+		CHECK_NEAR(obs_data_get_double(saved, "compressor_threshold_db"),
+			   -15.0, 1e-4);
+		CHECK_NEAR(obs_data_get_double(saved, "compressor_ratio"),
+			   3.5, 1e-4);
+		CHECK_NEAR(obs_data_get_double(saved, "compressor_attack_ms"),
+			   12.0, 1e-4);
+		CHECK_NEAR(obs_data_get_double(saved, "compressor_release_ms"),
+			   450.0, 1e-4);
+		CHECK(obs_data_get_bool(saved, "ducking"));
+		CHECK(obs_data_get_int(saved, "duck_trigger_track") == 1);
+		CHECK(obs_data_get_int(saved, "duck_target_track") == 3);
+		CHECK_NEAR(obs_data_get_double(saved, "duck_amount_db"), 7.5,
+			   1e-4);
+		CHECK(obs_data_get_int(saved, "meter_mode") == 1);
+		CHECK(obs_data_get_bool(saved, "monitoring"));
+		CHECK(strcmp(obs_data_get_string(saved, "output_device"),
+			     "devOut") == 0);
+
+		obs_data_array_t *gains = obs_data_get_array(saved,
+							     "track_gain");
+		CHECK(obs_data_array_count(gains) == MASTER_MIX_PRESET_TRACKS);
+		if (gains) {
+			obs_data_t *item = obs_data_array_item(gains, 4);
+			CHECK_NEAR(obs_data_get_double(item, "v"), 0.55,
+				   1e-4);
+			obs_data_release(item);
+			obs_data_array_release(gains);
+		}
+		obs_data_array_t *muted = obs_data_get_array(saved,
+							      "track_muted");
+		CHECK(obs_data_array_count(muted) ==
+		      MASTER_MIX_PRESET_TRACKS);
+		if (muted) {
+			obs_data_t *item = obs_data_array_item(muted, 5);
+			CHECK(obs_data_get_bool(item, "v"));
+			obs_data_release(item);
+			obs_data_array_release(muted);
+		}
+		obs_data_array_t *presets = obs_data_get_array(saved,
+							       "presets");
+		CHECK(obs_data_array_count(presets) == 2);
+		if (presets) {
+			obs_data_t *item = obs_data_array_item(presets, 1);
+			CHECK(strcmp(obs_data_get_string(item, "name"),
+				     "B") == 0);
+			CHECK(obs_data_get_bool(item, "ducking") == false);
+			obs_data_release(item);
+			obs_data_array_release(presets);
+		}
+		obs_data_array_t *sends = obs_data_get_array(
+			saved, "monitor_outputs");
+		CHECK(obs_data_array_count(sends) == 2);
+		if (sends) {
+			obs_data_t *item = obs_data_array_item(sends, 1);
+			CHECK(strcmp(obs_data_get_string(item, "device"),
+				     "devB") == 0);
+			CHECK(obs_data_get_int(item, "track") == 5);
+			CHECK_NEAR(obs_data_get_double(item, "gain"), 1.2,
+				   1e-4);
+			obs_data_release(item);
+			obs_data_array_release(sends);
+		}
+	}
+
+	/* Reload into a fresh bus from the same stored settings. */
+	master_mix_shutdown();
+	master_mix_free_settings();
+	CHECK(obs_stub_live_outputs() == 0);
+	CHECK(master_mix_init());
+	master_mix_load_settings();
+
+	CHECK_NEAR(master_mix_get_gain(), 0.61, 1e-4);
+	CHECK_NEAR(master_mix_get_monitor_gain(), 0.55, 1e-4);
+	CHECK(!master_mix_get_muted());
+	CHECK(master_mix_get_limiter());
+	float threshold = 0.0f, release = 0.0f;
+	master_mix_get_limiter_params(&threshold, &release);
+	CHECK_NEAR(threshold, -4.5, 1e-4);
+	CHECK_NEAR(release, 300.0, 1e-4);
+	CHECK(master_mix_get_compressor());
+	float c_threshold = 0.0f, c_ratio = 0.0f, c_attack = 0.0f,
+	      c_release = 0.0f;
+	master_mix_get_compressor_params(&c_threshold, &c_ratio, &c_attack,
+					 &c_release);
+	CHECK_NEAR(c_threshold, -15.0, 1e-4);
+	CHECK_NEAR(c_ratio, 3.5, 1e-4);
+	CHECK_NEAR(c_attack, 12.0, 1e-4);
+	CHECK_NEAR(c_release, 450.0, 1e-4);
+	CHECK(master_mix_get_ducking());
+	int d_trigger = -1, d_target = -1;
+	float d_amount = 0.0f;
+	master_mix_get_ducking_params(&d_trigger, &d_target, &d_amount);
+	CHECK(d_trigger == 1);
+	CHECK(d_target == 3);
+	CHECK_NEAR(d_amount, 7.5, 1e-4);
+	const float expected_gains[MASTER_MIX_MAX_TRACKS] = {
+		0.11f, 0.22f, 0.33f, 0.44f, 0.55f, 0.66f};
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		CHECK_NEAR(master_mix_get_track_gain(i), expected_gains[i],
+			   1e-4);
+		CHECK(master_mix_get_track_muted(i) == (i == 2 || i == 5));
+	}
+	CHECK(master_mix_get_meter_mode() == 1);
+	CHECK(master_mix_get_monitoring());
+	CHECK(strcmp(master_mix_get_output_device(), "devOut") == 0);
+	CHECK(obs_stub_live_outputs() > 0);
+
+	struct master_mix_monitor_output configs[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      2);
+	CHECK(strcmp(configs[0].device, "devA") == 0);
+	CHECK(configs[0].track == 3);
+	CHECK_NEAR(configs[0].gain, 0.6, 1e-4);
+	CHECK(strcmp(configs[1].device, "devB") == 0);
+	CHECK(configs[1].track == 5);
+	CHECK_NEAR(configs[1].gain, 1.2, 1e-4);
+
+	CHECK(master_mix_get_preset_count() == 2);
+	CHECK(strcmp(master_mix_get_preset_name(0), "A") == 0);
+	CHECK(strcmp(master_mix_get_preset_name(1), "B") == 0);
+	CHECK(master_mix_get_preset_index() == 0);
+
+	/* Presets still carry their complete state after the reload. */
+	CHECK(master_mix_apply_preset(0));
+	check_preset_a_controls();
+	CHECK(master_mix_apply_preset(1));
+	check_preset_b_controls();
+	/* Presets do not overwrite meter mode or monitor outputs. */
+	CHECK(master_mix_get_meter_mode() == 1);
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      2);
+
+	/* Bad values in the saved file are clamped on load. */
+	saved = obs_stub_saved_data(kProfileDir);
+	CHECK(saved != NULL);
+	if (saved) {
+		obs_data_set_int(saved, "meter_mode", -5);
+		obs_data_array_t *presets = obs_data_get_array(
+			saved, "presets");
+		if (presets) {
+			obs_data_t *item = obs_data_array_item(presets, 0);
+			obs_data_set_double(item, "gain", 9.0);
+			obs_data_release(item);
+			obs_data_array_release(presets);
+		}
+		obs_data_array_t *sends = obs_data_get_array(
+			saved, "monitor_outputs");
+		if (sends) {
+			obs_data_t *item = obs_data_array_item(sends, 0);
+			obs_data_set_int(item, "track", 99);
+			obs_data_set_double(item, "gain", 9.0);
+			obs_data_release(item);
+			obs_data_array_release(sends);
+		}
+	}
+
+	master_mix_shutdown();
+	master_mix_free_settings();
+	CHECK(obs_stub_live_outputs() == 0);
+	CHECK(master_mix_init());
+	master_mix_load_settings();
+	CHECK(master_mix_get_meter_mode() == 0);
+	CHECK(master_mix_get_monitor_outputs(configs,
+					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
+	      2);
+	CHECK(configs[0].track == MASTER_MIX_MAX_TRACKS - 1);
+	CHECK_NEAR(configs[0].gain, 1.5, 1e-4);
+	CHECK(master_mix_apply_preset(0));
+	CHECK_NEAR(master_mix_get_gain(), 1.5, 1e-4);
+
+	teardown();
+}
+
+int main(void)
+{
+	test_preset_apply_and_cursor();
+	test_trim_recall_on_preset_apply();
+	test_monitor_send_lifecycle_and_retry();
+	test_loop_detection_with_monitor_outputs();
+	test_settings_roundtrip_new_fields();
+
+	if (g_failures) {
+		fprintf(stderr, "%d of %d checks failed\n", g_failures,
+			g_checks);
+		return 1;
+	}
+	printf("integration: %d checks passed\n", g_checks);
+	return 0;
+}
