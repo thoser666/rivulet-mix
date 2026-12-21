@@ -43,7 +43,8 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 
 ```
 6 raw mix callbacks (tracks 1-6, 48 kHz float)
-  -> per-track capture buffers          -> track faders/mute -> track meters
+  -> per-track capture buffers
+  -> track faders/mute                  -> track meters (post fader, target post duck)
   -> auto-ducking (trigger track -> target track)
   -> sum                                -> pre-fader peak -> clipping indicator
   -> master gain / mute

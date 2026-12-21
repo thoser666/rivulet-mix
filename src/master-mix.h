@@ -208,11 +208,12 @@ float master_mix_get_gain(void);
 void master_mix_set_muted(bool muted);
 bool master_mix_get_muted(void);
 
-/** Master limiter: keeps the post-fader bus at -1 dBFS with an instantaneous
- *  attack and a 100 ms release instead of letting it hard-clip. It acts on
- *  what the plugin outputs (monitoring and the direct device output) and on
- *  the master meter; it cannot change the stream/record level, which OBS
- *  mixes itself (see "Trim All Sources"). Off by default. */
+/** Master limiter: keeps the post-fader bus at its threshold (default -1 dBFS,
+ *  adjustable -20..0 dBFS) with an instantaneous attack and an adjustable
+ *  release (default 100 ms, 10..1000 ms) instead of letting it hard-clip. It
+ *  acts on what the plugin outputs (monitoring and the direct device output)
+ *  and on the master meter; it cannot change the stream/record level, which
+ *  OBS mixes itself (see "Trim All Sources"). Off by default. */
 void master_mix_set_limiter(bool enabled);
 bool master_mix_get_limiter(void);
 
@@ -263,10 +264,14 @@ bool master_mix_update_monitor_output(size_t index, const char *device_id,
 				      int track, float gain);
 bool master_mix_remove_monitor_output(size_t index);
 
-/** Mixer presets: save the current control state under a name, apply it
- *  again, or step through the saved presets (hotkeys). */
+/** Mixer presets: save the current mixer control state (master and monitor
+ *  gain, mute, limiter, compressor, ducking, track faders/mute) under a name,
+ *  apply it again, or step through the saved presets (hotkeys). Presets do
+ *  not store monitor outputs, meter mode, monitoring or the output device. */
 size_t master_mix_get_preset_count(void);
 const char *master_mix_get_preset_name(size_t index);
+/** Index of the preset that was applied or saved last (0 when none). */
+int master_mix_get_preset_index(void);
 bool master_mix_save_preset(const char *name);
 bool master_mix_delete_preset(size_t index);
 bool master_mix_apply_preset(size_t index);
@@ -319,7 +324,7 @@ bool master_mix_output_device_pending(void);
 
 /** One step of the device housekeeping: retry a selection that waits for its
  *  device or whose open failed, and notice a device that stopped working while
- *  it was in use. Called from the module's own timer on the UI thread - not
+ *  it was in use (including the per-track monitor outputs). Called from the module's own timer on the UI thread - not
  *  from the dock's meter refresh, which only runs while the dock exists and
  *  therefore used to keep a closed dock from retrying anything. Must not be
  *  called before master_mix_init() (no-op after master_mix_shutdown()). */
@@ -379,17 +384,21 @@ void master_mix_clear_status(void);
 bool master_mix_get_status(struct master_mix_status *out);
 
 /**
- * Persists the master fader (gain), monitor volume, mute, limiter, monitoring,
- * output device and the "Trim All Sources" journal (the pre-trim volume of
- * every trimmed source) to the current OBS profile as a JSON file
- * ("<profile-path>/master-audio-mix.json"). Call from the UI thread.
+ * Persists the master fader (gain), monitor volume, mute, limiter (with its
+ * parameters), compressor, ducking, track faders/mute, meter mode, presets,
+ * monitor outputs, monitoring, output device and the "Trim All Sources"
+ * journal (the pre-trim volume of every trimmed source) to the current OBS
+ * profile as a JSON file ("<profile-path>/master-audio-mix.json"). Call from
+ * the UI thread.
  */
 void master_mix_save_settings(void);
 
 /**
- * Restores gain, monitor volume, mute, limiter, monitoring and output device
- * from the current OBS profile. Missing values keep their defaults (gain 1.0,
- * monitor volume 1.0, unmuted, limiter off, monitoring off, no device). On the first call of a session it also
+ * Restores the controls saved by master_mix_save_settings() (gain, monitor
+ * volume, mute, limiter, compressor, ducking, track faders/mute, meter mode,
+ * presets, monitor outputs, monitoring and output device) from the current
+ * OBS profile. Missing values keep their defaults (gain 1.0, monitor volume
+ * 1.0, unmuted, limiter off, monitoring off, no device). On the first call of a session it also
  * repairs source volumes that a previous session left trimmed and resumes
  * trim mode when the whole journal was applied. A later call is a profile
  * switch: a trim that is still live is undone first, so one profile's base

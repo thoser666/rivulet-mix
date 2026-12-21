@@ -34,6 +34,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -396,7 +397,12 @@ void MasterMixDock::rebuildPresetCombo()
 	} else {
 		m_presetCombo->setEnabled(true);
 		m_presetDeleteButton->setEnabled(true);
-		m_presetCombo->setCurrentIndex(0);
+		int current = master_mix_get_preset_index();
+		if (current < 0)
+			current = 0;
+		if (current >= (int)count)
+			current = (int)count - 1;
+		m_presetCombo->setCurrentIndex(current);
 	}
 }
 
@@ -404,7 +410,13 @@ void MasterMixDock::rebuildSendRows()
 {
 	for (int i = 0; i < m_sendRowCount; i++) {
 		if (m_sendRows[i].widget) {
-			delete m_sendRows[i].widget;
+			/* The rebuild can run from a button of one of these rows
+			 * (the remove button), so the widget must not be deleted
+			 * while it is still emitting its signal. */
+			QWidget *old = m_sendRows[i].widget;
+			m_sendRowsLayout->removeWidget(old);
+			old->hide();
+			old->deleteLater();
 			m_sendRows[i] = SendRow();
 		}
 	}
@@ -998,6 +1010,13 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		if (master_mix_save_preset(name.trimmed().toUtf8().constData())) {
 			rebuildPresetCombo();
 			scheduleSave();
+		} else {
+			QMessageBox::warning(
+				this,
+				QString::fromUtf8(obs_module_text(
+					"MasterAudioMix.PresetSaveTitle")),
+				QString::fromUtf8(obs_module_text(
+					"MasterAudioMix.PresetSaveFailed")));
 		}
 	});
 	connect(m_presetDeleteButton, &QPushButton::clicked, this, [this]() {
@@ -1471,6 +1490,8 @@ void MasterMixDock::refreshMonitorLoopWarning()
 			key = "MasterAudioMix.MonitorLoopWarningBoth";
 		else if (loop.paths & MASTER_MIX_LOOP_PATH_OUTPUT)
 			key = "MasterAudioMix.MonitorLoopWarningOutput";
+		else if (loop.paths & MASTER_MIX_LOOP_PATH_SEND)
+			key = "MasterAudioMix.MonitorLoopWarningSend";
 		QString device = QString::fromUtf8(loop.device);
 		/* Unresolved "default" is a placeholder, not a device name. */
 		if (device.compare(QStringLiteral("default"),
@@ -1585,6 +1606,10 @@ void MasterMixDock::refreshControls()
 
 void MasterMixDock::scheduleSave()
 {
+	/* Every call follows a change the dock itself made: consume the core's
+	 * revision here so the 30 Hz refresh does not mistake it for an external
+	 * change (hotkey, profile) and rebuild controls the user is editing. */
+	m_revision = master_mix_get_revision();
 	/* Defensive only: the constructor blocks signals, so no handler runs
 	 * before m_saveTimer exists. Kept so that a future early call cannot
 	 * reach a null timer. */

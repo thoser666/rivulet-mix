@@ -138,6 +138,7 @@ struct master_mix {
 	} send_slots[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	float *send_buffers[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	bool send_retry[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	bool send_failure_reported[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	uint64_t send_checked[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 
 	/* Mixer presets and the control-change counter the dock polls. */
@@ -1086,6 +1087,13 @@ static const char *loop_paths_text(unsigned paths)
 		return "monitoring and the output device";
 	if (paths & MASTER_MIX_LOOP_PATH_MONITORING)
 		return "monitoring";
+	if ((paths & MASTER_MIX_LOOP_PATH_OUTPUT) &&
+	    (paths & MASTER_MIX_LOOP_PATH_SEND))
+		return "the output device and a monitor output";
+	if (paths & MASTER_MIX_LOOP_PATH_OUTPUT)
+		return "the output device";
+	if (paths & MASTER_MIX_LOOP_PATH_SEND)
+		return "a monitor output";
 	return "the output device";
 }
 
@@ -1177,9 +1185,11 @@ static bool find_monitor_loop_source(void *data, obs_source_t *source)
 		device, scan->monitor_id, scan->output_id, default_id);
 	/* A per-track monitor output on the same device is the same loop. */
 	for (size_t i = 0; i < scan->extra_count && !paths; i++) {
-		if (scan->extra_ids[i] && *scan->extra_ids[i])
-			paths |= master_mix_device_loop_paths(
-				device, "", scan->extra_ids[i], default_id);
+		if (scan->extra_ids[i] && *scan->extra_ids[i] &&
+		    (master_mix_device_loop_paths(device, "", scan->extra_ids[i],
+					  default_id) &
+			     MASTER_MIX_LOOP_PATH_OUTPUT))
+			paths |= MASTER_MIX_LOOP_PATH_SEND;
 	}
 	if (paths) {
 		const char *name = obs_source_get_name(source);
@@ -1677,7 +1687,11 @@ void master_mix_set_compressor(bool enabled)
 
 bool master_mix_get_compressor(void)
 {
-	return g_mix.compressor_enabled;
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool enabled = mix->compressor_enabled;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return enabled;
 }
 
 void master_mix_set_compressor_params(float threshold_db, float ratio,
@@ -1731,7 +1745,11 @@ void master_mix_set_ducking(bool enabled)
 
 bool master_mix_get_ducking(void)
 {
-	return g_mix.ducking_enabled;
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool enabled = mix->ducking_enabled;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return enabled;
 }
 
 void master_mix_set_ducking_params(int trigger_track, int target_track,
@@ -1788,7 +1806,11 @@ void master_mix_set_meter_mode(int mode)
 
 int master_mix_get_meter_mode(void)
 {
-	return g_mix.meter_mode;
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const int mode = mix->meter_mode;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return mode;
 }
 
 unsigned master_mix_get_revision(void)
@@ -1859,14 +1881,35 @@ static void state_to_mix_locked(struct master_mix *mix,
 
 size_t master_mix_get_preset_count(void)
 {
-	return g_mix.presets.count;
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const size_t count = mix->presets.count;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return count;
 }
 
 const char *master_mix_get_preset_name(size_t index)
 {
-	if (index >= g_mix.presets.count)
-		return "";
-	return g_mix.presets.items[index].name;
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const char *name = index < mix->presets.count
+				   ? mix->presets.items[index].name
+				   : "";
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return name;
+}
+
+int master_mix_get_preset_index(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	int index = mix->preset_cursor;
+	if (index < 0)
+		index = 0;
+	if (mix->presets.count > 0 && index >= (int)mix->presets.count)
+		index = (int)mix->presets.count - 1;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return index;
 }
 
 bool master_mix_save_preset(const char *name)
@@ -1894,6 +1937,8 @@ bool master_mix_delete_preset(size_t index)
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	const bool ok = master_mix_presets_remove(&mix->presets, index);
 	if (ok) {
+		if ((int)index < mix->preset_cursor)
+			mix->preset_cursor--;
 		if (mix->preset_cursor >= (int)mix->presets.count)
 			mix->preset_cursor = mix->presets.count
 						   ? (int)mix->presets.count - 1
@@ -1917,6 +1962,10 @@ bool master_mix_apply_preset(size_t index)
 	state_to_mix_locked(mix, &mix->presets.items[index].state);
 	mix->preset_cursor = (int)index;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
+	if (mix->trim_mode) {
+		trim_apply_all(mix);
+		trim_sync_sources(mix);
+	}
 	return true;
 }
 
@@ -1947,6 +1996,10 @@ void master_mix_hotkey_step_preset(int direction)
 		mix->preset_cursor = index;
 	}
 	pthread_mutex_unlock(&mix->ctrl_mutex);
+	if (mix->trim_mode) {
+		trim_apply_all(mix);
+		trim_sync_sources(mix);
+	}
 }
 
 void master_mix_set_monitoring(bool enabled)
@@ -2064,6 +2117,18 @@ static void send_slot_install(struct master_mix *mix, size_t index,
 	output_retire(mix, previous);
 }
 
+/* True when no output (main or send) is waiting for its device or retrying. */
+static bool send_outputs_healthy(const struct master_mix *mix)
+{
+	if (mix->output_device_pending || mix->output_device_open_retry)
+		return false;
+	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
+		if (mix->send_retry[i])
+			return false;
+	}
+	return true;
+}
+
 /* Opens one output per configured send. Called from the UI thread after any
  * change to the send list (add, update, remove, profile load). */
 static void send_slots_rebuild(struct master_mix *mix)
@@ -2084,32 +2149,40 @@ static void send_slots_rebuild(struct master_mix *mix)
 					      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
 					      device, NULL, 0);
 				mix->send_retry[i] = true;
+				mix->send_failure_reported[i] = true;
 				mix->send_checked[i] = os_gettime_ns();
 			} else {
 				mix->send_retry[i] = false;
+				mix->send_failure_reported[i] = false;
 			}
 		} else {
 			mix->send_retry[i] = false;
+			mix->send_failure_reported[i] = false;
 		}
 		send_slot_install(mix, i, output,
 				  used ? mix->monitor_outputs[i].track : 0,
 				  used ? mix->monitor_outputs[i].gain : 1.0f);
 	}
+	if (send_outputs_healthy(mix))
+		status_clear_topic(STATUS_TOPIC_DEVICE);
+	pthread_mutex_lock(&mix->ctrl_mutex);
 	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
 }
 
 size_t master_mix_get_monitor_outputs(struct master_mix_monitor_output *out,
 				      size_t max)
 {
 	struct master_mix *mix = &g_mix;
-	if (!out || max == 0)
-		return mix->monitor_output_count;
-	const size_t count = mix->monitor_output_count < max
-				     ? mix->monitor_output_count
-				     : max;
-	for (size_t i = 0; i < count; i++)
-		out[i] = mix->monitor_outputs[i];
-	return count;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const size_t total = mix->monitor_output_count;
+	if (out && max > 0) {
+		const size_t count = total < max ? total : max;
+		for (size_t i = 0; i < count; i++)
+			out[i] = mix->monitor_outputs[i];
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return total;
 }
 
 bool master_mix_add_monitor_output(const char *device_id, int track,
@@ -2596,7 +2669,12 @@ void master_mix_device_tick(void)
 					  mix->monitor_outputs[i].track,
 					  mix->monitor_outputs[i].gain);
 			mix->send_retry[i] = true;
+			mix->send_failure_reported[i] = false;
 			mix->send_checked[i] = send_now;
+			report_status(MASTER_MIX_STATUS_WARNING,
+				      STATUS_TOPIC_DEVICE,
+				      MASTER_MIX_STATUS_MESSAGE_DEVICE_LOST, device,
+				      NULL, 0);
 			slot = NULL;
 		}
 		if (!slot && mix->send_retry[i] &&
@@ -2611,6 +2689,19 @@ void master_mix_device_tick(void)
 						  mix->monitor_outputs[i].track,
 						  mix->monitor_outputs[i].gain);
 				mix->send_retry[i] = false;
+				mix->send_failure_reported[i] = false;
+				blog(LOG_INFO,
+				     "[Master Audio Mix] monitor output '%s' "
+				     "opened",
+				     device);
+				if (send_outputs_healthy(mix))
+					status_clear_topic(STATUS_TOPIC_DEVICE);
+			} else if (!mix->send_failure_reported[i]) {
+				report_status(MASTER_MIX_STATUS_ERROR,
+					      STATUS_TOPIC_DEVICE,
+					      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
+					      device, NULL, 0);
+				mix->send_failure_reported[i] = true;
 			}
 		}
 	}
@@ -2950,24 +3041,36 @@ void master_mix_load_settings(void)
 	mix->meter_mode = meter_mode;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
-	/* Presets of this profile. */
-	pthread_mutex_lock(&mix->ctrl_mutex);
-	master_mix_presets_init(&mix->presets);
+	/* Presets of this profile. Parsing OBS data can allocate and takes time,
+	 * so it happens before ctrl_mutex is taken; the audio thread must not
+	 * wait for profile parsing. */
+	struct master_mix_preset loaded_presets[MASTER_MIX_MAX_PRESETS];
+	size_t loaded_preset_count = 0;
 	obs_data_array_t *preset_array =
 		obs_data_get_array(data, "presets");
 	if (preset_array) {
 		const size_t n = obs_data_array_count(preset_array);
-		for (size_t i = 0; i < n; i++) {
+		for (size_t i = 0;
+		     i < n && loaded_preset_count < MASTER_MIX_MAX_PRESETS;
+		     i++) {
 			obs_data_t *item = obs_data_array_item(preset_array, i);
+			struct master_mix_preset *preset =
+				&loaded_presets[loaded_preset_count];
+			memset(preset, 0, sizeof(*preset));
 			const char *name = obs_data_get_string(item, "name");
-			struct master_mix_state preset_state;
-			state_read_from_obs_data(item, &preset_state);
-			master_mix_presets_add(&mix->presets, name,
-					       &preset_state);
+			snprintf(preset->name, sizeof(preset->name), "%s",
+				 name ? name : "");
+			state_read_from_obs_data(item, &preset->state);
+			loaded_preset_count++;
 			obs_data_release(item);
 		}
 		obs_data_array_release(preset_array);
 	}
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	master_mix_presets_init(&mix->presets);
+	for (size_t i = 0; i < loaded_preset_count; i++)
+		master_mix_presets_add(&mix->presets, loaded_presets[i].name,
+				       &loaded_presets[i].state);
 	mix->preset_cursor = 0;
 	mix->revision++;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
@@ -2976,18 +3079,20 @@ void master_mix_load_settings(void)
 	 * read here and the devices opened by send_slots_rebuild on this UI
 	 * thread; outputs of the profile we left are retired to the audio
 	 * thread. */
-	mix->monitor_output_count = 0;
+	struct master_mix_monitor_output
+		loaded_sends[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	size_t loaded_send_count = 0;
 	obs_data_array_t *send_array =
 		obs_data_get_array(data, "monitor_outputs");
 	if (send_array) {
 		const size_t n = obs_data_array_count(send_array);
 		for (size_t i = 0; i < n &&
-				    mix->monitor_output_count <
+				    loaded_send_count <
 					    MASTER_MIX_MAX_MONITOR_OUTPUTS;
 		     i++) {
 			obs_data_t *item = obs_data_array_item(send_array, i);
 			struct master_mix_monitor_output *cfg =
-				&mix->monitor_outputs[mix->monitor_output_count];
+				&loaded_sends[loaded_send_count];
 			memset(cfg, 0, sizeof(*cfg));
 			snprintf(cfg->device, sizeof(cfg->device), "%s",
 				 obs_data_get_string(item, "device"));
@@ -2998,11 +3103,17 @@ void master_mix_load_settings(void)
 				cfg->track = MASTER_MIX_MAX_TRACKS - 1;
 			cfg->gain = master_mix_track_gain_clamp(
 				(float)obs_data_get_double(item, "gain"));
-			mix->monitor_output_count++;
+			loaded_send_count++;
 			obs_data_release(item);
 		}
 		obs_data_array_release(send_array);
 	}
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->monitor_output_count = loaded_send_count;
+	if (loaded_send_count > 0)
+		memcpy(mix->monitor_outputs, loaded_sends,
+		       loaded_send_count * sizeof(loaded_sends[0]));
+	pthread_mutex_unlock(&mix->ctrl_mutex);
 	send_slots_rebuild(mix);
 
 	/* A persisted device can be gone by the time the profile is loaded.

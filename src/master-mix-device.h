@@ -135,6 +135,8 @@ enum master_mix_loop_path {
 	MASTER_MIX_LOOP_PATH_MONITORING = 1 << 0,
 	/** The direct output device plays the bus on the device. */
 	MASTER_MIX_LOOP_PATH_OUTPUT = 1 << 1,
+	/** A per-track monitor output plays on the device. */
+	MASTER_MIX_LOOP_PATH_SEND = 1 << 2,
 };
 
 /**
