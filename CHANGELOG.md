@@ -100,6 +100,17 @@
 
 ### Fixed
 
+- **The percent label under the master fader could be stale.** Recalling a
+  preset, stepping presets by hotkey or starting OBS with a saved gain moved
+  the fader but left the label at the value from before - 100 % while the fader
+  was at 80 %, for example. The label now follows the fader whenever the
+  controls are re-read (preset recall, hotkey, restart, profile switch). Found
+  in the Windows hand pass for 1.1.1.
+- **The preset combo forgot the selected preset on restart.** The selected
+  preset index is now saved with the profile (`preset_index` in
+  `master-audio-mix.json`) and restored on load, so the combo shows the preset
+  the controls came from instead of the first one. Found in the Windows hand
+  pass for 1.1.1.
 - **`echo-scan` reported `FAIL` for ordinary music and for loud drums.** The
   threshold was 0.30 with a 2 ms lag floor, where 40 passages of a 119 minute
   music recording peaked at 0.10 to 0.70 on their own, and a kick drum
@@ -153,15 +164,9 @@
 
 ### Known issues
 
-Found in the Windows hand pass for 1.1.1 (`docs/hand-pass/1.1.1.md`); all three
-are cosmetic and do not change what is applied or saved.
+Found in the Windows hand pass for 1.1.1 (`docs/hand-pass/1.1.1.md`); cosmetic
+and it does not change what is applied or saved.
 
-- **The percent label under the master fader can be stale.** After recalling a
-  preset and after an OBS restart it keeps the value from before - 100 % while
-  the fader is at 80 %, for example. The fader and the saved gain are right.
-- **The preset combo after a restart.** It shows the first preset although the
-  restored state belongs to another one; the name of the selected preset is not
-  saved.
 - **Clipping indicator with Limiter or Compressor on.** It shows the mix before
   the master fader and the effects (above 0 dBFS) and therefore also lights
   while the limiter or compressor hold the output below 0 dBFS. Reset Peak

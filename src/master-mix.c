@@ -2905,6 +2905,7 @@ void master_mix_save_settings(void)
 	struct master_mix_state state;
 	state_from_mix_locked(mix, &state);
 	const int meter_mode = mix->meter_mode;
+	const int preset_index = mix->preset_cursor;
 	struct master_mix_presets presets = mix->presets;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
@@ -2925,6 +2926,9 @@ void master_mix_save_settings(void)
 	}
 	obs_data_set_array(data, "presets", preset_array);
 	obs_data_array_release(preset_array);
+	/* Which preset the controls were taken from or saved as, so the dock
+	 * shows it in the combo again after a restart. */
+	obs_data_set_int(data, "preset_index", preset_index);
 
 	/* Extra per-track monitor outputs. */
 	obs_data_array_t *send_array = obs_data_array_create();
@@ -2991,6 +2995,7 @@ void master_mix_load_settings(void)
 	obs_data_set_int(data, "meter_mode", 0);
 	obs_data_set_bool(data, "monitoring", false);
 	obs_data_set_string(data, "output_device", "");
+	obs_data_set_int(data, "preset_index", 0);
 
 	obs_data_t *saved = obs_data_create_from_json_file_safe(file, "bak");
 	if (saved) {
@@ -3012,6 +3017,8 @@ void master_mix_load_settings(void)
 		meter_mode = 0;
 	if (meter_mode > 2)
 		meter_mode = 2;
+	const int saved_preset_index =
+		(int)obs_data_get_int(data, "preset_index");
 
 	/* The first load of a session is the one that repairs what a session
 	 * which ended while trimming left in the scene collection; every later
@@ -3077,7 +3084,12 @@ void master_mix_load_settings(void)
 	for (size_t i = 0; i < loaded_preset_count; i++)
 		master_mix_presets_add(&mix->presets, loaded_presets[i].name,
 				       &loaded_presets[i].state);
-	mix->preset_cursor = 0;
+	/* The preset the profile was left on, so the dock shows it again; an
+	 * index without a preset behind it falls back to the first one. */
+	int preset_index = saved_preset_index;
+	if (preset_index < 0 || preset_index >= (int)mix->presets.count)
+		preset_index = 0;
+	mix->preset_cursor = preset_index;
 	mix->revision++;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 

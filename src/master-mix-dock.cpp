@@ -359,6 +359,17 @@ static void setMonitorVolumeValue(QSlider *slider, QLabel *label, int percent)
 	label->setText(QStringLiteral("%1%").arg(percent));
 }
 
+/* Sets the master fader and its value label without running the handler.
+ * Used for the initial state, after a preset recall and after a profile
+ * switch, where the core already holds the value and the handler would only
+ * queue a save. */
+static void setMasterGainValue(QSlider *slider, QLabel *label, int percent)
+{
+	const QSignalBlocker block(slider);
+	slider->setValue(percent);
+	label->setText(QStringLiteral("%1%").arg(percent));
+}
+
 /* Fills a send row's device combo: Off, Default, every endpoint, plus a
  * stored selection that is not connected right now. */
 static void fillSendDeviceCombo(QComboBox *combo, const QString &selected)
@@ -1067,7 +1078,6 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	 * and this block executes before m_saveTimer exists. Blocked, so no
 	 * handler can observe a half-constructed dock. */
 	{
-		const QSignalBlocker blockFader(m_fader);
 		const QSignalBlocker blockMute(m_muteButton);
 		const QSignalBlocker blockMonitor(m_monitorButton);
 		const QSignalBlocker blockTrim(m_trimCheck);
@@ -1085,7 +1095,8 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		const QSignalBlocker blockDuckAmount(m_duckAmount);
 		const QSignalBlocker blockMeterMode(m_meterModeCombo);
 
-		m_fader->setValue(
+		setMasterGainValue(
+			m_fader, m_valueLabel,
 			(int)std::lround(master_mix_get_gain() * 100.0f));
 		setMonitorVolumeValue(
 			m_monitorSlider, m_monitorValueLabel,
@@ -1522,7 +1533,6 @@ void MasterMixDock::refreshMonitorLoopWarning()
  * correct. */
 void MasterMixDock::refreshControls()
 {
-	const QSignalBlocker blockFader(m_fader);
 	const QSignalBlocker blockMute(m_muteButton);
 	const QSignalBlocker blockTrim(m_trimCheck);
 	const QSignalBlocker blockLimiter(m_limiterCheck);
@@ -1539,7 +1549,8 @@ void MasterMixDock::refreshControls()
 	const QSignalBlocker blockDuckAmount(m_duckAmount);
 	const QSignalBlocker blockMeterMode(m_meterModeCombo);
 
-	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
+	setMasterGainValue(m_fader, m_valueLabel,
+			   (int)std::lround(master_mix_get_gain() * 100.0f));
 	setMonitorVolumeValue(m_monitorSlider, m_monitorValueLabel,
 			      (int)std::lround(master_mix_get_monitor_gain() *
 					       100.0f));

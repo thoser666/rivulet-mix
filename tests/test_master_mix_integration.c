@@ -570,6 +570,8 @@ static void test_settings_roundtrip_new_fields(void)
 		CHECK(obs_data_get_bool(saved, "monitoring"));
 		CHECK(strcmp(obs_data_get_string(saved, "output_device"),
 			     "devOut") == 0);
+		/* Preset B was saved last, so the cursor points at it. */
+		CHECK(obs_data_get_int(saved, "preset_index") == 1);
 
 		obs_data_array_t *gains = obs_data_get_array(saved,
 							     "track_gain");
@@ -674,7 +676,8 @@ static void test_settings_roundtrip_new_fields(void)
 	CHECK(master_mix_get_preset_count() == 2);
 	CHECK(strcmp(master_mix_get_preset_name(0), "A") == 0);
 	CHECK(strcmp(master_mix_get_preset_name(1), "B") == 0);
-	CHECK(master_mix_get_preset_index() == 0);
+	/* The selected preset comes back with the profile. */
+	CHECK(master_mix_get_preset_index() == 1);
 
 	/* Presets still carry their complete state after the reload. */
 	CHECK(master_mix_apply_preset(0));
@@ -692,6 +695,7 @@ static void test_settings_roundtrip_new_fields(void)
 	CHECK(saved != NULL);
 	if (saved) {
 		obs_data_set_int(saved, "meter_mode", -5);
+		obs_data_set_int(saved, "preset_index", 99);
 		obs_data_array_t *presets = obs_data_get_array(
 			saved, "presets");
 		if (presets) {
@@ -717,6 +721,8 @@ static void test_settings_roundtrip_new_fields(void)
 	CHECK(master_mix_init());
 	master_mix_load_settings();
 	CHECK(master_mix_get_meter_mode() == 0);
+	/* A preset index without a preset behind it falls back to the first. */
+	CHECK(master_mix_get_preset_index() == 0);
 	CHECK(master_mix_get_monitor_outputs(configs,
 					     MASTER_MIX_MAX_MONITOR_OUTPUTS) ==
 	      2);

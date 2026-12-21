@@ -270,7 +270,8 @@ bool master_mix_remove_monitor_output(size_t index);
  *  not store monitor outputs, meter mode, monitoring or the output device. */
 size_t master_mix_get_preset_count(void);
 const char *master_mix_get_preset_name(size_t index);
-/** Index of the preset that was applied or saved last (0 when none). */
+/** Index of the preset that was applied or saved last (0 when none). Saved
+ *  with the profile and restored on load, so the dock can show it again. */
 int master_mix_get_preset_index(void);
 bool master_mix_save_preset(const char *name);
 bool master_mix_delete_preset(size_t index);
