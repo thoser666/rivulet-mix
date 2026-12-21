@@ -20,10 +20,15 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 
 | File | Job |
 | --- | --- |
-| `src/plugin-main.c` | module load: registers the source, initialises the bus, hooks the frontend events, starts the device timer |
+| `src/plugin-main.c` | module load: registers the source, initialises the bus, hooks the frontend events, starts the device timer, registers the hotkeys |
 | `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, limiter, meters, monitoring source, per-profile settings, trim journal, status line, device retry, monitoring loop check |
 | `src/master-mix-source.c` | the private `master_audio_mix_source` that carries the bus into OBS' monitoring |
 | `src/master-mix-dsp.c` | mixdown, gain and clamp, peak hold, the limiter - no OBS types |
+| `src/master-mix-track.c` | per-track fader and mute on the captured track buffers, post-gain peaks |
+| `src/master-mix-compress.c` | stereo-linked feed-forward master compressor (threshold, ratio, attack, release) |
+| `src/master-mix-duck.c` | auto-ducking envelope: trigger track peak lowers the target track |
+| `src/master-mix-loudness.c` | RMS, K-weighted momentary/short-term LUFS and 4x inter-sample peak estimate, streaming warning flags |
+| `src/master-mix-preset.c` | mixer state defaults, sanitizing and the preset store behind the dock and hotkeys |
 | `src/master-mix-ts.h` | the timestamp arithmetic that feeds the bus back into OBS, including the 40 ms lead |
 | `src/master-mix-cycle.c` | which audio cycle a block belongs to |
 | `src/master-mix-trim.c` | *Trim All Sources*: which source had which volume, and the journal that repairs them after a crash |
@@ -38,12 +43,16 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 
 ```
 6 raw mix callbacks (tracks 1-6, 48 kHz float)
-  -> per-track capture buffers          -> track meters
+  -> per-track capture buffers
+  -> track faders/mute                  -> track meters (post fader, target post duck)
+  -> auto-ducking (trigger track -> target track)
   -> sum                                -> pre-fader peak -> clipping indicator
   -> master gain / mute
-  -> limiter (optional, -1 dBFS)
+  -> compressor (optional, before the limiter)
+  -> limiter (optional, adjustable threshold/release, default -1 dBFS)
   -> clamp to +-1
-  -> post-fader peak                    -> master meter + peak hold
+  -> post-fader peak / RMS / LUFS / true peak -> meter, loudness warning, peak hold
+  -> per-track monitor outputs (own device, own level, post track fader)
   -> monitor volume (playback only)
        -> device output (resample, backend write)
        -> private source -> OBS monitoring

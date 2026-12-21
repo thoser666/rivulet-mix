@@ -27,15 +27,20 @@
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSpinBox>
 #include <QStringList>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -47,6 +52,7 @@
 
 #include "master-mix-device.h"
 #include "master-mix-dsp.h"
+#include "master-mix-loudness.h"
 #include "master-mix.h"
 
 /* Meter widget */
@@ -200,6 +206,8 @@ private:
 	void refreshTrackLabels();
 	void refreshMonitorLoopWarning();
 	void scheduleSave();
+	void rebuildPresetCombo();
+	void rebuildSendRows();
 
 	MasterMeterWidget *m_masterMeter = nullptr;
 	MasterMeterWidget *m_trackMeters[MASTER_MIX_MAX_TRACKS] = {};
@@ -214,8 +222,41 @@ private:
 	QPushButton *m_muteButton = nullptr;
 	QPushButton *m_monitorButton = nullptr;
 	QComboBox *m_deviceCombo = nullptr;
+	QSlider *m_trackFaders[MASTER_MIX_MAX_TRACKS] = {};
+	QPushButton *m_trackMuteButtons[MASTER_MIX_MAX_TRACKS] = {};
 	QCheckBox *m_limiterCheck = nullptr;
+	QDoubleSpinBox *m_limiterThreshold = nullptr;
+	QSpinBox *m_limiterRelease = nullptr;
 	QLabel *m_limiterLabel = nullptr;
+	QCheckBox *m_compressorCheck = nullptr;
+	QDoubleSpinBox *m_compressorThreshold = nullptr;
+	QDoubleSpinBox *m_compressorRatio = nullptr;
+	QSpinBox *m_compressorAttack = nullptr;
+	QSpinBox *m_compressorRelease = nullptr;
+	QLabel *m_compressorLabel = nullptr;
+	QCheckBox *m_duckCheck = nullptr;
+	QComboBox *m_duckTriggerCombo = nullptr;
+	QComboBox *m_duckTargetCombo = nullptr;
+	QSpinBox *m_duckAmount = nullptr;
+	QComboBox *m_meterModeCombo = nullptr;
+	QLabel *m_meterValueLabel = nullptr;
+	QLabel *m_loudnessWarning = nullptr;
+	QComboBox *m_presetCombo = nullptr;
+	QPushButton *m_presetSaveButton = nullptr;
+	QPushButton *m_presetDeleteButton = nullptr;
+	QWidget *m_sendRowsWidget = nullptr;
+	QVBoxLayout *m_sendRowsLayout = nullptr;
+	QPushButton *m_sendAddButton = nullptr;
+	struct SendRow {
+		QWidget *widget = nullptr;
+		QComboBox *device = nullptr;
+		QComboBox *track = nullptr;
+		QSpinBox *gain = nullptr;
+		QPushButton *remove = nullptr;
+	};
+	SendRow m_sendRows[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	int m_sendRowCount = 0;
+	unsigned m_revision = 0;
 	QCheckBox *m_trimCheck = nullptr;
 	QLabel *m_trimWarning = nullptr;
 	QLabel *m_monitorLoopWarning = nullptr;
@@ -318,6 +359,138 @@ static void setMonitorVolumeValue(QSlider *slider, QLabel *label, int percent)
 	label->setText(QStringLiteral("%1%").arg(percent));
 }
 
+/* Fills a send row's device combo: Off, Default, every endpoint, plus a
+ * stored selection that is not connected right now. */
+static void fillSendDeviceCombo(QComboBox *combo, const QString &selected)
+{
+	combo->clear();
+	combo->addItem(obs_module_text("MasterAudioMix.OutputDeviceOff"),
+		       QString());
+	combo->addItem(obs_module_text("MasterAudioMix.OutputDeviceDefault"),
+		       QStringLiteral("default"));
+	DeviceListEntry list = {combo};
+	obs_enum_audio_monitoring_devices(add_device_entry, &list);
+
+	int index = combo->findData(selected);
+	if (index < 0 && !selected.isEmpty()) {
+		combo->addItem(
+			obs_module_text("MasterAudioMix.OutputDeviceMissing"),
+			selected);
+		index = combo->count() - 1;
+	}
+	combo->setCurrentIndex(index >= 0 ? index : 0);
+}
+
+void MasterMixDock::rebuildPresetCombo()
+{
+	const QSignalBlocker block(m_presetCombo);
+	m_presetCombo->clear();
+	const size_t count = master_mix_get_preset_count();
+	for (size_t i = 0; i < count; i++)
+		m_presetCombo->addItem(
+			QString::fromUtf8(master_mix_get_preset_name(i)));
+	if (count == 0) {
+		m_presetCombo->addItem(QString::fromUtf8(
+			obs_module_text("MasterAudioMix.PresetNone")));
+		m_presetCombo->setEnabled(false);
+		m_presetDeleteButton->setEnabled(false);
+	} else {
+		m_presetCombo->setEnabled(true);
+		m_presetDeleteButton->setEnabled(true);
+		int current = master_mix_get_preset_index();
+		if (current < 0)
+			current = 0;
+		if (current >= (int)count)
+			current = (int)count - 1;
+		m_presetCombo->setCurrentIndex(current);
+	}
+}
+
+void MasterMixDock::rebuildSendRows()
+{
+	for (int i = 0; i < m_sendRowCount; i++) {
+		if (m_sendRows[i].widget) {
+			/* The rebuild can run from a button of one of these rows
+			 * (the remove button), so the widget must not be deleted
+			 * while it is still emitting its signal. */
+			QWidget *old = m_sendRows[i].widget;
+			m_sendRowsLayout->removeWidget(old);
+			old->hide();
+			old->deleteLater();
+			m_sendRows[i] = SendRow();
+		}
+	}
+	m_sendRowCount = 0;
+
+	struct master_mix_monitor_output configs[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	const size_t count = master_mix_get_monitor_outputs(
+		configs, MASTER_MIX_MAX_MONITOR_OUTPUTS);
+	const QString trackWord =
+		QString::fromUtf8(obs_module_text("MasterAudioMix.TrackLabel"));
+
+	for (size_t i = 0; i < count && i < MASTER_MIX_MAX_MONITOR_OUTPUTS;
+	     i++) {
+		auto *row = new QWidget(m_sendRowsWidget);
+		auto *rowLayout = new QHBoxLayout(row);
+		rowLayout->setContentsMargins(0, 0, 0, 0);
+		rowLayout->setSpacing(4);
+
+		auto *device = new QComboBox(row);
+		fillSendDeviceCombo(device,
+				    QString::fromUtf8(configs[i].device));
+		auto *track = new QComboBox(row);
+		for (int t = 0; t < MASTER_MIX_MAX_TRACKS; t++)
+			track->addItem(QString("%1 %2").arg(trackWord).arg(t + 1),
+				       t);
+		track->setCurrentIndex(track->findData(configs[i].track));
+		auto *gain = new QSpinBox(row);
+		gain->setRange(0, 150);
+		gain->setSuffix(QStringLiteral(" %"));
+		gain->setValue((int)std::lround(configs[i].gain * 100.0f));
+		auto *remove = new QPushButton(QStringLiteral("X"), row);
+		remove->setFixedWidth(22);
+		remove->setToolTip(obs_module_text(
+			"MasterAudioMix.MonitorOutputRemove"));
+
+		rowLayout->addWidget(device, 1);
+		rowLayout->addWidget(track);
+		rowLayout->addWidget(gain);
+		rowLayout->addWidget(remove);
+		m_sendRowsLayout->addWidget(row);
+
+		m_sendRows[m_sendRowCount].widget = row;
+		m_sendRows[m_sendRowCount].device = device;
+		m_sendRows[m_sendRowCount].track = track;
+		m_sendRows[m_sendRowCount].gain = gain;
+		m_sendRows[m_sendRowCount].remove = remove;
+		m_sendRowCount++;
+
+		auto apply = [this, i, device, track, gain]() {
+			master_mix_update_monitor_output(
+				(i), device->currentData().toString().toUtf8()
+					     .constData(),
+				track->currentData().toInt(),
+				gain->value() / 100.0f);
+			scheduleSave();
+		};
+		connect(device,
+			QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+			[apply](int) { apply(); });
+		connect(track,
+			QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+			[apply](int) { apply(); });
+		connect(gain, QOverload<int>::of(&QSpinBox::valueChanged), this,
+			[apply](int) { apply(); });
+		connect(remove, &QPushButton::clicked, this, [this, i]() {
+			if (master_mix_remove_monitor_output((size_t)i)) {
+				rebuildSendRows();
+				scheduleSave();
+			}
+		});
+	}
+	m_sendAddButton->setEnabled(count < MASTER_MIX_MAX_MONITOR_OUTPUTS);
+}
+
 MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 {
 	/* Master column: meter + fader + buttons. */
@@ -347,6 +520,11 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	m_valueLabel = new QLabel("100%", this);
 	m_valueLabel->setAlignment(Qt::AlignHCenter);
 	masterCol->addWidget(m_valueLabel);
+
+	m_meterValueLabel = new QLabel(this);
+	m_meterValueLabel->setAlignment(Qt::AlignHCenter);
+	m_meterValueLabel->setToolTip(obs_module_text("MasterAudioMix.MeterMode"));
+	masterCol->addWidget(m_meterValueLabel);
 
 	m_muteButton = new QPushButton(
 		obs_module_text("MasterAudioMix.Mute"), this);
@@ -392,6 +570,65 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		obs_module_text("MasterAudioMix.Limiter"), this);
 	m_limiterCheck->setToolTip(
 		obs_module_text("MasterAudioMix.LimiterTip"));
+	m_limiterThreshold = new QDoubleSpinBox(this);
+	m_limiterThreshold->setRange(-20.0, 0.0);
+	m_limiterThreshold->setDecimals(1);
+	m_limiterThreshold->setSingleStep(0.5);
+	m_limiterThreshold->setSuffix(QStringLiteral(" dB"));
+	m_limiterThreshold->setValue(-1.0);
+	m_limiterRelease = new QSpinBox(this);
+	m_limiterRelease->setRange(10, 1000);
+	m_limiterRelease->setSingleStep(10);
+	m_limiterRelease->setSuffix(QStringLiteral(" ms"));
+	m_limiterRelease->setValue(100);
+
+	/* Optional bus compressor, before the limiter. */
+	m_compressorCheck = new QCheckBox(
+		obs_module_text("MasterAudioMix.Compressor"), this);
+	m_compressorCheck->setToolTip(
+		obs_module_text("MasterAudioMix.CompressorTip"));
+	m_compressorThreshold = new QDoubleSpinBox(this);
+	m_compressorThreshold->setRange(-60.0, 0.0);
+	m_compressorThreshold->setDecimals(1);
+	m_compressorThreshold->setSingleStep(1.0);
+	m_compressorThreshold->setSuffix(QStringLiteral(" dB"));
+	m_compressorThreshold->setValue(-12.0);
+	m_compressorRatio = new QDoubleSpinBox(this);
+	m_compressorRatio->setRange(1.0, 20.0);
+	m_compressorRatio->setDecimals(1);
+	m_compressorRatio->setSingleStep(0.5);
+	m_compressorRatio->setSuffix(QStringLiteral(":1"));
+	m_compressorRatio->setValue(4.0);
+	m_compressorAttack = new QSpinBox(this);
+	m_compressorAttack->setRange(1, 200);
+	m_compressorAttack->setSuffix(QStringLiteral(" ms"));
+	m_compressorAttack->setValue(10);
+	m_compressorRelease = new QSpinBox(this);
+	m_compressorRelease->setRange(1, 2000);
+	m_compressorRelease->setSingleStep(10);
+	m_compressorRelease->setSuffix(QStringLiteral(" ms"));
+	m_compressorRelease->setValue(200);
+
+	/* Auto-ducking: lower one track while another (speech) track is loud. */
+	m_duckCheck = new QCheckBox(
+		obs_module_text("MasterAudioMix.Ducking"), this);
+	m_duckCheck->setToolTip(
+		obs_module_text("MasterAudioMix.DuckingTip"));
+	m_duckTriggerCombo = new QComboBox(this);
+	m_duckTargetCombo = new QComboBox(this);
+	const QString trackWord =
+		QString::fromUtf8(obs_module_text("MasterAudioMix.TrackLabel"));
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		const QString label = QString("%1 %2").arg(trackWord).arg(i + 1);
+		m_duckTriggerCombo->addItem(label, i);
+		m_duckTargetCombo->addItem(label, i);
+	}
+	m_duckTriggerCombo->setCurrentIndex(0);
+	m_duckTargetCombo->setCurrentIndex(1);
+	m_duckAmount = new QSpinBox(this);
+	m_duckAmount->setRange(0, 30);
+	m_duckAmount->setSuffix(QStringLiteral(" dB"));
+	m_duckAmount->setValue(12);
 
 	/* Trim All Sources mode with an explicit warning. */
 	m_trimCheck = new QCheckBox(
@@ -470,6 +707,12 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	m_limiterLabel->setVisible(false);
 	clipRow->addWidget(m_limiterLabel, 1);
 
+	m_compressorLabel = new QLabel(this);
+	m_compressorLabel->setStyleSheet(
+		"color: #8ab4f8; font-weight: bold;");
+	m_compressorLabel->setVisible(false);
+	clipRow->addWidget(m_compressorLabel, 1);
+
 	m_resetButton = new QPushButton(
 		obs_module_text("MasterAudioMix.ResetPeak"), this);
 	clipRow->addWidget(m_resetButton);
@@ -488,19 +731,135 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		m_trackLabels[i] = new TrackLabel(this);
 		m_trackLabels[i]->setStyleSheet("font-size: 9px;");
 		col->addWidget(m_trackLabels[i]);
+		m_trackFaders[i] = new QSlider(Qt::Vertical, this);
+		m_trackFaders[i]->setRange(0, 150);
+		m_trackFaders[i]->setValue(100);
+		m_trackFaders[i]->setMaximumWidth(18);
+		m_trackFaders[i]->setMinimumHeight(48);
+		m_trackFaders[i]->setToolTip(
+			obs_module_text("MasterAudioMix.TrackFaderTip"));
+		col->addWidget(m_trackFaders[i], 0, Qt::AlignHCenter);
+		m_trackMuteButtons[i] = new QPushButton(
+			obs_module_text("MasterAudioMix.TrackMute"), this);
+		m_trackMuteButtons[i]->setCheckable(true);
+		m_trackMuteButtons[i]->setFixedWidth(22);
+		m_trackMuteButtons[i]->setToolTip(
+			obs_module_text("MasterAudioMix.TrackMuteTip"));
+		col->addWidget(m_trackMuteButtons[i], 0, Qt::AlignHCenter);
 		tracksRow->addLayout(col, 1);
 	}
+
+	/* Preset row. */
+	auto *presetRow = new QHBoxLayout;
+	presetRow->setSpacing(4);
+	presetRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.Presets"), this));
+	m_presetCombo = new QComboBox(this);
+	presetRow->addWidget(m_presetCombo, 1);
+	m_presetSaveButton = new QPushButton(
+		obs_module_text("MasterAudioMix.PresetSave"), this);
+	presetRow->addWidget(m_presetSaveButton);
+	m_presetDeleteButton = new QPushButton(
+		obs_module_text("MasterAudioMix.PresetDelete"), this);
+	presetRow->addWidget(m_presetDeleteButton);
+
+	/* Meter readout selector. */
+	auto *meterRow = new QHBoxLayout;
+	meterRow->setSpacing(4);
+	meterRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.MeterMode"), this));
+	m_meterModeCombo = new QComboBox(this);
+	m_meterModeCombo->addItem(
+		obs_module_text("MasterAudioMix.MeterPeak"), 0);
+	m_meterModeCombo->addItem(
+		obs_module_text("MasterAudioMix.MeterRms"), 1);
+	m_meterModeCombo->addItem(
+		obs_module_text("MasterAudioMix.MeterLufs"), 2);
+	meterRow->addWidget(m_meterModeCombo);
+	meterRow->addStretch(1);
+
+	/* Streaming loudness warning (short LUFS / true-peak target). */
+	m_loudnessWarning = new QLabel(this);
+	m_loudnessWarning->setWordWrap(true);
+	m_loudnessWarning->setStyleSheet(
+		"color: #f0a020; font-weight: bold; font-size: 10px;");
+	m_loudnessWarning->setVisible(false);
+
+	/* Limiter row with its two parameters. */
+	auto *limiterRow = new QHBoxLayout;
+	limiterRow->setSpacing(4);
+	limiterRow->addWidget(m_limiterCheck);
+	limiterRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.Threshold"), this));
+	limiterRow->addWidget(m_limiterThreshold);
+	limiterRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.Release"), this));
+	limiterRow->addWidget(m_limiterRelease);
+	limiterRow->addStretch(1);
+
+	/* Compressor row. */
+	auto *compressorRow = new QHBoxLayout;
+	compressorRow->setSpacing(4);
+	compressorRow->addWidget(m_compressorCheck);
+	compressorRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.Threshold"), this));
+	compressorRow->addWidget(m_compressorThreshold);
+	compressorRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.Ratio"), this));
+	compressorRow->addWidget(m_compressorRatio);
+	compressorRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.Attack"), this));
+	compressorRow->addWidget(m_compressorAttack);
+	compressorRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.Release"), this));
+	compressorRow->addWidget(m_compressorRelease);
+	compressorRow->addStretch(1);
+
+	/* Auto-ducking row. */
+	auto *duckRow = new QHBoxLayout;
+	duckRow->setSpacing(4);
+	duckRow->addWidget(m_duckCheck);
+	duckRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.DuckingTrigger"), this));
+	duckRow->addWidget(m_duckTriggerCombo);
+	duckRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.DuckingTarget"), this));
+	duckRow->addWidget(m_duckTargetCombo);
+	duckRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.DuckingAmount"), this));
+	duckRow->addWidget(m_duckAmount);
+	duckRow->addStretch(1);
+
+	/* Extra per-track monitor outputs. */
+	auto *sendHeader = new QLabel(
+		obs_module_text("MasterAudioMix.MonitorOutputs"), this);
+	sendHeader->setToolTip(
+		obs_module_text("MasterAudioMix.MonitorOutputTip"));
+	m_sendRowsWidget = new QWidget(this);
+	m_sendRowsLayout = new QVBoxLayout(m_sendRowsWidget);
+	m_sendRowsLayout->setContentsMargins(0, 0, 0, 0);
+	m_sendRowsLayout->setSpacing(4);
+	m_sendAddButton = new QPushButton(
+		obs_module_text("MasterAudioMix.MonitorOutputAdd"), this);
 
 	/* Assemble. */
 	auto *root = new QVBoxLayout(this);
 	root->setSpacing(6);
+	root->addLayout(presetRow);
 	auto *topRow = new QHBoxLayout;
 	topRow->setSpacing(8);
 	topRow->addLayout(masterCol);
 	topRow->addLayout(tracksRow, 1);
 	root->addLayout(topRow, 1);
+	root->addLayout(meterRow);
+	root->addWidget(m_loudnessWarning);
 	root->addLayout(deviceRow);
-	root->addWidget(m_limiterCheck);
+	root->addLayout(limiterRow);
+	root->addLayout(compressorRow);
+	root->addLayout(duckRow);
+	root->addWidget(sendHeader);
+	root->addWidget(m_sendRowsWidget);
+	root->addWidget(m_sendAddButton);
 	root->addWidget(m_trimCheck);
 	root->addWidget(m_trimWarning);
 	root->addWidget(m_monitorLoopWarning);
@@ -550,6 +909,133 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			master_mix_set_limiter(checked);
 			scheduleSave();
 		});
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		connect(m_trackFaders[i], &QSlider::valueChanged, this,
+			[this, i](int value) {
+				master_mix_set_track_gain(i, value / 100.0f);
+				scheduleSave();
+			});
+		connect(m_trackMuteButtons[i], &QPushButton::toggled, this,
+			[this, i](bool checked) {
+				master_mix_set_track_muted(i, checked);
+				scheduleSave();
+			});
+	}
+	auto limiterParamsChanged = [this]() {
+		master_mix_set_limiter_params((float)m_limiterThreshold->value(),
+					      (float)m_limiterRelease->value());
+		scheduleSave();
+	};
+	connect(m_limiterThreshold,
+		QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+		[limiterParamsChanged](double) { limiterParamsChanged(); });
+	connect(m_limiterRelease,
+		QOverload<int>::of(&QSpinBox::valueChanged), this,
+		[limiterParamsChanged](int) { limiterParamsChanged(); });
+
+	connect(m_compressorCheck, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			master_mix_set_compressor(checked);
+			scheduleSave();
+		});
+	auto compressorParamsChanged = [this]() {
+		master_mix_set_compressor_params(
+			(float)m_compressorThreshold->value(),
+			(float)m_compressorRatio->value(),
+			(float)m_compressorAttack->value(),
+			(float)m_compressorRelease->value());
+		scheduleSave();
+	};
+	connect(m_compressorThreshold,
+		QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+		[compressorParamsChanged](double) { compressorParamsChanged(); });
+	connect(m_compressorRatio,
+		QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+		[compressorParamsChanged](double) { compressorParamsChanged(); });
+	connect(m_compressorAttack,
+		QOverload<int>::of(&QSpinBox::valueChanged), this,
+		[compressorParamsChanged](int) { compressorParamsChanged(); });
+	connect(m_compressorRelease,
+		QOverload<int>::of(&QSpinBox::valueChanged), this,
+		[compressorParamsChanged](int) { compressorParamsChanged(); });
+
+	connect(m_duckCheck, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			master_mix_set_ducking(checked);
+			scheduleSave();
+		});
+	auto duckParamsChanged = [this]() {
+		master_mix_set_ducking_params(
+			m_duckTriggerCombo->currentData().toInt(),
+			m_duckTargetCombo->currentData().toInt(),
+			(float)m_duckAmount->value());
+		scheduleSave();
+	};
+	connect(m_duckTriggerCombo,
+		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		[duckParamsChanged](int) { duckParamsChanged(); });
+	connect(m_duckTargetCombo,
+		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		[duckParamsChanged](int) { duckParamsChanged(); });
+	connect(m_duckAmount, QOverload<int>::of(&QSpinBox::valueChanged),
+		this, [duckParamsChanged](int) { duckParamsChanged(); });
+
+	connect(m_meterModeCombo,
+		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		[this](int index) {
+			master_mix_set_meter_mode(index);
+			scheduleSave();
+		});
+
+	connect(m_presetCombo,
+		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		[this](int index) {
+			if (index >= 0) {
+				master_mix_apply_preset((size_t)index);
+				refreshControls();
+				scheduleSave();
+			}
+		});
+	connect(m_presetSaveButton, &QPushButton::clicked, this, [this]() {
+		bool ok = false;
+		const QString name = QInputDialog::getText(
+			this,
+			QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.PresetSaveTitle")),
+			QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.PresetSaveLabel")),
+			QLineEdit::Normal, QString(), &ok);
+		if (!ok || name.trimmed().isEmpty())
+			return;
+		if (master_mix_save_preset(name.trimmed().toUtf8().constData())) {
+			rebuildPresetCombo();
+			scheduleSave();
+		} else {
+			QMessageBox::warning(
+				this,
+				QString::fromUtf8(obs_module_text(
+					"MasterAudioMix.PresetSaveTitle")),
+				QString::fromUtf8(obs_module_text(
+					"MasterAudioMix.PresetSaveFailed")));
+		}
+	});
+	connect(m_presetDeleteButton, &QPushButton::clicked, this, [this]() {
+		const int index = m_presetCombo->currentIndex();
+		if (index < 0)
+			return;
+		if (master_mix_delete_preset((size_t)index)) {
+			rebuildPresetCombo();
+			refreshControls();
+			scheduleSave();
+		}
+	});
+	connect(m_sendAddButton, &QPushButton::clicked, this, [this]() {
+		if (master_mix_add_monitor_output("", 0, 1.0f)) {
+			rebuildSendRows();
+			scheduleSave();
+		}
+	});
+
 	connect(m_trimCheck, &QCheckBox::toggled, this,
 		[this](bool checked) {
 			master_mix_set_trim_mode(checked);
@@ -586,6 +1072,18 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		const QSignalBlocker blockMonitor(m_monitorButton);
 		const QSignalBlocker blockTrim(m_trimCheck);
 		const QSignalBlocker blockLimiter(m_limiterCheck);
+		const QSignalBlocker blockLimiterThreshold(m_limiterThreshold);
+		const QSignalBlocker blockLimiterRelease(m_limiterRelease);
+		const QSignalBlocker blockCompressor(m_compressorCheck);
+		const QSignalBlocker blockCompressorThreshold(m_compressorThreshold);
+		const QSignalBlocker blockCompressorRatio(m_compressorRatio);
+		const QSignalBlocker blockCompressorAttack(m_compressorAttack);
+		const QSignalBlocker blockCompressorRelease(m_compressorRelease);
+		const QSignalBlocker blockDuck(m_duckCheck);
+		const QSignalBlocker blockDuckTrigger(m_duckTriggerCombo);
+		const QSignalBlocker blockDuckTarget(m_duckTargetCombo);
+		const QSignalBlocker blockDuckAmount(m_duckAmount);
+		const QSignalBlocker blockMeterMode(m_meterModeCombo);
 
 		m_fader->setValue(
 			(int)std::lround(master_mix_get_gain() * 100.0f));
@@ -597,7 +1095,43 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		m_limiterCheck->setChecked(master_mix_get_limiter());
 		m_trimCheck->setChecked(master_mix_get_trim_mode());
 		m_trimWarning->setVisible(master_mix_get_trim_mode());
+
+		float limiter_threshold = -1.0f, limiter_release = 100.0f;
+		master_mix_get_limiter_params(&limiter_threshold, &limiter_release);
+		m_limiterThreshold->setValue((double)limiter_threshold);
+		m_limiterRelease->setValue((int)std::lround(limiter_release));
+		for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+			const QSignalBlocker blockTrackFader(m_trackFaders[i]);
+			const QSignalBlocker blockTrackMute(m_trackMuteButtons[i]);
+			m_trackFaders[i]->setValue((int)std::lround(
+				master_mix_get_track_gain(i) * 100.0f));
+			m_trackMuteButtons[i]->setChecked(
+				master_mix_get_track_muted(i));
+		}
+		m_compressorCheck->setChecked(master_mix_get_compressor());
+		float c_thresh = -12.0f, c_ratio = 4.0f, c_attack = 10.0f,
+		      c_release = 200.0f;
+		master_mix_get_compressor_params(&c_thresh, &c_ratio, &c_attack,
+						&c_release);
+		m_compressorThreshold->setValue((double)c_thresh);
+		m_compressorRatio->setValue((double)c_ratio);
+		m_compressorAttack->setValue((int)std::lround(c_attack));
+		m_compressorRelease->setValue((int)std::lround(c_release));
+		m_duckCheck->setChecked(master_mix_get_ducking());
+		int d_trigger = 0, d_target = 1;
+		float d_amount = 12.0f;
+		master_mix_get_ducking_params(&d_trigger, &d_target, &d_amount);
+		m_duckTriggerCombo->setCurrentIndex(
+			m_duckTriggerCombo->findData(d_trigger));
+		m_duckTargetCombo->setCurrentIndex(
+			m_duckTargetCombo->findData(d_target));
+		m_duckAmount->setValue((int)std::lround(d_amount));
+		m_meterModeCombo->setCurrentIndex(master_mix_get_meter_mode());
 	}
+
+	rebuildPresetCombo();
+	rebuildSendRows();
+	m_revision = master_mix_get_revision();
 
 	/* Initial track names from OBS' profile (falls back to "Track N"). */
 	refreshTrackLabels();
@@ -678,12 +1212,60 @@ static QString statusMessageText(const struct master_mix_status &status)
 
 void MasterMixDock::refresh()
 {
+	/* A hotkey, a preset or a profile change can move controls behind the
+	 * dock's back; the core bumps a revision counter for each change. */
+	const unsigned revision = master_mix_get_revision();
+	if (revision != m_revision) {
+		m_revision = revision;
+		refreshControls();
+	}
+
 	struct master_mix_levels levels;
 	master_mix_get_levels(&levels);
 
-	m_masterMeter->setPeak(levels.peak);
-	m_masterMeter->setPeakHold(levels.peak_hold);
+	const int mode = master_mix_get_meter_mode();
+	float shown = levels.peak;
+	QString readout;
+	if (mode == 1) {
+		shown = levels.rms;
+		readout = QString::fromUtf8(
+			obs_module_text("MasterAudioMix.MeterReadoutRms"))
+				  .arg(dbOf(levels.rms), 0, 'f', 1);
+	} else if (mode == 2) {
+		const bool measured = levels.short_lufs > -100.0f;
+		shown = measured
+				? std::pow(10.0f, levels.short_lufs / 20.0f)
+				: 0.0f;
+		readout = measured
+				  ? QString::fromUtf8(obs_module_text(
+					    "MasterAudioMix.MeterReadoutLufs"))
+					    .arg(levels.short_lufs, 0, 'f', 1)
+				  : QString::fromUtf8(obs_module_text(
+					    "MasterAudioMix.MeterReadoutLufsSilent"));
+	} else {
+		readout = QString::fromUtf8(
+			obs_module_text("MasterAudioMix.MeterReadoutPeak"))
+				  .arg(dbOf(levels.peak), 0, 'f', 1);
+	}
+	m_masterMeter->setPeak(shown);
+	m_masterMeter->setPeakHold(mode == 0 ? levels.peak_hold : shown);
 	m_masterMeter->setClipping(levels.clipping);
+	m_meterValueLabel->setText(readout);
+
+	const unsigned loudness_warn = master_mix_loudness_warning(
+		levels.short_lufs, levels.true_peak);
+	if (loudness_warn) {
+		m_loudnessWarning->setText(
+			QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.LoudnessWarning"))
+				.arg(levels.short_lufs, 0, 'f', 1)
+				.arg(master_mix_loudness_linear_to_db(
+					     levels.true_peak),
+				     0, 'f', 1));
+		m_loudnessWarning->setVisible(true);
+	} else {
+		m_loudnessWarning->setVisible(false);
+	}
 
 	if (levels.clipping)
 		m_clipLatched = true;
@@ -699,6 +1281,15 @@ void MasterMixDock::refresh()
 		m_limiterLabel->setVisible(true);
 	} else {
 		m_limiterLabel->setVisible(false);
+	}
+	if (levels.compressor_reduction >= 0.1f) {
+		m_compressorLabel->setText(
+			QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.CompressorActive"))
+				.arg(levels.compressor_reduction, 0, 'f', 1));
+		m_compressorLabel->setVisible(true);
+	} else {
+		m_compressorLabel->setVisible(false);
 	}
 
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
@@ -899,6 +1490,8 @@ void MasterMixDock::refreshMonitorLoopWarning()
 			key = "MasterAudioMix.MonitorLoopWarningBoth";
 		else if (loop.paths & MASTER_MIX_LOOP_PATH_OUTPUT)
 			key = "MasterAudioMix.MonitorLoopWarningOutput";
+		else if (loop.paths & MASTER_MIX_LOOP_PATH_SEND)
+			key = "MasterAudioMix.MonitorLoopWarningSend";
 		QString device = QString::fromUtf8(loop.device);
 		/* Unresolved "default" is a placeholder, not a device name. */
 		if (device.compare(QStringLiteral("default"),
@@ -933,6 +1526,18 @@ void MasterMixDock::refreshControls()
 	const QSignalBlocker blockMute(m_muteButton);
 	const QSignalBlocker blockTrim(m_trimCheck);
 	const QSignalBlocker blockLimiter(m_limiterCheck);
+	const QSignalBlocker blockLimiterThreshold(m_limiterThreshold);
+	const QSignalBlocker blockLimiterRelease(m_limiterRelease);
+	const QSignalBlocker blockCompressor(m_compressorCheck);
+	const QSignalBlocker blockCompressorThreshold(m_compressorThreshold);
+	const QSignalBlocker blockCompressorRatio(m_compressorRatio);
+	const QSignalBlocker blockCompressorAttack(m_compressorAttack);
+	const QSignalBlocker blockCompressorRelease(m_compressorRelease);
+	const QSignalBlocker blockDuck(m_duckCheck);
+	const QSignalBlocker blockDuckTrigger(m_duckTriggerCombo);
+	const QSignalBlocker blockDuckTarget(m_duckTargetCombo);
+	const QSignalBlocker blockDuckAmount(m_duckAmount);
+	const QSignalBlocker blockMeterMode(m_meterModeCombo);
 
 	m_fader->setValue((int)std::lround(master_mix_get_gain() * 100.0f));
 	setMonitorVolumeValue(m_monitorSlider, m_monitorValueLabel,
@@ -941,6 +1546,38 @@ void MasterMixDock::refreshControls()
 	m_muteButton->setChecked(master_mix_get_muted());
 	m_monitorButton->setChecked(master_mix_get_monitoring());
 	m_limiterCheck->setChecked(master_mix_get_limiter());
+
+	float limiter_threshold = -1.0f, limiter_release = 100.0f;
+	master_mix_get_limiter_params(&limiter_threshold, &limiter_release);
+	m_limiterThreshold->setValue((double)limiter_threshold);
+	m_limiterRelease->setValue((int)std::lround(limiter_release));
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		const QSignalBlocker blockTrackFader(m_trackFaders[i]);
+		const QSignalBlocker blockTrackMute(m_trackMuteButtons[i]);
+		m_trackFaders[i]->setValue((int)std::lround(
+			master_mix_get_track_gain(i) * 100.0f));
+		m_trackMuteButtons[i]->setChecked(
+			master_mix_get_track_muted(i));
+	}
+	m_compressorCheck->setChecked(master_mix_get_compressor());
+	float c_thresh = -12.0f, c_ratio = 4.0f, c_attack = 10.0f,
+	      c_release = 200.0f;
+	master_mix_get_compressor_params(&c_thresh, &c_ratio, &c_attack,
+						&c_release);
+	m_compressorThreshold->setValue((double)c_thresh);
+	m_compressorRatio->setValue((double)c_ratio);
+	m_compressorAttack->setValue((int)std::lround(c_attack));
+	m_compressorRelease->setValue((int)std::lround(c_release));
+	m_duckCheck->setChecked(master_mix_get_ducking());
+	int d_trigger = 0, d_target = 1;
+	float d_amount = 12.0f;
+	master_mix_get_ducking_params(&d_trigger, &d_target, &d_amount);
+	m_duckTriggerCombo->setCurrentIndex(
+		m_duckTriggerCombo->findData(d_trigger));
+	m_duckTargetCombo->setCurrentIndex(
+		m_duckTargetCombo->findData(d_target));
+	m_duckAmount->setValue((int)std::lround(d_amount));
+	m_meterModeCombo->setCurrentIndex(master_mix_get_meter_mode());
 
 	/* A profile switch and a scene-collection switch both end the trim
 	 * mode in the core (its sources are gone), so the controls have to
@@ -957,6 +1594,10 @@ void MasterMixDock::refreshControls()
 	/* Track names are stored per profile. */
 	refreshTrackLabels();
 
+	rebuildPresetCombo();
+	rebuildSendRows();
+	m_revision = master_mix_get_revision();
+
 	/* The check belongs to the core; refresh it for the new profile so the
 	 * warning follows the monitoring and output settings right away. */
 	master_mix_refresh_monitor_loop();
@@ -965,6 +1606,10 @@ void MasterMixDock::refreshControls()
 
 void MasterMixDock::scheduleSave()
 {
+	/* Every call follows a change the dock itself made: consume the core's
+	 * revision here so the 30 Hz refresh does not mistake it for an external
+	 * change (hotkey, profile) and rebuild controls the user is editing. */
+	m_revision = master_mix_get_revision();
 	/* Defensive only: the constructor blocks signals, so no handler runs
 	 * before m_saveTimer exists. Kept so that a future early call cannot
 	 * reach a null timer. */

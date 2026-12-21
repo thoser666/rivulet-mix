@@ -19,6 +19,8 @@
 
 #include <obs-module.h>
 #include <obs-frontend-api.h>
+#include <obs-hotkey.h>
+#include <util/task.h>
 
 #include "master-mix.h"
 #include "master-mix-timer.h"
@@ -39,6 +41,85 @@ extern struct obs_source_info master_audio_mix_source_info;
 extern void master_mix_create_dock(void);
 extern void master_mix_destroy_dock(void);
 extern void master_mix_dock_refresh(void);
+
+/* Hotkeys (registered on the frontend so they work with the dock closed).
+ * The core update is thread-safe; the save and the dock refresh run on the
+ * UI thread through obs_queue_task. */
+static obs_hotkey_id g_hotkey_toggle_mute = OBS_INVALID_HOTKEY_ID;
+static obs_hotkey_id g_hotkey_preset_next = OBS_INVALID_HOTKEY_ID;
+static obs_hotkey_id g_hotkey_preset_previous = OBS_INVALID_HOTKEY_ID;
+
+static void hotkey_ui_sync(void *data)
+{
+	UNUSED_PARAMETER(data);
+	master_mix_save_settings();
+	master_mix_dock_refresh();
+}
+
+static void hotkey_toggle_mute(void *data, obs_hotkey_id id, obs_hotkey_t *key,
+			       bool pressed)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(key);
+	if (!pressed)
+		return;
+	master_mix_hotkey_toggle_mute();
+	obs_queue_task(OBS_TASK_UI, hotkey_ui_sync, NULL, false);
+}
+
+static void hotkey_preset_next(void *data, obs_hotkey_id id,
+			       obs_hotkey_t *key, bool pressed)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(key);
+	if (!pressed)
+		return;
+	master_mix_hotkey_step_preset(1);
+	obs_queue_task(OBS_TASK_UI, hotkey_ui_sync, NULL, false);
+}
+
+static void hotkey_preset_previous(void *data, obs_hotkey_id id,
+				   obs_hotkey_t *key, bool pressed)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(key);
+	if (!pressed)
+		return;
+	master_mix_hotkey_step_preset(-1);
+	obs_queue_task(OBS_TASK_UI, hotkey_ui_sync, NULL, false);
+}
+
+static void register_hotkeys(void)
+{
+	g_hotkey_toggle_mute = obs_hotkey_register_frontend(
+		"master-audio-mix.toggle-mute",
+		obs_module_text("MasterAudioMix.HotkeyToggleMute"),
+		hotkey_toggle_mute, NULL);
+	g_hotkey_preset_next = obs_hotkey_register_frontend(
+		"master-audio-mix.preset-next",
+		obs_module_text("MasterAudioMix.HotkeyPresetNext"),
+		hotkey_preset_next, NULL);
+	g_hotkey_preset_previous = obs_hotkey_register_frontend(
+		"master-audio-mix.preset-previous",
+		obs_module_text("MasterAudioMix.HotkeyPresetPrevious"),
+		hotkey_preset_previous, NULL);
+}
+
+static void unregister_hotkeys(void)
+{
+	if (g_hotkey_toggle_mute != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(g_hotkey_toggle_mute);
+	if (g_hotkey_preset_next != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(g_hotkey_preset_next);
+	if (g_hotkey_preset_previous != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(g_hotkey_preset_previous);
+	g_hotkey_toggle_mute = OBS_INVALID_HOTKEY_ID;
+	g_hotkey_preset_next = OBS_INVALID_HOTKEY_ID;
+	g_hotkey_preset_previous = OBS_INVALID_HOTKEY_ID;
+}
 
 static void frontend_event(enum obs_frontend_event event, void *private_data)
 {
@@ -117,6 +198,7 @@ bool obs_module_load(void)
 	 * refresh: a closed dock must not leave a missing or busy device
 	 * unopened for the whole session. */
 	master_mix_start_device_timer();
+	register_hotkeys();
 
 	blog(LOG_INFO, "[Master Audio Mix] loaded successfully");
 	return true;
@@ -125,6 +207,7 @@ bool obs_module_load(void)
 void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(frontend_event, NULL);
+	unregister_hotkeys();
 	/* Before the bus goes away: the tick uses it. */
 	master_mix_stop_device_timer();
 	master_mix_destroy_dock();

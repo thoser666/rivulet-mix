@@ -30,10 +30,15 @@
 #include <string.h>
 
 #include "master-mix.h"
+#include "master-mix-compress.h"
 #include "master-mix-cycle.h"
 #include "master-mix-device.h"
 #include "master-mix-dsp.h"
+#include "master-mix-duck.h"
+#include "master-mix-loudness.h"
 #include "master-mix-output.h"
+#include "master-mix-preset.h"
+#include "master-mix-track.h"
 #include "master-mix-trim.h"
 #include "master-mix-ts.h"
 
@@ -82,6 +87,64 @@ struct master_mix {
 	 * limiter is owned by the audio thread. */
 	bool limiter_enabled;
 	struct master_mix_limiter limiter;
+	float limiter_threshold_db;
+	float limiter_release_ms;
+	/* Audio-thread cache: when the requested parameters differ, the
+	 * limiter is re-initialised at the start of the block. */
+	float limiter_applied_threshold_db;
+	float limiter_applied_release_ms;
+
+	/* Optional master compressor, before the limiter. */
+	bool compressor_enabled;
+	float compressor_threshold_db;
+	float compressor_ratio;
+	float compressor_attack_ms;
+	float compressor_release_ms;
+	struct master_mix_compressor compressor;
+	bool compressor_applied;
+	float compressor_applied_threshold_db;
+	float compressor_applied_ratio;
+	float compressor_applied_attack_ms;
+	float compressor_applied_release_ms;
+
+	/* Auto-ducking: target track is lowered while the trigger track is
+	 * above the threshold, in the plugin bus only. */
+	bool ducking_enabled;
+	int duck_trigger_track;
+	int duck_target_track;
+	float duck_amount_db;
+	struct master_mix_duck duck;
+	bool duck_applied;
+	float duck_applied_amount_db;
+
+	/* Per-track faders and mute (plugin bus; see master-mix-track.h). */
+	float track_gain[MASTER_MIX_MAX_TRACKS];
+	bool track_muted[MASTER_MIX_MAX_TRACKS];
+
+	/* Loudness/peak meter (audio-thread state) and the dock's readout
+	 * mode (0 peak, 1 RMS, 2 short LUFS). */
+	struct master_mix_loudness_meter loudness;
+	int meter_mode;
+
+	/* Extra per-track monitor outputs. The config array is UI-thread
+	 * only; the audio thread sees the slots under ctrl_mutex. */
+	size_t monitor_output_count;
+	struct master_mix_monitor_output
+		monitor_outputs[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	struct master_mix_send_slot {
+		struct master_mix_output *output;
+		int track;
+		float gain;
+	} send_slots[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	float *send_buffers[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	bool send_retry[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	bool send_failure_reported[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	uint64_t send_checked[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+
+	/* Mixer presets and the control-change counter the dock polls. */
+	struct master_mix_presets presets;
+	int preset_cursor;
+	unsigned revision;
 
 	/* Level snapshot (audio thread writes, UI thread reads). */
 	pthread_mutex_t levels_mutex;
@@ -297,13 +360,91 @@ static void finalise_master(struct master_mix *mix)
 	float gain;
 	float monitor_gain;
 	bool limiter_enabled;
+	float limiter_threshold_db;
+	float limiter_release_ms;
+	bool compressor_enabled;
+	float compressor_threshold_db;
+	float compressor_ratio;
+	float compressor_attack_ms;
+	float compressor_release_ms;
+	bool ducking_enabled;
+	int duck_trigger;
+	int duck_target;
+	float duck_amount;
+	float track_gain[MASTER_MIX_MAX_TRACKS];
+	bool track_muted[MASTER_MIX_MAX_TRACKS];
 	struct master_mix_output *output;
+	struct master_mix_output *send_output[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	int send_track[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	float send_gain[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	gain = mix->muted ? 0.0f : (mix->trim_mode ? 1.0f : mix->gain);
 	monitor_gain = mix->monitor_gain;
 	limiter_enabled = mix->limiter_enabled;
+	limiter_threshold_db = mix->limiter_threshold_db;
+	limiter_release_ms = mix->limiter_release_ms;
+	compressor_enabled = mix->compressor_enabled;
+	compressor_threshold_db = mix->compressor_threshold_db;
+	compressor_ratio = mix->compressor_ratio;
+	compressor_attack_ms = mix->compressor_attack_ms;
+	compressor_release_ms = mix->compressor_release_ms;
+	ducking_enabled = mix->ducking_enabled;
+	duck_trigger = mix->duck_trigger_track;
+	duck_target = mix->duck_target_track;
+	duck_amount = mix->duck_amount_db;
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		track_gain[i] = mix->track_gain[i];
+		track_muted[i] = mix->track_muted[i];
+	}
+	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
+		send_output[i] = mix->send_slots[i].output;
+		send_track[i] = mix->send_slots[i].track;
+		send_gain[i] = mix->send_slots[i].gain;
+	}
 	output = mix->output;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
+
+	/* Per-track faders and mute act on the captured copies, so the master
+	 * bus and the per-track monitor outputs follow them while OBS' own
+	 * stream/record mix stays untouched. */
+	unsigned char muted_bytes[MASTER_MIX_MAX_TRACKS];
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
+		muted_bytes[i] = track_muted[i] ? 1 : 0;
+	float track_peaks[MASTER_MIX_MAX_TRACKS] = {0};
+	master_mix_track_apply(mix->mix_buffers, MASTER_MIX_MAX_TRACKS,
+			       track_gain, muted_bytes, channels, frames,
+			       track_peaks);
+
+	/* Auto-ducking: envelope from the trigger track's post-fader peak,
+	 * applied to the target track's buffer before the sum. */
+	if (ducking_enabled) {
+		if (!mix->duck_applied ||
+		    mix->duck_applied_amount_db != duck_amount) {
+			master_mix_duck_init(&mix->duck, duck_amount,
+					     MASTER_MIX_DUCK_DEFAULT_ATTACK_MS,
+					     MASTER_MIX_DUCK_DEFAULT_RELEASE_MS,
+					     mix->sample_rate);
+			mix->duck_applied = true;
+			mix->duck_applied_amount_db = duck_amount;
+		}
+		const float trigger_peak =
+			(duck_trigger >= 0 &&
+			 duck_trigger < MASTER_MIX_MAX_TRACKS)
+				? track_peaks[duck_trigger]
+				: 0.0f;
+		const float duck_gain = master_mix_duck_process(
+			&mix->duck, trigger_peak, frames);
+		if (duck_gain < 1.0f &&
+		    duck_target >= 0 && duck_target < MASTER_MIX_MAX_TRACKS &&
+		    mix->mix_buffers[duck_target]) {
+			master_mix_dsp_apply_gain(mix->mix_buffers[duck_target],
+						  channels, frames, duck_gain);
+			track_peaks[duck_target] *= duck_gain;
+		}
+	} else if (mix->duck_applied) {
+		master_mix_duck_reset(&mix->duck);
+		mix->duck_applied = false;
+	}
 
 	float pre_peak = 0.0f;
 	float post_peak = 0.0f;
@@ -311,19 +452,67 @@ static void finalise_master(struct master_mix *mix)
 			   MASTER_MIX_MAX_TRACKS, channels, frames, gain,
 			   &pre_peak, &post_peak);
 
+	/* Optional bus compressor, before the limiter. Parameters are
+	 * re-read each block; a change re-initialises the stage (envelope
+	 * from silence) so a settings file with bad values is clamped. */
+	float compressor_reduction = 0.0f;
+	if (compressor_enabled) {
+		if (!mix->compressor_applied ||
+		    mix->compressor_applied_threshold_db !=
+			    compressor_threshold_db ||
+		    mix->compressor_applied_ratio != compressor_ratio ||
+		    mix->compressor_applied_attack_ms != compressor_attack_ms ||
+		    mix->compressor_applied_release_ms != compressor_release_ms) {
+			master_mix_compressor_init(&mix->compressor,
+						   compressor_threshold_db,
+						   compressor_ratio,
+						   compressor_attack_ms,
+						   compressor_release_ms,
+						   mix->sample_rate);
+			mix->compressor_applied = true;
+			mix->compressor_applied_threshold_db =
+				compressor_threshold_db;
+			mix->compressor_applied_ratio = compressor_ratio;
+			mix->compressor_applied_attack_ms = compressor_attack_ms;
+			mix->compressor_applied_release_ms =
+				compressor_release_ms;
+		}
+		compressor_reduction = master_mix_compressor_process(
+			&mix->compressor, mix->bus, channels, frames);
+	} else if (mix->compressor_applied) {
+		master_mix_compressor_reset(&mix->compressor);
+		mix->compressor_applied = false;
+	}
+
 	/* The limiter keeps the bus at its threshold instead of letting a hot
 	 * mix hard-clip. Off, the bus is clamped as before; switched off, the
 	 * envelope is reset so switching it back on starts from unity. */
 	float reduction = 0.0f;
-	if (limiter_enabled)
+	if (limiter_enabled) {
+		if (mix->limiter_applied_threshold_db != limiter_threshold_db ||
+		    mix->limiter_applied_release_ms != limiter_release_ms) {
+			master_mix_limiter_init(&mix->limiter,
+				master_mix_loudness_db_to_linear(
+					limiter_threshold_db),
+				limiter_release_ms, mix->sample_rate);
+			mix->limiter_applied_threshold_db = limiter_threshold_db;
+			mix->limiter_applied_release_ms = limiter_release_ms;
+		}
 		reduction = master_mix_limiter_process(&mix->limiter, mix->bus,
 						       channels, frames);
-	else
+	} else {
 		master_mix_limiter_reset(&mix->limiter);
+	}
 
 	/* Safety net for the unclamped path and for rounding in the limiter. */
 	master_mix_dsp_clamp(mix->bus, channels, frames);
 	post_peak = master_mix_dsp_peak(mix->bus, channels, frames);
+
+	/* Loudness / RMS / true-peak measurement of the mastered bus, before
+	 * the monitor volume (the meter shows the bus, not the headphones). */
+	struct master_mix_loudness_result loudness;
+	master_mix_loudness_process(&mix->loudness, mix->bus, channels, frames,
+				    &loudness);
 
 	/* Publish the level snapshot. */
 	pthread_mutex_lock(&mix->levels_mutex);
@@ -333,10 +522,40 @@ static void finalise_master(struct master_mix *mix)
 	lv->peak = post_peak;
 	lv->clipping = pre_peak > 1.0f;
 	lv->limiter_reduction = reduction;
+	lv->compressor_reduction = compressor_reduction;
+	lv->rms = loudness.rms;
+	lv->true_peak = loudness.true_peak;
+	lv->momentary_lufs = loudness.momentary_lufs;
+	lv->short_lufs = loudness.short_lufs;
 	lv->peak_hold = master_mix_dsp_peak_hold(post_peak, lv->peak_hold);
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
-		lv->track_peaks[i] = mix->track_peaks_pending[i];
+		lv->track_peaks[i] = track_peaks[i];
 	pthread_mutex_unlock(&mix->levels_mutex);
+
+	/* Per-track monitor outputs: each plays one post-track-fader track on
+	 * its own device, at its own level. Independent of the master fader
+	 * and of the other sends, so one device can carry e.g. only the mic. */
+	for (size_t s = 0; s < MASTER_MIX_MAX_MONITOR_OUTPUTS; s++) {
+		if (!send_output[s] || send_track[s] < 0 ||
+		    send_track[s] >= MASTER_MIX_MAX_TRACKS ||
+		    !mix->send_buffers[s])
+			continue;
+		const float *src = mix->mix_buffers[send_track[s]];
+		if (!src)
+			continue;
+		const size_t samples = (size_t)channels * frames;
+		memcpy(mix->send_buffers[s], src, samples * sizeof(float));
+		master_mix_dsp_apply_gain(mix->send_buffers[s], channels, frames,
+					  send_gain[s]);
+		struct obs_audio_data ad;
+		memset(&ad, 0, sizeof(ad));
+		for (int c = 0; c < channels; c++)
+			ad.data[c] = (uint8_t *)(mix->send_buffers[s] +
+						 (size_t)c * frames);
+		ad.frames = (uint32_t)frames;
+		ad.timestamp = mix->cycles.last_timestamp;
+		master_mix_output_audio(send_output[s], &ad);
+	}
 
 	/* Monitor volume: scales only what is played back. It runs after the
 	 * level snapshot above (which is what the meter and the clipping
@@ -868,6 +1087,13 @@ static const char *loop_paths_text(unsigned paths)
 		return "monitoring and the output device";
 	if (paths & MASTER_MIX_LOOP_PATH_MONITORING)
 		return "monitoring";
+	if ((paths & MASTER_MIX_LOOP_PATH_OUTPUT) &&
+	    (paths & MASTER_MIX_LOOP_PATH_SEND))
+		return "the output device and a monitor output";
+	if (paths & MASTER_MIX_LOOP_PATH_OUTPUT)
+		return "the output device";
+	if (paths & MASTER_MIX_LOOP_PATH_SEND)
+		return "a monitor output";
 	return "the output device";
 }
 
@@ -922,6 +1148,8 @@ struct monitor_loop_scan {
 	const char *monitor_id;
 	const char *output_id;
 	const char *default_id;
+	const char *extra_ids[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	size_t extra_count;
 	struct master_mix_monitor_loop loop;
 };
 
@@ -953,8 +1181,16 @@ static bool find_monitor_loop_source(void *data, obs_source_t *source)
 		default_id = loop_default_output_id(scan->mix, scan->now);
 		scan->default_id = default_id;
 	}
-	const unsigned paths = master_mix_device_loop_paths(
+	unsigned paths = master_mix_device_loop_paths(
 		device, scan->monitor_id, scan->output_id, default_id);
+	/* A per-track monitor output on the same device is the same loop. */
+	for (size_t i = 0; i < scan->extra_count && !paths; i++) {
+		if (scan->extra_ids[i] && *scan->extra_ids[i] &&
+		    (master_mix_device_loop_paths(device, "", scan->extra_ids[i],
+					  default_id) &
+			     MASTER_MIX_LOOP_PATH_OUTPUT))
+			paths |= MASTER_MIX_LOOP_PATH_SEND;
+	}
 	if (paths) {
 		const char *name = obs_source_get_name(source);
 		scan->loop.active = true;
@@ -1020,10 +1256,23 @@ static void monitor_loop_check(struct master_mix *mix, bool force)
 					: "";
 	scan.monitor_id = monitor_id;
 	scan.output_id = output_id;
+	for (size_t i = 0; i < mix->monitor_output_count &&
+			    i < MASTER_MIX_MAX_MONITOR_OUTPUTS;
+	     i++) {
+		if (mix->monitor_outputs[i].device[0])
+			scan.extra_ids[scan.extra_count++] =
+				mix->monitor_outputs[i].device;
+	}
 
-	if (*monitor_id || *output_id) {
-		if (master_mix_device_is_default(monitor_id) ||
-		    master_mix_device_is_default(output_id))
+	if (*monitor_id || *output_id || scan.extra_count) {
+		bool wants_default = master_mix_device_is_default(
+					     monitor_id) ||
+					master_mix_device_is_default(output_id);
+		for (size_t i = 0; i < scan.extra_count && !wants_default;
+		     i++)
+			wants_default = master_mix_device_is_default(
+				scan.extra_ids[i]);
+		if (wants_default)
 			scan.default_id = loop_default_output_id(mix, now);
 		scan.mix = mix;
 		scan.now = now;
@@ -1078,6 +1327,23 @@ bool master_mix_init(void)
 	mix->mix_frames = AUDIO_OUTPUT_FRAMES;
 	mix->gain = 1.0f;
 	mix->monitor_gain = 1.0f;
+	mix->limiter_threshold_db = -1.0f;
+	mix->limiter_release_ms = 100.0f;
+	mix->limiter_applied_threshold_db = -1.0f;
+	mix->limiter_applied_release_ms = 100.0f;
+	mix->compressor_threshold_db = MASTER_MIX_COMPRESS_DEFAULT_THRESHOLD_DB;
+	mix->compressor_ratio = MASTER_MIX_COMPRESS_DEFAULT_RATIO;
+	mix->compressor_attack_ms = MASTER_MIX_COMPRESS_DEFAULT_ATTACK_MS;
+	mix->compressor_release_ms = MASTER_MIX_COMPRESS_DEFAULT_RELEASE_MS;
+	mix->duck_trigger_track = 0;
+	mix->duck_target_track = 1;
+	mix->duck_amount_db = MASTER_MIX_DUCK_DEFAULT_AMOUNT_DB;
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		mix->track_gain[i] = MASTER_MIX_TRACK_GAIN_DEFAULT;
+		mix->track_muted[i] = false;
+	}
+	mix->meter_mode = 0;
+	master_mix_presets_init(&mix->presets);
 	master_mix_limiter_init(&mix->limiter, MASTER_MIX_LIMITER_THRESHOLD,
 				MASTER_MIX_LIMITER_RELEASE_MS, mix->sample_rate);
 	master_mix_cycle_reset(&mix->cycles, MASTER_MIX_MAX_TRACKS);
@@ -1086,6 +1352,7 @@ bool master_mix_init(void)
 		blog(LOG_ERROR, "[Master Audio Mix] unsupported speaker layout");
 		return false;
 	}
+	master_mix_loudness_init(&mix->loudness, mix->sample_rate, mix->channels);
 
 	pthread_mutex_init_value(&mix->ctrl_mutex);
 	pthread_mutex_init_value(&mix->levels_mutex);
@@ -1100,6 +1367,9 @@ bool master_mix_init(void)
 		mix->mix_buffers[i] =
 			bzalloc((size_t)mix->channels * frames * sizeof(float));
 	mix->bus = bzalloc((size_t)mix->channels * frames * sizeof(float));
+	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++)
+		mix->send_buffers[i] =
+			bzalloc((size_t)mix->channels * frames * sizeof(float));
 
 	/* Create the bus source. The source type must already be registered.
 	 * It is private: it must live for the whole session and never be part
@@ -1177,6 +1447,15 @@ void master_mix_shutdown(void)
 		master_mix_output_destroy(mix->output);
 		mix->output = NULL;
 	}
+	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
+		if (mix->send_slots[i].output) {
+			master_mix_output_destroy(mix->send_slots[i].output);
+			mix->send_slots[i].output = NULL;
+		}
+		bfree(mix->send_buffers[i]);
+		mix->send_buffers[i] = NULL;
+	}
+	mix->monitor_output_count = 0;
 	take_retired_outputs(mix);
 	bfree(mix->output_device_id);
 	mix->output_device_id = NULL;
@@ -1313,6 +1592,416 @@ bool master_mix_get_limiter(void)
 	return enabled;
 }
 
+static float clamp_value(float value, float lo, float hi, float fallback)
+{
+	if (!(value == value))
+		return fallback;
+	if (value < lo)
+		return lo;
+	if (value > hi)
+		return hi;
+	return value;
+}
+
+void master_mix_set_limiter_params(float threshold_db, float release_ms)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	threshold_db = clamp_value(threshold_db, -20.0f, 0.0f, -1.0f);
+	release_ms = clamp_value(release_ms, 10.0f, 1000.0f, 100.0f);
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->limiter_threshold_db = threshold_db;
+	mix->limiter_release_ms = release_ms;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_get_limiter_params(float *threshold_db, float *release_ms)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (threshold_db)
+		*threshold_db = mix->limiter_threshold_db;
+	if (release_ms)
+		*release_ms = mix->limiter_release_ms;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_set_track_gain(int track, float gain)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || track < 0 || track >= MASTER_MIX_MAX_TRACKS)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->track_gain[track] = master_mix_track_gain_clamp(gain);
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+float master_mix_get_track_gain(int track)
+{
+	struct master_mix *mix = &g_mix;
+	if (track < 0 || track >= MASTER_MIX_MAX_TRACKS)
+		return 1.0f;
+	float gain;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	gain = mix->track_gain[track];
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return gain;
+}
+
+void master_mix_set_track_muted(int track, bool muted)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || track < 0 || track >= MASTER_MIX_MAX_TRACKS)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->track_muted[track] = muted;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+bool master_mix_get_track_muted(int track)
+{
+	struct master_mix *mix = &g_mix;
+	if (track < 0 || track >= MASTER_MIX_MAX_TRACKS)
+		return false;
+	bool muted;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	muted = mix->track_muted[track];
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return muted;
+}
+
+void master_mix_set_compressor(bool enabled)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->compressor_enabled = enabled;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+bool master_mix_get_compressor(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool enabled = mix->compressor_enabled;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return enabled;
+}
+
+void master_mix_set_compressor_params(float threshold_db, float ratio,
+				      float attack_ms, float release_ms)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->compressor_threshold_db = clamp_value(
+		threshold_db, -60.0f, 0.0f,
+		MASTER_MIX_COMPRESS_DEFAULT_THRESHOLD_DB);
+	mix->compressor_ratio = clamp_value(
+		ratio, 1.0f, 20.0f, MASTER_MIX_COMPRESS_DEFAULT_RATIO);
+	mix->compressor_attack_ms = clamp_value(
+		attack_ms, 0.1f, 200.0f,
+		MASTER_MIX_COMPRESS_DEFAULT_ATTACK_MS);
+	mix->compressor_release_ms = clamp_value(
+		release_ms, 1.0f, 2000.0f,
+		MASTER_MIX_COMPRESS_DEFAULT_RELEASE_MS);
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_get_compressor_params(float *threshold_db, float *ratio,
+				      float *attack_ms, float *release_ms)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (threshold_db)
+		*threshold_db = mix->compressor_threshold_db;
+	if (ratio)
+		*ratio = mix->compressor_ratio;
+	if (attack_ms)
+		*attack_ms = mix->compressor_attack_ms;
+	if (release_ms)
+		*release_ms = mix->compressor_release_ms;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_set_ducking(bool enabled)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->ducking_enabled = enabled;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+bool master_mix_get_ducking(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool enabled = mix->ducking_enabled;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return enabled;
+}
+
+void master_mix_set_ducking_params(int trigger_track, int target_track,
+				   float amount_db)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	if (trigger_track < 0)
+		trigger_track = 0;
+	if (trigger_track >= MASTER_MIX_MAX_TRACKS)
+		trigger_track = MASTER_MIX_MAX_TRACKS - 1;
+	if (target_track < 0)
+		target_track = 0;
+	if (target_track >= MASTER_MIX_MAX_TRACKS)
+		target_track = MASTER_MIX_MAX_TRACKS - 1;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->duck_trigger_track = trigger_track;
+	mix->duck_target_track = target_track;
+	mix->duck_amount_db = clamp_value(amount_db, 0.0f, 30.0f,
+					  MASTER_MIX_DUCK_DEFAULT_AMOUNT_DB);
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_get_ducking_params(int *trigger_track, int *target_track,
+				   float *amount_db)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (trigger_track)
+		*trigger_track = mix->duck_trigger_track;
+	if (target_track)
+		*target_track = mix->duck_target_track;
+	if (amount_db)
+		*amount_db = mix->duck_amount_db;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_set_meter_mode(int mode)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	if (mode < 0)
+		mode = 0;
+	if (mode > 2)
+		mode = 2;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->meter_mode = mode;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+int master_mix_get_meter_mode(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const int mode = mix->meter_mode;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return mode;
+}
+
+unsigned master_mix_get_revision(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const unsigned revision = mix->revision;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return revision;
+}
+
+/* Fills @p state with the current controls. Caller holds ctrl_mutex. */
+static void state_from_mix_locked(const struct master_mix *mix,
+				  struct master_mix_state *state)
+{
+	memset(state, 0, sizeof(*state));
+	state->gain = mix->gain;
+	state->monitor_gain = mix->monitor_gain;
+	state->muted = mix->muted;
+	state->limiter = mix->limiter_enabled;
+	state->limiter_threshold_db = mix->limiter_threshold_db;
+	state->limiter_release_ms = mix->limiter_release_ms;
+	state->compressor = mix->compressor_enabled;
+	state->compressor_threshold_db = mix->compressor_threshold_db;
+	state->compressor_ratio = mix->compressor_ratio;
+	state->compressor_attack_ms = mix->compressor_attack_ms;
+	state->compressor_release_ms = mix->compressor_release_ms;
+	state->ducking = mix->ducking_enabled;
+	state->duck_trigger_track = mix->duck_trigger_track;
+	state->duck_target_track = mix->duck_target_track;
+	state->duck_amount_db = mix->duck_amount_db;
+	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS; i++) {
+		state->track_gain[i] = mix->track_gain[i];
+		state->track_muted[i] = mix->track_muted[i];
+	}
+	master_mix_state_sanitize(state);
+}
+
+/* Applies @p state to the controls. Caller holds ctrl_mutex. */
+static void state_to_mix_locked(struct master_mix *mix,
+				const struct master_mix_state *state)
+{
+	struct master_mix_state clean = *state;
+	master_mix_state_sanitize(&clean);
+	mix->gain = clean.gain;
+	mix->monitor_gain = clean.monitor_gain;
+	mix->muted = clean.muted;
+	mix->limiter_enabled = clean.limiter;
+	mix->limiter_threshold_db = clean.limiter_threshold_db;
+	mix->limiter_release_ms = clean.limiter_release_ms;
+	mix->compressor_enabled = clean.compressor;
+	mix->compressor_threshold_db = clean.compressor_threshold_db;
+	mix->compressor_ratio = clean.compressor_ratio;
+	mix->compressor_attack_ms = clean.compressor_attack_ms;
+	mix->compressor_release_ms = clean.compressor_release_ms;
+	mix->ducking_enabled = clean.ducking;
+	mix->duck_trigger_track = clean.duck_trigger_track;
+	mix->duck_target_track = clean.duck_target_track;
+	mix->duck_amount_db = clean.duck_amount_db;
+	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS &&
+			i < MASTER_MIX_MAX_TRACKS;
+	     i++) {
+		mix->track_gain[i] = clean.track_gain[i];
+		mix->track_muted[i] = clean.track_muted[i];
+	}
+	mix->revision++;
+}
+
+size_t master_mix_get_preset_count(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const size_t count = mix->presets.count;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return count;
+}
+
+const char *master_mix_get_preset_name(size_t index)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const char *name = index < mix->presets.count
+				   ? mix->presets.items[index].name
+				   : "";
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return name;
+}
+
+int master_mix_get_preset_index(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	int index = mix->preset_cursor;
+	if (index < 0)
+		index = 0;
+	if (mix->presets.count > 0 && index >= (int)mix->presets.count)
+		index = (int)mix->presets.count - 1;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return index;
+}
+
+bool master_mix_save_preset(const char *name)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || !name)
+		return false;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	struct master_mix_state state;
+	state_from_mix_locked(mix, &state);
+	const char *stored =
+		master_mix_presets_add(&mix->presets, name, &state);
+	if (stored) {
+		mix->preset_cursor = master_mix_presets_find(&mix->presets,
+							     name);
+		mix->revision++;
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return stored != NULL;
+}
+
+bool master_mix_delete_preset(size_t index)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool ok = master_mix_presets_remove(&mix->presets, index);
+	if (ok) {
+		if ((int)index < mix->preset_cursor)
+			mix->preset_cursor--;
+		if (mix->preset_cursor >= (int)mix->presets.count)
+			mix->preset_cursor = mix->presets.count
+						   ? (int)mix->presets.count - 1
+						   : 0;
+		mix->revision++;
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return ok;
+}
+
+bool master_mix_apply_preset(size_t index)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return false;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (index >= mix->presets.count) {
+		pthread_mutex_unlock(&mix->ctrl_mutex);
+		return false;
+	}
+	state_to_mix_locked(mix, &mix->presets.items[index].state);
+	mix->preset_cursor = (int)index;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	if (mix->trim_mode) {
+		trim_apply_all(mix);
+		trim_sync_sources(mix);
+	}
+	return true;
+}
+
+void master_mix_hotkey_toggle_mute(void)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->muted = !mix->muted;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_hotkey_step_preset(int direction)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (mix->presets.count > 0) {
+		int index = mix->preset_cursor;
+		if (direction < 0)
+			index = (index <= 0 ? (int)mix->presets.count : index) - 1;
+		else
+			index = (index + 1) % (int)mix->presets.count;
+		state_to_mix_locked(mix, &mix->presets.items[index].state);
+		mix->preset_cursor = index;
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	if (mix->trim_mode) {
+		trim_apply_all(mix);
+		trim_sync_sources(mix);
+	}
+}
+
 void master_mix_set_monitoring(bool enabled)
 {
 	struct master_mix *mix = &g_mix;
@@ -1409,6 +2098,156 @@ static void output_device_install(struct master_mix *mix,
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	output_retire(mix, previous);
+}
+
+/* Extra per-track monitor outputs. Same ownership rule as the main output:
+ * the UI thread swaps a slot under ctrl_mutex and retires the old output for
+ * the audio thread to destroy on its next block. */
+static void send_slot_install(struct master_mix *mix, size_t index,
+			      struct master_mix_output *output, int track,
+			      float gain)
+{
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	struct master_mix_output *previous = mix->send_slots[index].output;
+	mix->send_slots[index].output = output;
+	mix->send_slots[index].track = track;
+	mix->send_slots[index].gain = gain;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+
+	output_retire(mix, previous);
+}
+
+/* True when no output (main or send) is waiting for its device or retrying. */
+static bool send_outputs_healthy(const struct master_mix *mix)
+{
+	if (mix->output_device_pending || mix->output_device_open_retry)
+		return false;
+	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
+		if (mix->send_retry[i])
+			return false;
+	}
+	return true;
+}
+
+/* Opens one output per configured send. Called from the UI thread after any
+ * change to the send list (add, update, remove, profile load). */
+static void send_slots_rebuild(struct master_mix *mix)
+{
+	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
+		struct master_mix_output *output = NULL;
+		const bool used = i < mix->monitor_output_count;
+		const char *device = used ? mix->monitor_outputs[i].device : "";
+		if (used && *device) {
+			output = master_mix_output_create(device);
+			if (!output) {
+				blog(LOG_WARNING,
+				     "[Master Audio Mix] failed to open monitor output "
+				     "'%s'; retrying",
+				     device);
+				report_status(MASTER_MIX_STATUS_ERROR,
+					      STATUS_TOPIC_DEVICE,
+					      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
+					      device, NULL, 0);
+				mix->send_retry[i] = true;
+				mix->send_failure_reported[i] = true;
+				mix->send_checked[i] = os_gettime_ns();
+			} else {
+				mix->send_retry[i] = false;
+				mix->send_failure_reported[i] = false;
+			}
+		} else {
+			mix->send_retry[i] = false;
+			mix->send_failure_reported[i] = false;
+		}
+		send_slot_install(mix, i, output,
+				  used ? mix->monitor_outputs[i].track : 0,
+				  used ? mix->monitor_outputs[i].gain : 1.0f);
+	}
+	if (send_outputs_healthy(mix))
+		status_clear_topic(STATUS_TOPIC_DEVICE);
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+size_t master_mix_get_monitor_outputs(struct master_mix_monitor_output *out,
+				      size_t max)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const size_t total = mix->monitor_output_count;
+	if (out && max > 0) {
+		const size_t count = total < max ? total : max;
+		for (size_t i = 0; i < count; i++)
+			out[i] = mix->monitor_outputs[i];
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return total;
+}
+
+bool master_mix_add_monitor_output(const char *device_id, int track,
+				   float gain)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || mix->monitor_output_count >=
+				   MASTER_MIX_MAX_MONITOR_OUTPUTS)
+		return false;
+	const char *device = device_id ? device_id : "";
+	if (strlen(device) >= MASTER_MIX_MONITOR_DEVICE_MAX)
+		return false;
+	struct master_mix_monitor_output *cfg =
+		&mix->monitor_outputs[mix->monitor_output_count];
+	memset(cfg, 0, sizeof(*cfg));
+	snprintf(cfg->device, sizeof(cfg->device), "%s", device);
+	cfg->track = track < 0 ? 0 : (track >= MASTER_MIX_MAX_TRACKS
+						      ? MASTER_MIX_MAX_TRACKS - 1
+						      : track);
+	cfg->gain = master_mix_track_gain_clamp(gain);
+	mix->monitor_output_count++;
+	send_slots_rebuild(mix);
+	return true;
+}
+
+bool master_mix_update_monitor_output(size_t index, const char *device_id,
+				      int track, float gain)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || index >= mix->monitor_output_count)
+		return false;
+	const char *device = device_id ? device_id : "";
+	if (strlen(device) >= MASTER_MIX_MONITOR_DEVICE_MAX)
+		return false;
+	struct master_mix_monitor_output *cfg = &mix->monitor_outputs[index];
+	const bool device_changed = strcmp(cfg->device, device) != 0;
+	snprintf(cfg->device, sizeof(cfg->device), "%s", device);
+	cfg->track = track < 0 ? 0 : (track >= MASTER_MIX_MAX_TRACKS
+						      ? MASTER_MIX_MAX_TRACKS - 1
+						      : track);
+	cfg->gain = master_mix_track_gain_clamp(gain);
+	if (device_changed) {
+		send_slots_rebuild(mix);
+	} else {
+		pthread_mutex_lock(&mix->ctrl_mutex);
+		mix->send_slots[index].track = cfg->track;
+		mix->send_slots[index].gain = cfg->gain;
+		mix->revision++;
+		pthread_mutex_unlock(&mix->ctrl_mutex);
+	}
+	return true;
+}
+
+bool master_mix_remove_monitor_output(size_t index)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || index >= mix->monitor_output_count)
+		return false;
+	for (size_t i = index; i + 1 < mix->monitor_output_count; i++)
+		mix->monitor_outputs[i] = mix->monitor_outputs[i + 1];
+	mix->monitor_output_count--;
+	memset(&mix->monitor_outputs[mix->monitor_output_count], 0,
+	       sizeof(mix->monitor_outputs[0]));
+	send_slots_rebuild(mix);
+	return true;
 }
 
 /* The device stopped working while it was in use.
@@ -1807,6 +2646,66 @@ void master_mix_device_tick(void)
 		return;
 
 	output_device_retry(mix);
+
+	/* Per-track monitor outputs: notice a lost device, and retry a device
+	 * that could not be opened, at most once a second each. */
+	const uint64_t send_now = os_gettime_ns();
+	for (size_t i = 0; i < mix->monitor_output_count &&
+			    i < MASTER_MIX_MAX_MONITOR_OUTPUTS;
+	     i++) {
+		const char *device = mix->monitor_outputs[i].device;
+		if (!*device)
+			continue;
+		pthread_mutex_lock(&mix->ctrl_mutex);
+		struct master_mix_output *slot = mix->send_slots[i].output;
+		pthread_mutex_unlock(&mix->ctrl_mutex);
+
+		if (slot && master_mix_output_lost(slot)) {
+			blog(LOG_WARNING,
+			     "[Master Audio Mix] monitor output '%s' stopped "
+			     "working; reopening it when it is back",
+			     device);
+			send_slot_install(mix, i, NULL,
+					  mix->monitor_outputs[i].track,
+					  mix->monitor_outputs[i].gain);
+			mix->send_retry[i] = true;
+			mix->send_failure_reported[i] = false;
+			mix->send_checked[i] = send_now;
+			report_status(MASTER_MIX_STATUS_WARNING,
+				      STATUS_TOPIC_DEVICE,
+				      MASTER_MIX_STATUS_MESSAGE_DEVICE_LOST, device,
+				      NULL, 0);
+			slot = NULL;
+		}
+		if (!slot && mix->send_retry[i] &&
+		    master_mix_device_retry_due(
+			    send_now, mix->send_checked[i],
+			    MASTER_MIX_DEVICE_RETRY_INTERVAL_NS)) {
+			mix->send_checked[i] = send_now;
+			struct master_mix_output *next =
+				master_mix_output_create(device);
+			if (next) {
+				send_slot_install(mix, i, next,
+						  mix->monitor_outputs[i].track,
+						  mix->monitor_outputs[i].gain);
+				mix->send_retry[i] = false;
+				mix->send_failure_reported[i] = false;
+				blog(LOG_INFO,
+				     "[Master Audio Mix] monitor output '%s' "
+				     "opened",
+				     device);
+				if (send_outputs_healthy(mix))
+					status_clear_topic(STATUS_TOPIC_DEVICE);
+			} else if (!mix->send_failure_reported[i]) {
+				report_status(MASTER_MIX_STATUS_ERROR,
+					      STATUS_TOPIC_DEVICE,
+					      MASTER_MIX_STATUS_MESSAGE_DEVICE_FAILED,
+					      device, NULL, 0);
+				mix->send_failure_reported[i] = true;
+			}
+		}
+	}
+
 	/* Independent of the dock, so the OBS log gets the loop warning in a
 	 * session whose dock was never opened. */
 	monitor_loop_check(mix, false);
@@ -1866,6 +2765,117 @@ static char *settings_update_profile_path(void)
 	return g_profile_path;
 }
 
+/* Serialises one mixer state into an obs_data object (the same keys the
+ * top-level settings use and every preset item reuses). */
+static void state_write_to_obs_data(obs_data_t *data,
+				    const struct master_mix_state *state)
+{
+	obs_data_set_double(data, "gain", (double)state->gain);
+	obs_data_set_double(data, "monitor_gain", (double)state->monitor_gain);
+	obs_data_set_bool(data, "muted", state->muted);
+	obs_data_set_bool(data, "limiter", state->limiter);
+	obs_data_set_double(data, "limiter_threshold_db",
+			    (double)state->limiter_threshold_db);
+	obs_data_set_double(data, "limiter_release_ms",
+			    (double)state->limiter_release_ms);
+	obs_data_set_bool(data, "compressor", state->compressor);
+	obs_data_set_double(data, "compressor_threshold_db",
+			    (double)state->compressor_threshold_db);
+	obs_data_set_double(data, "compressor_ratio",
+			    (double)state->compressor_ratio);
+	obs_data_set_double(data, "compressor_attack_ms",
+			    (double)state->compressor_attack_ms);
+	obs_data_set_double(data, "compressor_release_ms",
+			    (double)state->compressor_release_ms);
+	obs_data_set_bool(data, "ducking", state->ducking);
+	obs_data_set_int(data, "duck_trigger_track",
+			 state->duck_trigger_track);
+	obs_data_set_int(data, "duck_target_track",
+			 state->duck_target_track);
+	obs_data_set_double(data, "duck_amount_db",
+			    (double)state->duck_amount_db);
+
+	obs_data_array_t *gains = obs_data_array_create();
+	obs_data_array_t *muted = obs_data_array_create();
+	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS; i++) {
+		obs_data_t *g = obs_data_create();
+		obs_data_set_double(g, "v", (double)state->track_gain[i]);
+		obs_data_array_push_back(gains, g);
+		obs_data_release(g);
+		obs_data_t *m = obs_data_create();
+		obs_data_set_bool(m, "v", state->track_muted[i]);
+		obs_data_array_push_back(muted, m);
+		obs_data_release(m);
+	}
+	obs_data_set_array(data, "track_gain", gains);
+	obs_data_set_array(data, "track_muted", muted);
+	obs_data_array_release(gains);
+	obs_data_array_release(muted);
+}
+
+/* Reads a state; missing keys keep their default values. */
+static void state_read_from_obs_data(obs_data_t *data,
+				     struct master_mix_state *state)
+{
+	obs_data_t *merged = obs_data_create();
+	const struct master_mix_state defaults = master_mix_state_default();
+	state_write_to_obs_data(merged, &defaults);
+	obs_data_apply(merged, data);
+
+	struct master_mix_state s = defaults;
+	s.gain = (float)obs_data_get_double(merged, "gain");
+	s.monitor_gain = (float)obs_data_get_double(merged, "monitor_gain");
+	s.muted = obs_data_get_bool(merged, "muted");
+	s.limiter = obs_data_get_bool(merged, "limiter");
+	s.limiter_threshold_db =
+		(float)obs_data_get_double(merged, "limiter_threshold_db");
+	s.limiter_release_ms =
+		(float)obs_data_get_double(merged, "limiter_release_ms");
+	s.compressor = obs_data_get_bool(merged, "compressor");
+	s.compressor_threshold_db =
+		(float)obs_data_get_double(merged, "compressor_threshold_db");
+	s.compressor_ratio =
+		(float)obs_data_get_double(merged, "compressor_ratio");
+	s.compressor_attack_ms =
+		(float)obs_data_get_double(merged, "compressor_attack_ms");
+	s.compressor_release_ms =
+		(float)obs_data_get_double(merged, "compressor_release_ms");
+	s.ducking = obs_data_get_bool(merged, "ducking");
+	s.duck_trigger_track = (int)obs_data_get_int(merged,
+						     "duck_trigger_track");
+	s.duck_target_track = (int)obs_data_get_int(merged,
+						    "duck_target_track");
+	s.duck_amount_db = (float)obs_data_get_double(merged,
+							"duck_amount_db");
+
+	obs_data_array_t *gains = obs_data_get_array(merged, "track_gain");
+	if (gains) {
+		const size_t n = obs_data_array_count(gains);
+		for (size_t i = 0; i < n && i < MASTER_MIX_PRESET_TRACKS;
+		     i++) {
+			obs_data_t *item = obs_data_array_item(gains, i);
+			s.track_gain[i] = (float)obs_data_get_double(item, "v");
+			obs_data_release(item);
+		}
+		obs_data_array_release(gains);
+	}
+	obs_data_array_t *muted = obs_data_get_array(merged, "track_muted");
+	if (muted) {
+		const size_t n = obs_data_array_count(muted);
+		for (size_t i = 0; i < n && i < MASTER_MIX_PRESET_TRACKS;
+		     i++) {
+			obs_data_t *item = obs_data_array_item(muted, i);
+			s.track_muted[i] = obs_data_get_bool(item, "v");
+			obs_data_release(item);
+		}
+		obs_data_array_release(muted);
+	}
+
+	master_mix_state_sanitize(&s);
+	*state = s;
+	obs_data_release(merged);
+}
+
 void master_mix_save_settings(void)
 {
 	struct master_mix *mix = &g_mix;
@@ -1886,15 +2896,47 @@ void master_mix_save_settings(void)
 	obs_data_t *data = obs_data_create();
 
 	pthread_mutex_lock(&mix->ctrl_mutex);
-	obs_data_set_double(data, "gain", (double)mix->gain);
-	obs_data_set_double(data, "monitor_gain", (double)mix->monitor_gain);
-	obs_data_set_bool(data, "muted", mix->muted);
-	obs_data_set_bool(data, "limiter", mix->limiter_enabled);
+	struct master_mix_state state;
+	state_from_mix_locked(mix, &state);
+	const int meter_mode = mix->meter_mode;
+	struct master_mix_presets presets = mix->presets;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
+	state_write_to_obs_data(data, &state);
+	obs_data_set_int(data, "meter_mode", meter_mode);
 	obs_data_set_bool(data, "monitoring", mix->monitoring);
 	obs_data_set_string(data, "output_device",
 			    mix->output_device_id ? mix->output_device_id : "");
+
+	/* Presets: name plus a state object each. */
+	obs_data_array_t *preset_array = obs_data_array_create();
+	for (size_t i = 0; i < presets.count; i++) {
+		obs_data_t *item = obs_data_create();
+		obs_data_set_string(item, "name", presets.items[i].name);
+		state_write_to_obs_data(item, &presets.items[i].state);
+		obs_data_array_push_back(preset_array, item);
+		obs_data_release(item);
+	}
+	obs_data_set_array(data, "presets", preset_array);
+	obs_data_array_release(preset_array);
+
+	/* Extra per-track monitor outputs. */
+	obs_data_array_t *send_array = obs_data_array_create();
+	for (size_t i = 0; i < mix->monitor_output_count &&
+			    i < MASTER_MIX_MAX_MONITOR_OUTPUTS;
+	     i++) {
+		obs_data_t *item = obs_data_create();
+		obs_data_set_string(item, "device",
+				    mix->monitor_outputs[i].device);
+		obs_data_set_int(item, "track",
+				 mix->monitor_outputs[i].track);
+		obs_data_set_double(item, "gain",
+				    (double)mix->monitor_outputs[i].gain);
+		obs_data_array_push_back(send_array, item);
+		obs_data_release(item);
+	}
+	obs_data_set_array(data, "monitor_outputs", send_array);
+	obs_data_array_release(send_array);
 
 	/* While trim mode is on, the journal follows the live entries (the
 	 * user may have moved a source fader since the last write). Once the
@@ -1938,10 +2980,9 @@ void master_mix_load_settings(void)
 
 	/* Defaults, overlaid with whatever the profile file contains. */
 	obs_data_t *data = obs_data_create();
-	obs_data_set_double(data, "gain", 1.0);
-	obs_data_set_double(data, "monitor_gain", 1.0);
-	obs_data_set_bool(data, "muted", false);
-	obs_data_set_bool(data, "limiter", false);
+	const struct master_mix_state defaults = master_mix_state_default();
+	state_write_to_obs_data(data, &defaults);
+	obs_data_set_int(data, "meter_mode", 0);
 	obs_data_set_bool(data, "monitoring", false);
 	obs_data_set_string(data, "output_device", "");
 
@@ -1952,13 +2993,19 @@ void master_mix_load_settings(void)
 	}
 	bfree(file);
 
-	const float gain = (float)obs_data_get_double(data, "gain");
-	const float monitor_gain =
-		(float)obs_data_get_double(data, "monitor_gain");
-	const bool muted = obs_data_get_bool(data, "muted");
-	const bool limiter = obs_data_get_bool(data, "limiter");
+	struct master_mix_state state;
+	state_read_from_obs_data(data, &state);
+	const float gain = state.gain;
+	const float monitor_gain = state.monitor_gain;
+	const bool muted = state.muted;
+	const bool limiter = state.limiter;
 	const bool monitoring = obs_data_get_bool(data, "monitoring");
 	const char *device = obs_data_get_string(data, "output_device");
+	int meter_mode = (int)obs_data_get_int(data, "meter_mode");
+	if (meter_mode < 0)
+		meter_mode = 0;
+	if (meter_mode > 2)
+		meter_mode = 2;
 
 	/* The first load of a session is the one that repairs what a session
 	 * which ended while trimming left in the scene collection; every later
@@ -1984,11 +3031,90 @@ void master_mix_load_settings(void)
 		     (int)live);
 	}
 
-	master_mix_set_gain(gain);
-	master_mix_set_monitor_gain(monitor_gain);
-	master_mix_set_muted(muted);
-	master_mix_set_limiter(limiter);
 	master_mix_set_monitoring(monitoring);
+
+	/* Apply the saved controls under the lock in one step, so the audio
+	 * thread never sees half of a profile (e.g. a new limiter threshold
+	 * with the old ratio or track gains). */
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	state_to_mix_locked(mix, &state);
+	mix->meter_mode = meter_mode;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+
+	/* Presets of this profile. Parsing OBS data can allocate and takes time,
+	 * so it happens before ctrl_mutex is taken; the audio thread must not
+	 * wait for profile parsing. */
+	struct master_mix_preset loaded_presets[MASTER_MIX_MAX_PRESETS];
+	size_t loaded_preset_count = 0;
+	obs_data_array_t *preset_array =
+		obs_data_get_array(data, "presets");
+	if (preset_array) {
+		const size_t n = obs_data_array_count(preset_array);
+		for (size_t i = 0;
+		     i < n && loaded_preset_count < MASTER_MIX_MAX_PRESETS;
+		     i++) {
+			obs_data_t *item = obs_data_array_item(preset_array, i);
+			struct master_mix_preset *preset =
+				&loaded_presets[loaded_preset_count];
+			memset(preset, 0, sizeof(*preset));
+			const char *name = obs_data_get_string(item, "name");
+			snprintf(preset->name, sizeof(preset->name), "%s",
+				 name ? name : "");
+			state_read_from_obs_data(item, &preset->state);
+			loaded_preset_count++;
+			obs_data_release(item);
+		}
+		obs_data_array_release(preset_array);
+	}
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	master_mix_presets_init(&mix->presets);
+	for (size_t i = 0; i < loaded_preset_count; i++)
+		master_mix_presets_add(&mix->presets, loaded_presets[i].name,
+				       &loaded_presets[i].state);
+	mix->preset_cursor = 0;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+
+	/* Extra per-track monitor outputs of this profile. The configs are
+	 * read here and the devices opened by send_slots_rebuild on this UI
+	 * thread; outputs of the profile we left are retired to the audio
+	 * thread. */
+	struct master_mix_monitor_output
+		loaded_sends[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	size_t loaded_send_count = 0;
+	obs_data_array_t *send_array =
+		obs_data_get_array(data, "monitor_outputs");
+	if (send_array) {
+		const size_t n = obs_data_array_count(send_array);
+		for (size_t i = 0; i < n &&
+				    loaded_send_count <
+					    MASTER_MIX_MAX_MONITOR_OUTPUTS;
+		     i++) {
+			obs_data_t *item = obs_data_array_item(send_array, i);
+			struct master_mix_monitor_output *cfg =
+				&loaded_sends[loaded_send_count];
+			memset(cfg, 0, sizeof(*cfg));
+			snprintf(cfg->device, sizeof(cfg->device), "%s",
+				 obs_data_get_string(item, "device"));
+			cfg->track = (int)obs_data_get_int(item, "track");
+			if (cfg->track < 0)
+				cfg->track = 0;
+			if (cfg->track >= MASTER_MIX_MAX_TRACKS)
+				cfg->track = MASTER_MIX_MAX_TRACKS - 1;
+			cfg->gain = master_mix_track_gain_clamp(
+				(float)obs_data_get_double(item, "gain"));
+			loaded_send_count++;
+			obs_data_release(item);
+		}
+		obs_data_array_release(send_array);
+	}
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->monitor_output_count = loaded_send_count;
+	if (loaded_send_count > 0)
+		memcpy(mix->monitor_outputs, loaded_sends,
+		       loaded_send_count * sizeof(loaded_sends[0]));
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	send_slots_rebuild(mix);
 
 	/* A persisted device can be gone by the time the profile is loaded.
 	 * Its selection is kept: the setter closes the output, keeps the id in

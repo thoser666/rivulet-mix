@@ -4,6 +4,9 @@
 
 ### Added
 
+- **Mixer controls on the plugin bus.** Per-track faders and mute (1–6, with post-fader track meters), an adjustable limiter (threshold -20..0 dBFS, release 10..1000 ms), an optional master compressor before the limiter (threshold, ratio, attack, release, gain reduction readout), auto-ducking one track while another track is above -30 dBFS, and up to four per-track monitor outputs (own device, own track, own level). All of these act on the plugin's master bus and playback paths, not on OBS' own stream/record mix. Every value is persisted per profile.
+- **More meter readings and a streaming warning.** The dock's master readout switches between peak, RMS and short-term LUFS (K-weighting, ~3 s window), with a true-peak estimate (4x interpolation). A warning appears while short-term loudness is above -14 LUFS or true peak is above -1 dBTP.
+- **Mixer presets and hotkeys.** Save, recall and delete mixer control states (master and monitor gain, mute, limiter, compressor, ducking, track faders/mute) per profile. OBS hotkeys toggle master mute and step to the next/previous preset; the dock follows hotkey changes through a revision counter.
 - **Master fader tooltip.** The dock's master fader tooltip and the README
   now say what the fader changes: without **Monitor Master Bus** or an
   **Output Device** only the master meter, and OBS' stream/record mix only
