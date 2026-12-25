@@ -869,8 +869,8 @@ tests/                   Standalone CTest suites (no OBS dependency, build witho
 ## Roadmap
 
 - Record the master bus to a WAV/FLAC file without feedback ([#62](https://github.com/thoser666/rivulet-mix/issues/62)).
-- Longer peak history.
-- macOS device-output backend (CoreAudio) for the master bus.
+- Longer peak history ([#78](https://github.com/thoser666/rivulet-mix/issues/78)).
+- macOS device-output backend (CoreAudio) for the master bus ([#79](https://github.com/thoser666/rivulet-mix/issues/79)).
 
 ## License
 
