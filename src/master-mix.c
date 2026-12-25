@@ -282,10 +282,16 @@ static void report_status(enum master_mix_status_kind kind,
 	pthread_mutex_lock(&g_status_mutex);
 	g_status.kind = kind;
 	g_status.message = message;
-	if (detail && *detail)
-		snprintf(g_status.detail, sizeof(g_status.detail), "%s", detail);
-	else
+	if (detail && *detail) {
+		/* Explicit truncation: detail can be a full recorder path. */
+		size_t len = strlen(detail);
+		if (len >= sizeof(g_status.detail))
+			len = sizeof(g_status.detail) - 1;
+		memcpy(g_status.detail, detail, len);
+		g_status.detail[len] = '\0';
+	} else {
 		g_status.detail[0] = '\0';
+	}
 	memset(g_status.values, 0, sizeof(g_status.values));
 	if (values) {
 		if (value_count > MASTER_MIX_STATUS_VALUES_MAX)
