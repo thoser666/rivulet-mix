@@ -409,7 +409,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` runs seven suites:
+`ctest` runs thirteen suites:
 
 | Test | Covers |
 | --- | --- |
@@ -419,6 +419,12 @@ ctest --test-dir build --output-on-failure
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |
 | `master-mix-trim-tests` | Add/find/remove (swap removal), gain-relative rebase, target volumes, journal capture (unnamed sources skipped, duplicate names deduped, UUIDs recorded), one entry per UUID and per name, a renamed source matched by UUID, a deleted source whose name was reused *not* inheriting its volume, format v1 entries falling back to the name, a name-only source kept but counted and expiring after three starts, retirement of applied entries, the load policy for profile switches and resuming the mode, and the scene-collection switch (base volumes restored before OBS saves, nothing carried into the next collection) |
 | `master-mix-device-tests` | Load policy for a stored output device (no selection, `default`, a present device, one that is missing from a usable list, and no list at all yet), the recheck interval (due right away when the device was never checked, not before the interval, and not postponed forever by a clock that moved backwards), the delay before a failed open is repeated (one to two seconds at first, growing with every failure, capped instead of growing without bound), and which playback paths close the loop for a Desktop Audio source (monitoring only, output device only, both, none; with a concrete id and with `default` resolved against the current endpoint), the `default` keyword check, the once-per-appearance log state (one line per appearance, reset when the loop ends, NULL state safe), and which direct fixes the loop warning offers for monitoring and output-only loops (both buttons when monitoring closes the loop, none for output-only) |
+| `master-mix-loudness-tests` | Loudness and peak measurement: initialisation and silence, RMS and peak of a constant and a sine, the true-peak estimate between samples (4x interpolation), the K-weighted loudness calibration in LUFS, the streaming warning flags (short-term LUFS above -14, true peak above -1 dBTP) and the dB conversions |
+| `master-mix-compress-tests` | Master-bus compressor: below the threshold the signal passes through, the ratio reduces above it, one gain for all channels (stereo image), release recovery, reset clears the envelope, parameter sanitising and degenerate inputs |
+| `master-mix-duck-tests` | Auto-ducking envelope: a quiet trigger stays idle, a sustained trigger settles at the amount, release returns to unity, amounts differ, zero amount never ducks, NaN and out-of-range values fall back, reset and NULL safety, odd frame sizes match, a NaN trigger is inactive |
+| `master-mix-preset-tests` | Preset store: defaults, sanitising clamps, NaN fallback, add/find/replace, name rules and limits, remove |
+| `master-mix-track-tests` | Per-track faders and mute: gain clamp, gain and peak, mute zeroes the buffer and reads zero, planar stereo layout, NULL gains and mute fallbacks, NULL and empty safety, zero and NaN gain |
+| `master-mix-integration-tests` | The real `master-mix.c` against the OBS stubs: preset apply and cursor, trim recall while *Trim All Sources* is active, monitor-output lifecycle and retries, loop detection through monitor outputs, the settings round trip (including `preset_index` and bad values), and the clipping indicator after compressor and limiter |
 | `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -6 dB and one at -12 dB sit below the default threshold and above a lowered one; a monitoring loop at 0.9 gain is reported and one at 0.5 gain needs the lowered threshold; a bar of music with changing notes is not reported, which is the case the default is calibrated against; and `--compare` blames the monitoring path only when the copy is in one of the two recordings |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
@@ -862,8 +868,8 @@ tests/                   Standalone CTest suites (no OBS dependency, build witho
 
 ## Roadmap
 
-- Record the master bus to a WAV/FLAC file (custom output) without feedback.
-- Loudness metering (LUFS) and longer peak history.
+- Record the master bus to a WAV/FLAC file without feedback ([#62](https://github.com/thoser666/rivulet-mix/issues/62)).
+- Longer peak history.
 - macOS device-output backend (CoreAudio) for the master bus.
 
 ## License
