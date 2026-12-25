@@ -57,10 +57,12 @@ act on the plugin's master bus, not on OBS' stream/record mix:
    read zero while muted; the source's own OBS fader must not move.
 2. **Limiter parameters:** tick **Limiter**, set threshold and release (for
    example -6 dBFS / 200 ms). A hot mix must hold at the new threshold and the
-   dock must show the gain reduction.
+   dock must show the gain reduction; the clipping indicator must stay dark
+   while the limiter holds the level.
 3. **Compressor:** tick **Compressor** and lower the threshold; the dock must
-   show `Comp -<n> dB` while it works, and the sound must get denser without
-   clipping.
+   show `Comp -<n> dB` while it works, the sound must get denser without
+   clipping, and the clipping indicator must stay dark while the compressor
+   holds the level.
 4. **Auto-ducking:** put a speech source on track 1 and music on track 2,
    enable **Auto-Duck** with Speech = Track 1, Duck = Track 2. The music track
    must drop while the speech track is above -30 dBFS and come back afterwards.

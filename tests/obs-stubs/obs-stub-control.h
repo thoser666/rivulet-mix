@@ -34,5 +34,12 @@ int obs_stub_live_outputs(void);
 int obs_stub_outputs_created(void);
 int obs_stub_outputs_destroyed(void);
 
+/* Delivers one audio block to the raw audio callback registered for
+ * @p mix_idx, as libobs does for one audio cycle. @p planar is a planar
+ * float buffer with @p channels planes of @p frames samples, or NULL for
+ * silence. Returns false when no callback is registered for that mix. */
+bool obs_stub_feed_mix_block(size_t mix_idx, float *planar, int channels,
+			     uint32_t frames, uint64_t timestamp);
+
 struct obs_data *obs_stub_saved_data(const char *profile_dir);
 void obs_stub_clear_saved_data(void);

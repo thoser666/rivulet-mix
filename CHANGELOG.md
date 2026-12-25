@@ -100,6 +100,11 @@
 
 ### Fixed
 
+- **The clipping indicator lit while the limiter or compressor held the level.**
+  It now shows the output of the bus chain: the peak after compressor and
+  limiter, before the safety clamp. It lights only when that output still
+  exceeds 0 dBFS and stays dark while the limiter or compressor pull a hot mix
+  below full scale. Found in the Windows hand pass for 1.1.1.
 - **The percent label under the master fader could be stale.** Recalling a
   preset, stepping presets by hotkey or starting OBS with a saved gain moved
   the fader but left the label at the value from before - 100 % while the fader
@@ -161,16 +166,6 @@
   and the OBS version it links against are therefore the same in every rebuild;
   a fix or a new OBS reaches the image only by moving both pins. `docker/run.sh`
   stops a build whose image date and snapshot date disagree.
-
-### Known issues
-
-Found in the Windows hand pass for 1.1.1 (`docs/hand-pass/1.1.1.md`); cosmetic
-and it does not change what is applied or saved.
-
-- **Clipping indicator with Limiter or Compressor on.** It shows the mix before
-  the master fader and the effects (above 0 dBFS) and therefore also lights
-  while the limiter or compressor hold the output below 0 dBFS. Reset Peak
-  clears it; the master meter shows the output level.
 
 ## 1.1.0 — 2026-12-10
 

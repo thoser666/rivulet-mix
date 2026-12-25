@@ -90,8 +90,8 @@ static void test_finalise_null_mixes_nonzero(void)
 
 static void test_gain_clamping(void)
 {
-	/* Gain above 0 dBFS: the reported pre-peak has to stay unclamped so the
-	 * clipping indicator can fire, while the bus itself is limited. */
+	/* Gain above 0 dBFS: the reported pre-peak has to stay unclamped (the
+	 * real mix, kept for reference), while the bus itself is limited. */
 	float mix[EDGE_CHANNELS * EDGE_PLANE];
 	float bus[EDGE_CHANNELS * EDGE_PLANE];
 	const float *mixes[1];
