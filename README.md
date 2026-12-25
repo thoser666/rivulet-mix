@@ -27,8 +27,8 @@ This plugin implements it as a plugin-side **Master Audio Mix**:
 > route onward). To adjust the actual stream/record level, enable **Trim All
 > Sources**: the fader then scales every source's volume (relative to its
 > individual fader, which stays intact) and is restored when the mode is
-> turned off. The master meter always shows the real mix, so it tells you
-> when the actual output is clipping.
+> turned off. The master meter shows the real level of the final mix, and the
+> clipping indicator lights when the output of the bus chain exceeds 0 dBFS.
 
 ## Download
 
@@ -47,7 +47,7 @@ is not supported. See
 | Feature | Description |
 | --- | --- |
 | Master meter | Post-fader peak of the master bus, dB-scaled, with peak hold. The readout switches between peak, RMS and short-term LUFS; the meter warns in the dock when the short-term loudness is above -14 LUFS or the true-peak estimate is above -1 dBTP. |
-| Clipping indicator | Lights up when the pre-fader mix exceeds 0 dBFS. |
+| Clipping indicator | Lights up when the output of the bus chain exceeds 0 dBFS: the peak after compressor and limiter, before the safety clamp and before the monitor volume. It stays dark while the limiter or compressor hold a hot mix below full scale, and Reset Peak clears it. |
 | Track meters | Peak level of each of the six output track mixes (1–6). Labels use the track names from OBS' advanced output settings (Settings → Output → Advanced → Audio) and update live. Without a track name, the dock uses the name of the source that is routed to exactly one track (for example "Mic" or "Game"); the tooltip lists every source on the track. Tracks with neither fall back to "Track N". |
 | Master fader | 0–150 % linear gain for the master bus. Without **Monitor Master Bus** or an **Output Device** it only changes the master meter; it affects OBS' stream/record mix only in *Trim All Sources* mode. |
 | Mute | Silences the master bus. |
@@ -86,10 +86,13 @@ that cost a bug when broken - is mapped in
   per-mix capture buffers          ──►  track meters (1..6)
         │  summed once per audio block
         ▼
-  master bus (sum of all mixes)    ──►  pre-fader peak → clipping indicator
+  master bus (sum of all mixes)    ──►  pre-fader peak (reference)
         │  master gain / mute (fader)
         ▼
+  compressor (optional)            ──►  gain reduction → dock
+        │
   limiter (optional, -1 dBFS)      ──►  gain reduction → dock
+        │  chain peak → clipping indicator
         │  clamp to ±1 (safety net)
         ▼
   post-fader peak ──► master meter + peak hold
@@ -410,7 +413,7 @@ ctest --test-dir build --output-on-failure
 
 | Test | Covers |
 | --- | --- |
-| `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak (real clipping detection), gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay, limiter (below-threshold passthrough, instant attack per sample, stereo image, release recovery, invalid arguments), monitor volume (the documented playback order: the level snapshot and the limiter come first, so the meter does not move when the headphones are turned down; the 0–100 % slider mapping and its clamp; unity, halving, full mute, invalid arguments) |
+| `master-mix-dsp-tests` | Summing of multiple track mixes, unclamped pre-fader peak, gain/clamp, mute, planar multi-channel layout, silent mixes, peak-hold rise/decay, limiter (below-threshold passthrough, instant attack per sample, stereo image, release recovery, invalid arguments), monitor volume (the documented playback order: the level snapshot and the limiter come first, so the meter does not move when the headphones are turned down; the 0–100 % slider mapping and its clamp; unity, halving, full mute, invalid arguments) |
 | `master-mix-dsp-edge-tests` | Zero channels, zero frames, null source pointers, zero mixes, extreme gain |
 | `master-mix-ts-tests` | Truncation identical to libobs, cycle-clock monotonicity, the lead staying inside OBS' 70 ms smoothing window, and a regression guard proving the old formula would drift |
 | `master-mix-cycle-tests` | Completion independent of block order, one cycle per timestamp, the first cycle never waiting for silence, silence after two missed cycles, a late block replacing the silence, out-of-range mixes |

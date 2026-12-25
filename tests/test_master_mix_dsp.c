@@ -370,11 +370,11 @@ static void test_apply_gain_survives_bad_arguments(void)
 
 static void test_monitor_volume_follows_the_documented_order(void)
 {
-	/* The audio thread does: sum (meter snapshot) -> limiter -> clamp ->
-	 * level snapshot -> monitor volume -> playback. A hot mix therefore
-	 * reports a clipping meter and a limited bus, and turning the monitor
-	 * volume down changes the playback only, never the meter and never the
-	 * limiter's protection. */
+	/* The audio thread does: sum -> compressor -> limiter -> chain peak
+	 * (clipping check) -> clamp -> level snapshot -> monitor volume ->
+	 * playback. A hot mix therefore gets a limited bus, and turning the
+	 * monitor volume down changes the playback only, never the meter and
+	 * never the limiter's protection. */
 	const float t0[2] = {1.5f, -1.5f};
 	const float *mixes[1] = {t0};
 	float bus[2];
@@ -382,7 +382,7 @@ static void test_monitor_volume_follows_the_documented_order(void)
 	struct master_mix_limiter limiter;
 
 	master_mix_dsp_sum(bus, mixes, 1, 1, 2, 1.0f, &pre, &post);
-	CHECK_NEAR(pre, 1.5f, 1e-6);   /* the real mix, for the clip light */
+	CHECK_NEAR(pre, 1.5f, 1e-6);   /* the real mix, kept for reference */
 	CHECK_NEAR(bus[0], 1.5f, 1e-6); /* unclamped, so the limiter sees it */
 
 	master_mix_limiter_init(&limiter, 0.5f, 100.0f, 48000);

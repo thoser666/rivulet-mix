@@ -839,15 +839,29 @@ void signal_handler_disconnect(signal_handler_t *handler, const char *signal,
 	}
 }
 
+/* Raw audio callbacks: stored per mix so the integration tests can feed a
+ * cycle the way libobs does (one callback per mix, same timestamp). */
+struct stub_raw_audio {
+	bool used;
+	void (*callback)(void *param, size_t mix_idx,
+			 struct audio_data *data);
+	void *param;
+};
+
+#define STUB_MAX_RAW_MIXES 8
+static struct stub_raw_audio g_raw_audio[STUB_MAX_RAW_MIXES];
+
 void obs_add_raw_audio_callback(
 	size_t mix_idx, const struct audio_convert_info *info,
 	void (*callback)(void *param, size_t mix_idx, struct audio_data *data),
 	void *param)
 {
-	(void)mix_idx;
 	(void)info;
-	(void)callback;
-	(void)param;
+	if (mix_idx >= STUB_MAX_RAW_MIXES || !callback)
+		return;
+	g_raw_audio[mix_idx].used = true;
+	g_raw_audio[mix_idx].callback = callback;
+	g_raw_audio[mix_idx].param = param;
 }
 
 void obs_remove_raw_audio_callback(
@@ -855,9 +869,36 @@ void obs_remove_raw_audio_callback(
 	void (*callback)(void *param, size_t mix_idx, struct audio_data *data),
 	void *param)
 {
-	(void)mix_idx;
-	(void)callback;
-	(void)param;
+	if (mix_idx >= STUB_MAX_RAW_MIXES)
+		return;
+	if (g_raw_audio[mix_idx].callback == callback &&
+	    g_raw_audio[mix_idx].param == param) {
+		g_raw_audio[mix_idx].used = false;
+		g_raw_audio[mix_idx].callback = NULL;
+		g_raw_audio[mix_idx].param = NULL;
+	}
+}
+
+bool obs_stub_feed_mix_block(size_t mix_idx, float *planar, int channels,
+			     uint32_t frames, uint64_t timestamp)
+{
+	if (mix_idx >= STUB_MAX_RAW_MIXES || !g_raw_audio[mix_idx].used)
+		return false;
+	if (channels < 1)
+		channels = 1;
+	if (channels > MAX_AV_PLANES)
+		channels = MAX_AV_PLANES;
+
+	struct audio_data ad;
+	memset(&ad, 0, sizeof(ad));
+	for (int c = 0; c < channels; c++)
+		ad.data[c] = planar ? (uint8_t *)(planar + (size_t)c * frames)
+				    : NULL;
+	ad.frames = frames;
+	ad.timestamp = timestamp;
+
+	g_raw_audio[mix_idx].callback(g_raw_audio[mix_idx].param, mix_idx, &ad);
+	return true;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -1090,5 +1131,6 @@ void obs_stub_reset(void)
 	g_outputs_destroyed = 0;
 	/* Tests shut the mixer down first, so no output is live here. */
 	g_output_count = 0;
+	memset(g_raw_audio, 0, sizeof(g_raw_audio));
 	obs_stub_clear_saved_data();
 }

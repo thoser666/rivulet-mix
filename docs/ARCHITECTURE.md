@@ -46,10 +46,11 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   -> per-track capture buffers
   -> track faders/mute                  -> track meters (post fader, target post duck)
   -> auto-ducking (trigger track -> target track)
-  -> sum                                -> pre-fader peak -> clipping indicator
+  -> sum                                -> pre-fader peak (reference)
   -> master gain / mute
   -> compressor (optional, before the limiter)
   -> limiter (optional, adjustable threshold/release, default -1 dBFS)
+  -> chain peak                         -> clipping indicator (above 0 dBFS)
   -> clamp to +-1
   -> post-fader peak / RMS / LUFS / true peak -> meter, loudness warning, peak hold
   -> per-track monitor outputs (own device, own level, post track fader)

@@ -339,7 +339,7 @@ ctest --test-dir build --output-on-failure
 
 | Test | Inhalt |
 | --- | --- |
-| `master-mix-dsp-tests` | Mehrspur-Mixdown, ungeclampter Pre-Fader-Peak (echte Clipping-Erkennung), Gain/Clamp, Mute, planares Mehrkanal-Layout, stille Mixe, Peak-Hold-Anstieg/Abfall, Limiter (Durchlass unter der Schwelle, sofortiger Attack pro Sample, Stereobild, Release-Erholung, ungültige Argumente), Monitor-Lautstärke |
+| `master-mix-dsp-tests` | Mehrspur-Mixdown, ungeclampter Pre-Fader-Peak, Gain/Clamp, Mute, planares Mehrkanal-Layout, stille Mixe, Peak-Hold-Anstieg/Abfall, Limiter (Durchlass unter der Schwelle, sofortiger Attack pro Sample, Stereobild, Release-Erholung, ungültige Argumente), Monitor-Lautstärke |
 | `master-mix-dsp-edge-tests` | Null Kanäle, Null Frames, null Source-Pointer, null Mixes, extremes Gain |
 | `master-mix-ts-tests` | Trunkierung wie in libobs, Monotonie der Zyklusuhr, Einhaltung des 70-ms-Smoothing-Fensters von OBS, Regressionsschutz gegen die alte Formel |
 | `master-mix-cycle-tests` | Zyklusabschluss unabhängig von der Blockreihenfolge, ein Zyklus pro Timestamp, der erste Zyklus wartet nie auf Stille, Stille nach zwei verpassten Zyklen, ein später Block ersetzt die Stille, Mixes außerhalb des gültigen Bereichs |

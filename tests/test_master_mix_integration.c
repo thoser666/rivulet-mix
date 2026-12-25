@@ -734,6 +734,102 @@ static void test_settings_roundtrip_new_fields(void)
 	teardown();
 }
 
+/* ---------------------------------------------------------------------- */
+/* Clipping indicator: the output of the bus chain                         */
+/* ---------------------------------------------------------------------- */
+
+#define FEED_FRAMES AUDIO_OUTPUT_FRAMES
+#define FEED_CHANNELS 2
+
+/* Delivers one full audio cycle the way libobs does (all six mixes, same
+ * timestamp) with @p level on track 0 and silence on the other tracks.
+ * Returns the timestamp for the next cycle. */
+static uint64_t feed_cycle(float level, uint64_t timestamp)
+{
+	float blocks[MASTER_MIX_MAX_TRACKS][FEED_CHANNELS * FEED_FRAMES];
+	for (int m = 0; m < MASTER_MIX_MAX_TRACKS; m++) {
+		for (int i = 0; i < FEED_CHANNELS * FEED_FRAMES; i++)
+			blocks[m][i] = (m == 0) ? level : 0.0f;
+	}
+	for (size_t m = 0; m < MASTER_MIX_MAX_TRACKS; m++)
+		obs_stub_feed_mix_block(m, blocks[m], FEED_CHANNELS,
+					FEED_FRAMES, timestamp);
+	return timestamp + 1000000;
+}
+
+static void test_clipping_indicator_follows_bus_output(void)
+{
+	setup();
+	master_mix_set_gain(1.0f);
+	uint64_t ts = 5000000000ULL;
+	struct master_mix_levels lv;
+
+	/* Limiter and compressor off: the hot mix leaves the chain above
+	 * 0 dBFS and is clamped - the indicator lights. */
+	ts = feed_cycle(1.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK(lv.active);
+	CHECK_NEAR(lv.pre_peak, 1.5, 1e-5);
+	CHECK(lv.clipping);
+	CHECK_NEAR(lv.peak, 1.0, 1e-6);
+	CHECK_NEAR(lv.limiter_reduction, 0.0, 1e-6);
+	CHECK_NEAR(lv.compressor_reduction, 0.0, 1e-6);
+
+	/* Limiter on (default -1 dBFS): it holds the bus below full scale, so
+	 * the indicator stays dark although the mix is over 0 dBFS. */
+	master_mix_set_limiter(true);
+	ts = feed_cycle(1.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.pre_peak, 1.5, 1e-5);
+	CHECK(!lv.clipping);
+	/* The one-pole release lets the gain rise a hair between samples, so
+	 * the held level sits just around the threshold - still far below
+	 * full scale. */
+	CHECK(lv.peak >= 0.891251f && lv.peak <= 0.892f);
+	CHECK(lv.limiter_reduction > 0.0f);
+
+	/* Limiter at 0 dBFS: the output reaches full scale but never exceeds
+	 * it, so the indicator stays dark here too. */
+	master_mix_set_limiter_params(0.0f, 100.0f);
+	ts = feed_cycle(1.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK(!lv.clipping);
+	CHECK_NEAR(lv.peak, 1.0, 1e-6);
+	CHECK(lv.limiter_reduction > 0.0f);
+
+	/* Compressor alone: after its attack the output is below 0 dBFS, so no
+	 * clipping. The first block still contains the attack, so feed twice. */
+	master_mix_set_limiter(false);
+	master_mix_set_compressor(true);
+	master_mix_set_compressor_params(-12.0f, 4.0f, 1.0f, 100.0f);
+	ts = feed_cycle(1.5f, ts);
+	ts = feed_cycle(1.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK(!lv.clipping);
+	CHECK(lv.peak < 1.0f);
+	CHECK(lv.compressor_reduction > 0.0f);
+
+	/* A mix under 0 dBFS never lights the indicator. */
+	master_mix_set_compressor(false);
+	ts = feed_cycle(0.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK(!lv.clipping);
+	CHECK_NEAR(lv.peak, 0.5, 1e-6);
+
+	/* Limiter and compressor together still leave no clip. */
+	master_mix_set_compressor(true);
+	master_mix_set_compressor_params(-12.0f, 4.0f, 1.0f, 100.0f);
+	master_mix_set_limiter(true);
+	master_mix_set_limiter_params(-1.0f, 100.0f);
+	ts = feed_cycle(1.5f, ts);
+	ts = feed_cycle(1.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK(!lv.clipping);
+	CHECK(lv.peak < 1.0f);
+
+	teardown();
+}
+
 int main(void)
 {
 	test_preset_apply_and_cursor();
@@ -741,6 +837,7 @@ int main(void)
 	test_monitor_send_lifecycle_and_retry();
 	test_loop_detection_with_monitor_outputs();
 	test_settings_roundtrip_new_fields();
+	test_clipping_indicator_follows_bus_output();
 
 	if (g_failures) {
 		fprintf(stderr, "%d of %d checks failed\n", g_failures,

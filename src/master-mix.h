@@ -48,11 +48,14 @@ struct master_mix_levels {
 	/** Slowly decaying peak hold of the post-fader peak. */
 	float peak_hold;
 
-	/** Pre-fader master peak (the real mixed signal, unclamped).
-	 *  This is the value to watch for clipping of the actual output. */
+	/** Pre-fader master peak (the real mixed signal, unclamped, before
+	 *  gain and effects). Kept for reference; the clipping indicator uses
+	 *  the bus output after compressor and limiter. */
 	float pre_peak;
 
-	/** True when the pre-fader mix exceeded 0 dBFS in the last block. */
+	/** True when the bus output after compressor and limiter (before the
+	 *  safety clamp) exceeded 0 dBFS in the last block. False while the
+	 *  limiter or compressor hold a hot mix below full scale. */
 	bool clipping;
 
 	/** Gain reduction the master limiter applied in the last block, in dB

@@ -461,6 +461,13 @@ static void finalise_master(struct master_mix *mix)
 		master_mix_limiter_reset(&mix->limiter);
 	}
 
+	/* Peak of the processed bus - after compressor and limiter, before
+	 * the safety clamp. This is the actual output of the bus chain: while
+	 * the limiter or the compressor hold a hot mix below 0 dBFS there is
+	 * no clipping, so the indicator must stay dark. */
+	const float chain_peak =
+		master_mix_dsp_peak(mix->bus, channels, frames);
+
 	/* Safety net for the unclamped path and for rounding in the limiter. */
 	master_mix_dsp_clamp(mix->bus, channels, frames);
 	post_peak = master_mix_dsp_peak(mix->bus, channels, frames);
@@ -477,7 +484,7 @@ static void finalise_master(struct master_mix *mix)
 	lv->active = true;
 	lv->pre_peak = pre_peak;
 	lv->peak = post_peak;
-	lv->clipping = pre_peak > 1.0f;
+	lv->clipping = chain_peak > 1.0f;
 	lv->limiter_reduction = reduction;
 	lv->compressor_reduction = compressor_reduction;
 	lv->rms = loudness.rms;
@@ -1363,8 +1370,9 @@ bool master_mix_init(void)
 	obs_source_set_audio_active(mix->source, true);
 
 	/* Capture the six output track mixes as float planar at the mix
-	 * rate. allow_clipping keeps values above 0 dBFS so the meter can
-	 * report real clipping instead of a clamped signal. */
+	 * rate. allow_clipping keeps values above 0 dBFS so the bus stages and
+	 * the clipping indicator see the real peaks instead of a clamped
+	 * signal. */
 	struct audio_convert_info conv;
 	memset(&conv, 0, sizeof(conv));
 	conv.samples_per_sec = mix->sample_rate;
