@@ -175,6 +175,20 @@ if(MASTER_MIX_BUILD_TESTS)
     tests/test_master_mix_track.c
   )
 
+  # Bus recorder ring buffer (single-producer/single-consumer, audio thread
+  # side of the recorder).
+  master_mix_add_test(master-mix-ring-tests
+    src/master-mix-ring.c
+    tests/test_master_mix_ring.c
+  )
+
+  # Bus recorder WAV writer (header, sizes, float/PCM16/PCM24, refresh,
+  # failure handling) with real temporary files.
+  master_mix_add_test(master-mix-wav-tests
+    src/master-mix-wav.c
+    tests/test_master_mix_wav.c
+  )
+
   # Integration tests for the OBS-facing glue in master-mix.c (preset cursor,
   # trim recall, send lifecycle/retry, loop detection, settings round trip).
   # The real master-mix.c runs against the small OBS API stubs in
@@ -190,6 +204,9 @@ if(MASTER_MIX_BUILD_TESTS)
     src/master-mix-duck.c
     src/master-mix-preset.c
     src/master-mix-track.c
+    src/master-mix-ring.c
+    src/master-mix-wav.c
+    src/master-mix-recorder.c
     tests/test_master_mix_integration.c
     tests/obs-stubs/obs-stub.c
   )
@@ -279,6 +296,12 @@ add_library(master-audio-mix MODULE
   src/master-mix-preset.c
   src/master-mix-track.h
   src/master-mix-track.c
+  src/master-mix-ring.h
+  src/master-mix-ring.c
+  src/master-mix-wav.h
+  src/master-mix-wav.c
+  src/master-mix-recorder.h
+  src/master-mix-recorder.c
   src/master-mix-output.h
   src/obs-ring-buffer.h
   ${MASTER_MIX_OUTPUT_SRC}

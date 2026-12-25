@@ -335,7 +335,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` führt sieben Suites aus:
+`ctest` führt fünfzehn Suites aus:
 
 | Test | Inhalt |
 | --- | --- |
@@ -345,6 +345,14 @@ ctest --test-dir build --output-on-failure
 | `master-mix-cycle-tests` | Zyklusabschluss unabhängig von der Blockreihenfolge, ein Zyklus pro Timestamp, der erste Zyklus wartet nie auf Stille, Stille nach zwei verpassten Zyklen, ein später Block ersetzt die Stille, Mixes außerhalb des gültigen Bereichs |
 | `master-mix-trim-tests` | Hinzufügen/Suchen/Entfernen, Rebase relativ zum Gain, Ziel-Lautstärken, Journal (unbenannte Quellen übersprungen, doppelte Namen zusammengefasst, UUIDs erfasst), ein Eintrag pro UUID und pro Name, umbenannte Quelle über die UUID gefunden, ein wiederverwendeter Name erbt die alte Lautstärke nicht, Format-v1-Einträge fallen auf den Namen zurück, eine reine Namensquelle läuft nach drei Starts ab, Ablösung angewandter Einträge, Ladepolitik beim Profilwechsel und beim Fortsetzen des Modus, Szenensammlungs-Wechsel |
 | `master-mix-device-tests` | Ladepolitik für eine gespeicherte Auswahl (keine Auswahl, `default`, vorhandenes Gerät, fehlendes Gerät in einer nutzbaren Liste, noch keine Liste), Prüfintervall (sofort fällig, nicht vor Ablauf, nicht durch eine rückwärts laufende Uhr verschoben) und die Wartezeit vor einem erneuten Öffnen (1–2 s zu Beginn, mit jedem Fehlschlag wachsend, gedeckelt) |
+| `master-mix-loudness-tests` | Loudness- und Peak-Messung: Initialisierung und Stille, RMS und Peak von Konstante und Sinus, True-Peak-Schätzung zwischen Samples, K-gewichtete Kalibrierung in LUFS, Warnflags und dB-Umrechnung |
+| `master-mix-compress-tests` | Master-Kompressor: Durchlass unter der Schwelle, Reduktion darüber, ein Gain für alle Kanäle, Release-Erholung, Reset, Parametersanitisierung und degenerierte Eingaben |
+| `master-mix-duck-tests` | Auto-Ducking-Hüllkurve: ruhiger Trigger bleibt inaktiv, anhaltender Trigger erreicht die Menge, Release kehrt zur Einheit zurück, NaN und Grenzwerte |
+| `master-mix-preset-tests` | Preset-Speicher: Voreinstellungen, Sanitisierung, NaN-Fallback, Hinzufügen/Suchen/Ersetzen, Namensregeln und Entfernen |
+| `master-mix-track-tests` | Track-Fader und Mute: Gain-Klemme, Gain und Peak, Mute nullt Puffer und Peak, planares Stereolayout, NULL-Fallbacks, ungültige Werte |
+| `master-mix-ring-tests` | Ringpuffer des Bus-Recorders: Initialisierung, planare zu interleaved Kopie, kurze und lange Blöcke, Umlauf über viele kleine Blöcke, Überlauf mit Drop-Zähler, fehlende Ebenen als Stille |
+| `master-mix-wav-tests` | WAV-Writer mit echten Temp-Dateien: Float32 (mit fact-Chunk), PCM16 und PCM24, Header und Längen, kurze und lange Blöcke, Klemmen/NaN, Header-Aktualisierung während der Aufnahme, Finalisieren, ungültige Argumente und fehlgeschlagener Schreibstrom (inklusive `/dev/full` auf POSIX) |
+| `master-mix-integration-tests` | Die echte `master-mix.c` gegen die OBS-Stubs: Presets, Trim-Wiederherstellung, Monitor-Ausgänge, Loop-Erkennung, Einstellungs-Roundtrip (inklusive Recorder-Ordner/-Format und ungültiger Werte), Clipping-Anzeige und Bus-Recorder (Start/Stop, WAV-Inhalt passend zum Master-Meter nach dem Limiter, PCM16, fehlender Ordner bei weiterlaufendem Audio, Finalisieren beim Herunterfahren) |
 | `master-mix-echo-tests` | Selbsttest von `echo-scan` (ein Werkzeug, keine Suite des Plugins): erzeugt Rauschen mit und ohne verzögerte Kopie, schreibt es als 16-Bit- und Float-WAV, mono und stereo, und prüft, dass der Scanner die richtige Verzögerung meldet (40 ms, 90 ms) und eine saubere oder stille Aufnahme in Ruhe lässt; Kopien bei −6 dB und −12 dB liegen unter der Standardschwelle und über einer abgesenkten; eine Schleife bei 0.9 Verstärkung wird gemeldet, eine bei 0.5 braucht die abgesenkte Schwelle; ein Takt Musik mit wechselnden Noten wird nicht gemeldet – der Fall, gegen den die Standardschwelle kalibriert ist; und `--compare` gibt nur dann dem Monitoring die Schuld, wenn die Kopie in einer der beiden Aufnahmen liegt |
 
 ### Hall in einer Aufnahme messen

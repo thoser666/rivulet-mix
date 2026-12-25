@@ -129,6 +129,25 @@ enum master_mix_status_message {
 	MASTER_MIX_STATUS_MESSAGE_DEVICE_LOST,
 	/** The profile settings file could not be written. */
 	MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED,
+	/** Bus recorder is running; detail = active WAV file path. */
+	MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE,
+	/** Recording could not start because the target folder is missing;
+	 *  detail = configured folder. */
+	MASTER_MIX_STATUS_MESSAGE_RECORDER_FOLDER_MISSING,
+	/** Recording could not start because the file could not be created;
+	 *  detail = attempted file path. */
+	MASTER_MIX_STATUS_MESSAGE_RECORDER_OPEN_FAILED,
+	/** Recording stopped because writing failed (disk full, removed drive);
+	 *  detail = active file path. The audio path keeps running. */
+	MASTER_MIX_STATUS_MESSAGE_RECORDER_WRITE_FAILED,
+};
+
+/** Bus recorder output formats; values match master_mix_wav_format and are
+ *  persisted as "record_format". */
+enum master_mix_record_format {
+	MASTER_MIX_RECORD_FORMAT_FLOAT32 = 0,
+	MASTER_MIX_RECORD_FORMAT_PCM24 = 1,
+	MASTER_MIX_RECORD_FORMAT_PCM16 = 2,
 };
 
 /** Size of master_mix_status::detail, including the terminating NUL. */
@@ -375,6 +394,49 @@ void master_mix_prepare_scene_collection_switch(void);
  *  user attempts to create additional instances of the source. */
 bool master_mix_has_source(void);
 
+/** Bus recorder (WAV) - UI thread API.
+ *
+ * The goal is a WAV of the processed master bus (after gain, compressor,
+ * limiter and safety clamp, before monitor volume): the same signal the
+ * master meter shows. The audio thread only copies the planar float bus into
+ * the recorder's ring buffer; the writer thread converts and writes the file.
+ * OBS' stream/record mix and the output tracks are never touched.
+ *
+ * The settings (target folder and format) are persisted per profile; the
+ * recording itself is not. Leaving the folder empty selects nothing until the
+ * user picks one (the dock pre-fills the Movies folder). */
+
+/** Sets the target folder for new recordings (NULL/"" clears it). Takes
+ *  effect with the next master_mix_record_start(). */
+void master_mix_set_record_dir(const char *path);
+const char *master_mix_get_record_dir(void);
+
+/** Selects the WAV sample format (enum master_mix_record_format); out-of-range
+ *  values are clamped. Takes effect with the next start. */
+void master_mix_set_record_format(int format);
+int master_mix_get_record_format(void);
+
+/** True while a recording is running. */
+bool master_mix_is_recording(void);
+
+/** The active recording file; empty string when no recording is running. */
+const char *master_mix_get_record_path(void);
+
+/**
+ * Starts recording the master bus into a new WAV file in the configured
+ * folder. Returns false and reports a status error when the folder is missing
+ * or the file cannot be created; the audio path is unaffected. On success the
+ * status line shows the active file.
+ */
+bool master_mix_record_start(void);
+
+/**
+ * Stops the active recording: detaches it from the audio thread, drains the
+ * ring, writes the final WAV header and closes the file. Called by the dock,
+ * on shutdown and by the device timer when the writer hit a write error.
+ */
+void master_mix_record_stop(void);
+
 /** Telemetry (call from the UI thread). */
 void master_mix_get_levels(struct master_mix_levels *out);
 
@@ -390,8 +452,8 @@ bool master_mix_get_status(struct master_mix_status *out);
 /**
  * Persists the master fader (gain), monitor volume, mute, limiter (with its
  * parameters), compressor, ducking, track faders/mute, meter mode, presets,
- * monitor outputs, monitoring, output device and the "Trim All Sources"
- * journal (the pre-trim volume of every trimmed source) to the current OBS
+ * monitor outputs, monitoring, output device, recorder folder/format and the
+ * "Trim All Sources" journal (the pre-trim volume of every trimmed source) to the current OBS
  * profile as a JSON file ("<profile-path>/master-audio-mix.json"). Call from
  * the UI thread.
  */
@@ -400,7 +462,7 @@ void master_mix_save_settings(void);
 /**
  * Restores the controls saved by master_mix_save_settings() (gain, monitor
  * volume, mute, limiter, compressor, ducking, track faders/mute, meter mode,
- * presets, monitor outputs, monitoring and output device) from the current
+ * presets, monitor outputs, monitoring, output device and recorder folder/format) from the current
  * OBS profile. Missing values keep their defaults (gain 1.0, monitor volume
  * 1.0, unmuted, limiter off, monitoring off, no device). On the first call of a session it also
  * repairs source volumes that a previous session left trimmed and resumes

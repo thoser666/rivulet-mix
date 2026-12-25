@@ -16,7 +16,9 @@
  */
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "master-mix.h"
@@ -521,6 +523,8 @@ static void set_roundtrip_top_level(void)
 	master_mix_set_meter_mode(1);
 	master_mix_set_monitoring(true);
 	master_mix_set_output_device("devOut");
+	master_mix_set_record_dir("/tmp/rivulet-recordings");
+	master_mix_set_record_format(MASTER_MIX_RECORD_FORMAT_PCM24);
 	CHECK(master_mix_add_monitor_output("devA", 3, 0.6f));
 	CHECK(master_mix_add_monitor_output("devB", 5, 1.2f));
 }
@@ -570,6 +574,9 @@ static void test_settings_roundtrip_new_fields(void)
 		CHECK(obs_data_get_bool(saved, "monitoring"));
 		CHECK(strcmp(obs_data_get_string(saved, "output_device"),
 			     "devOut") == 0);
+		CHECK(strcmp(obs_data_get_string(saved, "record_dir"),
+			     "/tmp/rivulet-recordings") == 0);
+		CHECK(obs_data_get_int(saved, "record_format") == 1);
 		/* Preset B was saved last, so the cursor points at it. */
 		CHECK(obs_data_get_int(saved, "preset_index") == 1);
 
@@ -660,6 +667,9 @@ static void test_settings_roundtrip_new_fields(void)
 	CHECK(master_mix_get_meter_mode() == 1);
 	CHECK(master_mix_get_monitoring());
 	CHECK(strcmp(master_mix_get_output_device(), "devOut") == 0);
+	CHECK(strcmp(master_mix_get_record_dir(),
+		     "/tmp/rivulet-recordings") == 0);
+	CHECK(master_mix_get_record_format() == MASTER_MIX_RECORD_FORMAT_PCM24);
 	CHECK(obs_stub_live_outputs() > 0);
 
 	struct master_mix_monitor_output configs[MASTER_MIX_MAX_MONITOR_OUTPUTS];
@@ -696,6 +706,7 @@ static void test_settings_roundtrip_new_fields(void)
 	if (saved) {
 		obs_data_set_int(saved, "meter_mode", -5);
 		obs_data_set_int(saved, "preset_index", 99);
+		obs_data_set_int(saved, "record_format", 99);
 		obs_data_array_t *presets = obs_data_get_array(
 			saved, "presets");
 		if (presets) {
@@ -721,6 +732,10 @@ static void test_settings_roundtrip_new_fields(void)
 	CHECK(master_mix_init());
 	master_mix_load_settings();
 	CHECK(master_mix_get_meter_mode() == 0);
+	/* Out-of-range recorder formats are clamped instead of rejected. */
+	CHECK(master_mix_get_record_format() == MASTER_MIX_RECORD_FORMAT_PCM16);
+	CHECK(strcmp(master_mix_get_record_dir(),
+		     "/tmp/rivulet-recordings") == 0);
 	/* A preset index without a preset behind it falls back to the first. */
 	CHECK(master_mix_get_preset_index() == 0);
 	CHECK(master_mix_get_monitor_outputs(configs,
@@ -830,6 +845,266 @@ static void test_clipping_indicator_follows_bus_output(void)
 	teardown();
 }
 
+/* ---------------------------------------------------------------------- */
+/* Bus recorder (WAV): start/stop, file content, errors, shutdown           */
+/* ---------------------------------------------------------------------- */
+
+static uint16_t rec_u16(const unsigned char *p)
+{
+	return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t rec_u32(const unsigned char *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+	       ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static unsigned char *rec_read_file(const char *path, size_t *out_len)
+{
+	FILE *file = fopen(path, "rb");
+	if (!file)
+		return NULL;
+	if (fseek(file, 0, SEEK_END) != 0) {
+		fclose(file);
+		return NULL;
+	}
+	const long length = ftell(file);
+	if (length < 0 || fseek(file, 0, SEEK_SET) != 0) {
+		fclose(file);
+		return NULL;
+	}
+	unsigned char *data = malloc((size_t)length + 1);
+	if (!data) {
+		fclose(file);
+		return NULL;
+	}
+	const size_t got = fread(data, 1, (size_t)length, file);
+	fclose(file);
+	if (got != (size_t)length) {
+		free(data);
+		return NULL;
+	}
+	*out_len = got;
+	return data;
+}
+
+static bool rec_path_looks_valid(const char *path)
+{
+	const size_t length = strlen(path);
+	return strstr(path, "rivulet-mix-bus-") != NULL &&
+	       length > 4 && strcmp(path + length - 4, ".wav") == 0;
+}
+
+static void test_recorder_records_master_bus(void)
+{
+	setup();
+	/* Monitor volume stays out of the recording: the bus (post limiter,
+	 * pre monitor volume) is what the master meter sees. */
+	master_mix_set_gain(1.0f);
+	master_mix_set_monitor_gain(0.25f);
+	master_mix_set_limiter(true);
+	master_mix_set_limiter_params(-6.0f, 100.0f);
+	master_mix_set_record_format(MASTER_MIX_RECORD_FORMAT_FLOAT32);
+	master_mix_set_record_dir(".");
+
+	CHECK(!master_mix_is_recording());
+	CHECK(strcmp(master_mix_get_record_path(), "") == 0);
+	CHECK(master_mix_record_start());
+	CHECK(master_mix_is_recording());
+	/* Starting again while running is a no-op, not a second file. */
+	CHECK(master_mix_record_start());
+
+	char float_path[1024];
+	snprintf(float_path, sizeof(float_path), "%s",
+		 master_mix_get_record_path());
+	CHECK(rec_path_looks_valid(float_path));
+	CHECK(status_is(MASTER_MIX_STATUS_INFO,
+			MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE, float_path));
+
+	/* Changing folder/format while recording does not touch the active
+	 * file and does not crash; the new values apply to the next start. */
+	master_mix_set_record_format(MASTER_MIX_RECORD_FORMAT_PCM16);
+	master_mix_set_record_dir("missing-recorder-folder-xyz");
+	CHECK(master_mix_is_recording());
+	CHECK(status_is(MASTER_MIX_STATUS_INFO,
+			MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE, float_path));
+
+	uint64_t ts = 5000000000ULL;
+	ts = feed_cycle(0.9f, ts);
+	struct master_mix_levels lv;
+	master_mix_get_levels(&lv);
+	CHECK(lv.active);
+	CHECK(lv.peak > 0.45f && lv.peak < 0.6f);
+
+	master_mix_record_stop();
+	CHECK(!master_mix_is_recording());
+	CHECK(strcmp(master_mix_get_record_path(), "") == 0);
+	struct master_mix_status status;
+	CHECK(!master_mix_get_status(&status));
+
+	/* Float32 WAV: header valid, expected length, samples match the
+	 * post-limiter master meter (not the 0.25 monitor volume). */
+	const uint32_t float_bytes = FEED_FRAMES * FEED_CHANNELS * 4u;
+	size_t length = 0;
+	unsigned char *data = rec_read_file(float_path, &length);
+	CHECK(data != NULL);
+	if (data) {
+		CHECK(length == 56 + float_bytes);
+		CHECK(memcmp(data, "RIFF", 4) == 0);
+		CHECK(memcmp(data + 8, "WAVE", 4) == 0);
+		CHECK(rec_u16(data + 20) == 3);
+		CHECK(rec_u16(data + 22) == FEED_CHANNELS);
+		CHECK(rec_u32(data + 24) == 48000);
+		CHECK(rec_u16(data + 34) == 32);
+		CHECK(rec_u32(data + 44) == FEED_FRAMES);
+		CHECK(rec_u32(data + 52) == float_bytes);
+		float max_sample = 0.0f;
+		for (uint32_t i = 0; i < FEED_FRAMES * FEED_CHANNELS; i++) {
+			float sample = 0.0f;
+			memcpy(&sample, data + 56 + (size_t)i * 4,
+			       sizeof(sample));
+			if (fabsf(sample) > max_sample)
+				max_sample = fabsf(sample);
+		}
+		CHECK_NEAR(max_sample, lv.peak, 1e-4);
+		free(data);
+	}
+	remove(float_path);
+
+	/* Second recording, PCM16, no limiter: format choice applies to new
+	 * recordings and the sample conversion is correct. */
+	master_mix_set_limiter(false);
+	master_mix_set_record_dir(".");
+	master_mix_set_record_format(MASTER_MIX_RECORD_FORMAT_PCM16);
+	CHECK(master_mix_record_start());
+	char pcm_path[1024];
+	snprintf(pcm_path, sizeof(pcm_path), "%s",
+		 master_mix_get_record_path());
+	CHECK(rec_path_looks_valid(pcm_path));
+	ts = feed_cycle(0.5f, ts);
+	master_mix_record_stop();
+
+	const uint32_t pcm_bytes = FEED_FRAMES * FEED_CHANNELS * 2u;
+	length = 0;
+	data = rec_read_file(pcm_path, &length);
+	CHECK(data != NULL);
+	if (data) {
+		CHECK(length == 44 + pcm_bytes);
+		CHECK(rec_u16(data + 20) == 1);
+		CHECK(rec_u16(data + 22) == FEED_CHANNELS);
+		CHECK(rec_u16(data + 34) == 16);
+		CHECK(rec_u32(data + 40) == pcm_bytes);
+		CHECK((int16_t)rec_u16(data + 44) == 16384);
+		free(data);
+	}
+	remove(pcm_path);
+	teardown();
+}
+
+static void test_recorder_missing_folder_keeps_audio_running(void)
+{
+	setup();
+	master_mix_set_record_dir("missing-recorder-folder-xyz");
+	CHECK(!master_mix_is_recording());
+	CHECK(!master_mix_record_start());
+	CHECK(!master_mix_is_recording());
+	CHECK(status_is(MASTER_MIX_STATUS_ERROR,
+			MASTER_MIX_STATUS_MESSAGE_RECORDER_FOLDER_MISSING,
+			"missing-recorder-folder-xyz"));
+
+	/* The audio path is independent of the failed recording. */
+	uint64_t ts = 5000000000ULL;
+	ts = feed_cycle(0.4f, ts);
+	struct master_mix_levels lv;
+	master_mix_get_levels(&lv);
+	CHECK(lv.active);
+	CHECK_NEAR(lv.peak, 0.4, 1e-5);
+
+	/* No folder configured at all reports the same error. */
+	master_mix_set_record_dir("");
+	CHECK(!master_mix_record_start());
+	CHECK(status_is(MASTER_MIX_STATUS_ERROR,
+			MASTER_MIX_STATUS_MESSAGE_RECORDER_FOLDER_MISSING, ""));
+
+	/* Picking an existing folder recovers without a restart. */
+	master_mix_set_record_dir(".");
+	CHECK(master_mix_record_start());
+	CHECK(master_mix_is_recording());
+	char path[1024];
+	snprintf(path, sizeof(path), "%s", master_mix_get_record_path());
+	CHECK(rec_path_looks_valid(path));
+	CHECK(status_is(MASTER_MIX_STATUS_INFO,
+			MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE, path));
+	master_mix_record_stop();
+	remove(path);
+	struct master_mix_status final_status;
+	CHECK(!master_mix_get_status(&final_status));
+	teardown();
+}
+
+static void test_recorder_shutdown_finalizes_file(void)
+{
+	setup();
+	master_mix_set_record_dir(".");
+	CHECK(master_mix_record_start());
+	char path[1024];
+	snprintf(path, sizeof(path), "%s", master_mix_get_record_path());
+	CHECK(rec_path_looks_valid(path));
+
+	const uint64_t ts = 5000000000ULL;
+	(void)feed_cycle(0.25f, ts);
+
+	/* Shutdown while recording (no manual stop): the plugin must stop the
+	 * writer, drain the ring and write a valid, complete WAV header. */
+	master_mix_shutdown();
+	CHECK(!master_mix_is_recording());
+
+	const uint32_t data_bytes = FEED_FRAMES * FEED_CHANNELS * 4u;
+	size_t length = 0;
+	unsigned char *data = rec_read_file(path, &length);
+	CHECK(data != NULL);
+	if (data) {
+		CHECK(length == 56 + data_bytes);
+		CHECK(memcmp(data, "RIFF", 4) == 0);
+		CHECK(memcmp(data + 8, "WAVE", 4) == 0);
+		CHECK(rec_u32(data + 4) == (uint32_t)(48 + data_bytes));
+		CHECK(rec_u32(data + 52) == data_bytes);
+		CHECK(rec_u32(data + 44) == FEED_FRAMES);
+		free(data);
+	}
+	remove(path);
+	teardown();
+}
+
+static void test_recorder_settings_defaults_and_clamp(void)
+{
+	setup();
+	CHECK(strcmp(master_mix_get_record_dir(), "") == 0);
+	CHECK(master_mix_get_record_format() ==
+	      MASTER_MIX_RECORD_FORMAT_FLOAT32);
+
+	master_mix_set_record_dir("/tmp/rivulet-recordings");
+	CHECK(strcmp(master_mix_get_record_dir(), "/tmp/rivulet-recordings") ==
+	      0);
+	master_mix_set_record_dir(NULL);
+	CHECK(strcmp(master_mix_get_record_dir(), "") == 0);
+
+	master_mix_set_record_format(99);
+	CHECK(master_mix_get_record_format() == MASTER_MIX_RECORD_FORMAT_PCM16);
+	master_mix_set_record_format(-5);
+	CHECK(master_mix_get_record_format() ==
+	      MASTER_MIX_RECORD_FORMAT_FLOAT32);
+	master_mix_set_record_format(MASTER_MIX_RECORD_FORMAT_PCM24);
+	CHECK(master_mix_get_record_format() == MASTER_MIX_RECORD_FORMAT_PCM24);
+
+	/* A failed start leaves no active recorder behind. */
+	master_mix_set_record_dir("missing-recorder-folder-xyz");
+	CHECK(!master_mix_record_start());
+	CHECK(!master_mix_is_recording());
+	teardown();
+}
+
 int main(void)
 {
 	test_preset_apply_and_cursor();
@@ -838,6 +1113,10 @@ int main(void)
 	test_loop_detection_with_monitor_outputs();
 	test_settings_roundtrip_new_fields();
 	test_clipping_indicator_follows_bus_output();
+	test_recorder_records_master_bus();
+	test_recorder_missing_folder_keeps_audio_running();
+	test_recorder_shutdown_finalizes_file();
+	test_recorder_settings_defaults_and_clamp();
 
 	if (g_failures) {
 		fprintf(stderr, "%d of %d checks failed\n", g_failures,
