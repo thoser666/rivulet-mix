@@ -23,6 +23,7 @@
 #include <stddef.h>
 
 #include "master-mix-device.h"
+#include "master-mix-eq.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -263,6 +264,19 @@ void master_mix_get_compressor_params(float *threshold_db, float *ratio,
 				      float *attack_ms,
 				      float *release_ms);
 
+/** Optional parametric master-bus EQ, before the compressor and the limiter:
+ *  five fixed bands (low shelf, three bells, high shelf), stereo-linked.
+ *  Per band: bypass, frequency 20..20000 Hz, gain -12..+12 dB and Q (bells
+ *  0.1..10, shelf slope 0.1..1.0). Off and flat by default; a disabled or
+ *  flat EQ changes no sample. Acts on the plugin's output and master meter,
+ *  not on OBS' stream/record mix. */
+void master_mix_set_eq(bool enabled);
+bool master_mix_get_eq(void);
+void master_mix_set_eq_band(int band, bool enabled, float frequency_hz,
+			    float gain_db, float q);
+void master_mix_get_eq_band(int band, bool *enabled, float *frequency_hz,
+			    float *gain_db, float *q);
+
 /** Auto-ducking: lowers @p target_track while @p trigger_track is above
  *  -30 dBFS, in the plugin bus only. Tracks are 0..5; amount 0..30 dB. */
 void master_mix_set_ducking(bool enabled);
@@ -287,7 +301,8 @@ bool master_mix_update_monitor_output(size_t index, const char *device_id,
 bool master_mix_remove_monitor_output(size_t index);
 
 /** Mixer presets: save the current mixer control state (master and monitor
- *  gain, mute, limiter, compressor, ducking, track faders/mute) under a name,
+ *  gain, mute, limiter, compressor, equalizer, ducking, track faders/mute)
+ *  under a name,
  *  apply it again, or step through the saved presets (hotkeys). Presets do
  *  not store monitor outputs, meter mode, monitoring or the output device. */
 size_t master_mix_get_preset_count(void);
@@ -451,7 +466,8 @@ bool master_mix_get_status(struct master_mix_status *out);
 
 /**
  * Persists the master fader (gain), monitor volume, mute, limiter (with its
- * parameters), compressor, ducking, track faders/mute, meter mode, presets,
+ * parameters), compressor, equalizer (enabled and the five bands), ducking,
+ * track faders/mute, meter mode, presets,
  * monitor outputs, monitoring, output device, recorder folder/format and the
  * "Trim All Sources" journal (the pre-trim volume of every trimmed source) to the current OBS
  * profile as a JSON file ("<profile-path>/master-audio-mix.json"). Call from
@@ -461,7 +477,8 @@ void master_mix_save_settings(void);
 
 /**
  * Restores the controls saved by master_mix_save_settings() (gain, monitor
- * volume, mute, limiter, compressor, ducking, track faders/mute, meter mode,
+ * volume, mute, limiter, compressor, equalizer, ducking, track faders/mute,
+ * meter mode,
  * presets, monitor outputs, monitoring, output device and recorder folder/format) from the current
  * OBS profile. Missing values keep their defaults (gain 1.0, monitor volume
  * 1.0, unmuted, limiter off, monitoring off, no device). On the first call of a session it also

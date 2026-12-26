@@ -163,9 +163,16 @@ if(MASTER_MIX_BUILD_TESTS)
     tests/test_master_mix_duck.c
   )
 
+  # Parametric master-bus EQ (five fixed bands, stereo-linked biquads).
+  master_mix_add_test(master-mix-eq-tests
+    src/master-mix-eq.c
+    tests/test_master_mix_eq.c
+  )
+
   # Mixer presets: state defaults, sanitizing, store operations.
   master_mix_add_test(master-mix-preset-tests
     src/master-mix-preset.c
+    src/master-mix-eq.c
     tests/test_master_mix_preset.c
   )
 
@@ -202,6 +209,7 @@ if(MASTER_MIX_BUILD_TESTS)
     src/master-mix-loudness.c
     src/master-mix-compress.c
     src/master-mix-duck.c
+    src/master-mix-eq.c
     src/master-mix-preset.c
     src/master-mix-track.c
     src/master-mix-ring.c
@@ -292,6 +300,8 @@ add_library(master-audio-mix MODULE
   src/master-mix-compress.c
   src/master-mix-duck.h
   src/master-mix-duck.c
+  src/master-mix-eq.h
+  src/master-mix-eq.c
   src/master-mix-preset.h
   src/master-mix-preset.c
   src/master-mix-track.h

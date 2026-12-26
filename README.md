@@ -47,23 +47,24 @@ is not supported. See
 | Feature | Description |
 | --- | --- |
 | Master meter | Post-fader peak of the master bus, dB-scaled, with peak hold. The readout switches between peak, RMS and short-term LUFS; the meter warns in the dock when the short-term loudness is above -14 LUFS or the true-peak estimate is above -1 dBTP. |
-| Clipping indicator | Lights up when the output of the bus chain exceeds 0 dBFS: the peak after compressor and limiter, before the safety clamp and before the monitor volume. It stays dark while the limiter or compressor hold a hot mix below full scale, and Reset Peak clears it. |
+| Clipping indicator | Lights up when the output of the bus chain exceeds 0 dBFS: the peak after equalizer, compressor and limiter, before the safety clamp and before the monitor volume. It stays dark while the limiter or compressor hold a hot mix below full scale, and Reset Peak clears it. |
 | Track meters | Peak level of each of the six output track mixes (1–6). Labels use the track names from OBS' advanced output settings (Settings → Output → Advanced → Audio) and update live. Without a track name, the dock uses the name of the source that is routed to exactly one track (for example "Mic" or "Game"); the tooltip lists every source on the track. Tracks with neither fall back to "Track N". |
 | Master fader | 0–150 % linear gain for the master bus. Without **Monitor Master Bus** or an **Output Device** it only changes the master meter; it affects OBS' stream/record mix only in *Trim All Sources* mode. |
 | Mute | Silences the master bus. |
 | Track faders and mute | 0–150 % fader and mute per output track (1–6), applied to the captured track copies in the plugin's master bus. The track meter reads post-fader (a muted track reads zero). OBS' own stream/record mix and the per-source source faders are untouched. |
 | Compressor | Optional stereo-linked feed-forward compressor on the master bus, before the limiter: threshold, ratio, attack and release. Shows its current gain reduction in the dock. Acts on what the plugin outputs and on the master meter, not on OBS' stream/record mix. Off by default, persisted per profile. |
+| Parametric EQ | Optional stereo-linked EQ on the master bus, before the compressor and limiter: five fixed bands (low shelf, three bells, high shelf), each with bypass, frequency (20–20000 Hz), gain (−12 to +12 dB) and Q (bells 0.1–10, shelves slope 0.1–1.0). Off by default and flat at 0 dB; a disabled or flat band changes no sample. Acts on the plugin's output and master meter, not on OBS' stream/record mix. Saved per profile and in presets. |
 | Limiter | Optional soft limiter on the master bus: instant attack, adjustable release (default 100 ms) and threshold (default -1 dBFS). It keeps a hot mix from hard-clipping, preserves the stereo image (one gain for all channels) and shows its current gain reduction in the dock. Off by default, persisted per profile. It acts on what the plugin outputs (monitoring, direct device output, the master meter); OBS' stream/record mix is unaffected unless *Trim All Sources* is on. |
 | Auto-ducking | Optional: lowers one track (the ducked track) in the plugin bus while another track (the speech track) is above -30 dBFS. Amount 0–30 dB; attack and release are fixed at 20 ms / 300 ms. Acts on the plugin's master bus only. Off by default, persisted per profile. |
-| Presets and hotkeys | Save the mixer control state (master and monitor gain, mute, tracks, limiter, compressor, ducking) under a name, recall it from the preset combo, delete it, or step through presets with the OBS hotkeys *Next mixer preset* / *Previous mixer preset*. *Toggle master mute* is a hotkey too. Presets do not store monitor outputs, meter mode, monitoring or the output device, and are stored per profile; the selected preset is saved with the profile and shown again after a restart. |
+| Presets and hotkeys | Save the mixer control state (master and monitor gain, mute, tracks, limiter, compressor, equalizer, ducking) under a name, recall it from the preset combo, delete it, or step through presets with the OBS hotkeys *Next mixer preset* / *Previous mixer preset*. *Toggle master mute* is a hotkey too. Presets do not store monitor outputs, meter mode, monitoring or the output device, and are stored per profile; the selected preset is saved with the profile and shown again after a restart. |
 | Monitor outputs | Up to four extra monitor outputs: each plays one output track (1–6) on its own audio device at its own level, independent of the master fader and of the other outputs. A device that is missing or lost is reopened by the plugin's timer. Like the main device output, these paths act on the plugin bus, not on OBS' stream/record mix. |
 | Monitor | Routes the master bus through OBS audio monitoring (Settings → Audio → Monitoring Device). Do not monitor to the device that OBS records as Desktop Audio: that device plays the bus and captures it again, which is the reverb this plugin cannot prevent - the dock and the OBS log warn while that is the case, see [Feedback warning](#feedback-warning). |
 | Monitor volume | 0–100 % level of the playback paths only (OBS monitoring and the output device), applied after the limiter. The master meter, the clipping indicator and OBS' stream/record mix are unaffected — the headphone level while the master fader keeps its meaning, and the only volume that does not change the stream while *Trim All Sources* is on. |
 | Output device | Plays the master bus directly on any audio device — WASAPI on Windows, PulseAudio/PipeWire on Linux — e.g. headphones or a loopback/virtual cable. A device that is busy or disappears is kept selected and reopened automatically. |
-| Bus recorder | Records the processed master bus (after gain, compressor, limiter and safety clamp, before the monitor volume) to a WAV file: 32-bit float, 24-bit PCM or 16-bit PCM, at the OBS mix rate. Start/stop and the target folder/format are in the dock and saved per profile. The audio thread only copies into a ring buffer; a writer thread writes the file. The status line shows the active file and reports a missing folder or write errors without stopping the audio path. WAV only; no FLAC encoder is bundled. |
+| Bus recorder | Records the processed master bus (after gain, equalizer, compressor, limiter and safety clamp, before the monitor volume) to a WAV file: 32-bit float, 24-bit PCM or 16-bit PCM, at the OBS mix rate. Start/stop and the target folder/format are in the dock and saved per profile. The audio thread only copies into a ring buffer; a writer thread writes the file. The status line shows the active file and reports a missing folder or write errors without stopping the audio path. WAV only; no FLAC encoder is bundled. |
 | Trim All Sources | Optional mode where the master fader scales every source volume (relative to its own fader); base volumes are restored on disable. Clearly warned in the dock. Because OBS saves the scene with the scaled volumes *before* the plugin sees the exit event, the pre-trim volumes are journaled per profile and put back on the next start; the mode itself is resumed when the whole journal could be applied (a session that ended without restoring), and stays off after a regular exit. Journal format v2 links each entry by the source's OBS **UUID**, so a source that was renamed between two sessions still gets its volume back; the name is only the fallback for entries written by the older, name-only format. Switching the scene collection while trimming is treated like a profile switch: the pre-trim volumes go back onto the sources before OBS writes the outgoing collection, so that file is saved untrimmed instead of keeping the scaled volumes with no journal entry to repair them. |
 | Status line | Shows the active recording file and the failures that would otherwise only reach the OBS log: an output device that could not be opened or stopped working, settings that could not be saved, a trim journal that could only be applied in part, *Trim All Sources* finding no routed source, or the recorder's missing folder and write errors. Colour-coded by severity and dismissible. The core reports the message id plus its arguments, the dock turns that into text from `data/locale`, so the line follows the UI language like every other label. |
-| Per-profile persistence | Fader, monitor volume, mute, track faders/mute, limiter and compressor settings, ducking, meter mode, presets (and the selected preset), monitor outputs, output device, monitoring and the recorder folder/format are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
+| Per-profile persistence | Fader, monitor volume, mute, track faders/mute, limiter, compressor and equalizer settings, ducking, meter mode, presets (and the selected preset), monitor outputs, output device, monitoring and the recorder folder/format are saved per OBS profile (`<profile>/master-audio-mix.json`) and restored on startup and profile switch. The file also carries the trim journal (base volumes, mode, fader used) that repairs source volumes after a session which ended while *Trim All Sources* was active. |
 | i18n | `en-US` and `de-DE` locale files; add more in `data/locale/`. |
 
 The bus is fed into OBS as an internal source of type
@@ -90,6 +91,8 @@ that cost a bug when broken - is mapped in
   master bus (sum of all mixes)    ──►  pre-fader peak (reference)
         │  master gain / mute (fader)
         ▼
+  equalizer (optional, before the compressor)
+        │
   compressor (optional)            ──►  gain reduction → dock
         │
   limiter (optional, -1 dBFS)      ──►  gain reduction → dock
@@ -118,6 +121,13 @@ no pre-ringing), the gain returns through a 100 ms one-pole release, and one
 gain serves every channel so the stereo image does not shift. The dock shows
 the current reduction ("Limiter -3.2 dB") while it is working. The bus is
 still clamped afterwards as a safety net.
+
+The optional **EQ** sits between the fader and the compressor: a low shelf,
+three bells and a high shelf, all stereo-linked, with frequency, gain and Q
+(bells) or slope (shelves) per band and a bypass per band. It is off by
+default; a disabled band or one at 0 dB is skipped entirely, so a flat EQ
+leaves the bus bit-identical. It acts on the plugin's output and master
+meter, not on OBS' stream/record mix.
 
 **Why there is no audio drift:** the raw mix callbacks deliver the block that
 has just finished mixing, and `data->timestamp` is the *exact* start of the
@@ -397,6 +407,9 @@ which depends on OBS or Qt:
 - `src/master-mix-trim.c` — the *Trim All Sources* bookkeeping: base volumes
   and the journal that repairs them after a session that ended while
   trimming.
+- `src/master-mix-eq.c` — the parametric master-bus EQ: five fixed bands
+  (low shelf, three bells, high shelf), RBJ biquads, stereo-linked, flat or
+  disabled bands skipped so 0 dB is bit-transparent.
 - `src/master-mix-device.c` — the output device policy: what a stored selection
   does on load (open, wait for the device, or nothing), when a recheck is due,
   and how long a failed open waits before it is repeated.
@@ -417,7 +430,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-`ctest` runs fifteen suites:
+`ctest` runs sixteen suites:
 
 | Test | Covers |
 | --- | --- |
@@ -430,11 +443,12 @@ ctest --test-dir build --output-on-failure
 | `master-mix-loudness-tests` | Loudness and peak measurement: initialisation and silence, RMS and peak of a constant and a sine, the true-peak estimate between samples (4x interpolation), the K-weighted loudness calibration in LUFS, the streaming warning flags (short-term LUFS above -14, true peak above -1 dBTP) and the dB conversions |
 | `master-mix-compress-tests` | Master-bus compressor: below the threshold the signal passes through, the ratio reduces above it, one gain for all channels (stereo image), release recovery, reset clears the envelope, parameter sanitising and degenerate inputs |
 | `master-mix-duck-tests` | Auto-ducking envelope: a quiet trigger stays idle, a sustained trigger settles at the amount, release returns to unity, amounts differ, zero amount never ducks, NaN and out-of-range values fall back, reset and NULL safety, odd frame sizes match, a NaN trigger is inactive |
-| `master-mix-preset-tests` | Preset store: defaults, sanitising clamps, NaN fallback, add/find/replace, name rules and limits, remove |
+| `master-mix-eq-tests` | Parametric EQ: band defaults and sanitising (range, NaN, shelf slope), flat and disabled bands bit-transparent, bell gain at the centre frequency, bell selectivity, low and high shelf response, stereo-linked channels with silence, reset, invalid arguments, extreme settings and Nyquist clamping |
+| `master-mix-preset-tests` | Preset store: defaults, sanitising clamps (including the EQ bands), NaN fallback, add/find/replace, name rules and limits, remove |
 | `master-mix-track-tests` | Per-track faders and mute: gain clamp, gain and peak, mute zeroes the buffer and reads zero, planar stereo layout, NULL gains and mute fallbacks, NULL and empty safety, zero and NaN gain |
 | `master-mix-ring-tests` | Recorder ring buffer: init validation, planar-to-interleaved copy, short and long blocks, wrap-around over many small blocks, overflow drops with drop counter, missing planes as silence |
 | `master-mix-wav-tests` | WAV writer with real temporary files: float32 (with fact chunk), PCM16 and PCM24 headers and sizes, short and long blocks, clamping/NaN, header refresh mid-recording, finalize, invalid arguments and a failed write stream (including `/dev/full` on POSIX) |
-| `master-mix-integration-tests` | The real `master-mix.c` against the OBS stubs: preset apply and cursor, trim recall while *Trim All Sources* is active, monitor-output lifecycle and retries, loop detection through monitor outputs, the settings round trip (including `preset_index`, recorder folder/format and bad values), the clipping indicator after compressor and limiter, and the bus recorder (start/stop, WAV content matching the post-limiter meter, PCM16, missing folder with the audio still running, shutdown finalizing the file) |
+| `master-mix-integration-tests` | The real `master-mix.c` against the OBS stubs: preset apply and cursor, trim recall while *Trim All Sources* is active, monitor-output lifecycle and retries, loop detection through monitor outputs, the settings round trip (including `preset_index`, recorder folder/format, EQ bands and bad values), the clipping indicator after compressor and limiter, the EQ in the master bus (flat pass-through, low-shelf boost, old profile files without EQ keys load flat), and the bus recorder (start/stop, WAV content matching the post-limiter meter, PCM16, missing folder with the audio still running, shutdown finalizing the file) |
 | `master-mix-echo-tests` | The self-test of `echo-scan` (a tool, not a suite of the plugin): it generates noise with and without a delayed copy, writes it as 16-bit and 32-bit float WAV, mono and stereo, and checks that the detector reports the right lag (40 ms, 90 ms) and ignores a clean or a silent recording; a copy at -6 dB and one at -12 dB sit below the default threshold and above a lowered one; a monitoring loop at 0.9 gain is reported and one at 0.5 gain needs the lowered threshold; a bar of music with changing notes is not reported, which is the case the default is calibrated against; and `--compare` blames the monitoring path only when the copy is in one of the two recordings |
 
 Tests are built by default (`MASTER_MIX_BUILD_TESTS=ON`). The test sources
