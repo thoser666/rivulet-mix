@@ -31,6 +31,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | `src/master-mix-dsp.c` | mixdown, gain and clamp, peak hold, the limiter - no OBS types |
 | `src/master-mix-track.c` | per-track fader and mute on the captured track buffers, post-gain peaks |
 | `src/master-mix-compress.c` | stereo-linked feed-forward master compressor (threshold, ratio, attack, release) |
+| `src/master-mix-eq.c` | stereo-linked five-band parametric EQ (low shelf, three bells, high shelf) before the compressor: RBJ biquads, per-band bypass; flat or disabled bands are skipped so 0 dB is bit-transparent; no OBS types |
 | `src/master-mix-duck.c` | auto-ducking envelope: trigger track peak lowers the target track |
 | `src/master-mix-loudness.c` | RMS, K-weighted momentary/short-term LUFS and 4x inter-sample peak estimate, streaming warning flags |
 | `src/master-mix-preset.c` | mixer state defaults, sanitizing and the preset store behind the dock and hotkeys |
@@ -56,6 +57,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   -> auto-ducking (trigger track -> target track)
   -> sum                                -> pre-fader peak (reference)
   -> master gain / mute
+  -> equalizer (optional, before the compressor)
   -> compressor (optional, before the limiter)
   -> limiter (optional, adjustable threshold/release, default -1 dBFS)
   -> chain peak                         -> clipping indicator (above 0 dBFS)

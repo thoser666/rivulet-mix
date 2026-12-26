@@ -117,6 +117,20 @@ struct master_mix {
 	bool duck_applied;
 	float duck_applied_amount_db;
 
+	/* Optional parametric master EQ, before the compressor and limiter. */
+	bool eq_enabled;
+	bool eq_band_enabled[MASTER_MIX_EQ_BANDS];
+	float eq_band_frequency_hz[MASTER_MIX_EQ_BANDS];
+	float eq_band_gain_db[MASTER_MIX_EQ_BANDS];
+	float eq_band_q[MASTER_MIX_EQ_BANDS];
+	struct master_mix_eq eq;
+	bool eq_applied;
+	unsigned eq_applied_sample_rate;
+	bool eq_applied_enabled[MASTER_MIX_EQ_BANDS];
+	float eq_applied_frequency_hz[MASTER_MIX_EQ_BANDS];
+	float eq_applied_gain_db[MASTER_MIX_EQ_BANDS];
+	float eq_applied_q[MASTER_MIX_EQ_BANDS];
+
 	/* Per-track faders and mute (plugin bus; see master-mix-track.h). */
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
@@ -347,6 +361,11 @@ static void finalise_master(struct master_mix *mix)
 	int duck_trigger;
 	int duck_target;
 	float duck_amount;
+	bool eq_enabled;
+	bool eq_band_enabled[MASTER_MIX_EQ_BANDS];
+	float eq_band_frequency_hz[MASTER_MIX_EQ_BANDS];
+	float eq_band_gain_db[MASTER_MIX_EQ_BANDS];
+	float eq_band_q[MASTER_MIX_EQ_BANDS];
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
 	struct master_mix_output *output;
@@ -370,6 +389,13 @@ static void finalise_master(struct master_mix *mix)
 	duck_trigger = mix->duck_trigger_track;
 	duck_target = mix->duck_target_track;
 	duck_amount = mix->duck_amount_db;
+	eq_enabled = mix->eq_enabled;
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		eq_band_enabled[i] = mix->eq_band_enabled[i];
+		eq_band_frequency_hz[i] = mix->eq_band_frequency_hz[i];
+		eq_band_gain_db[i] = mix->eq_band_gain_db[i];
+		eq_band_q[i] = mix->eq_band_q[i];
+	}
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
 		track_gain[i] = mix->track_gain[i];
 		track_muted[i] = mix->track_muted[i];
@@ -430,6 +456,51 @@ static void finalise_master(struct master_mix *mix)
 	master_mix_dsp_sum(mix->bus, (const float *const *)mix->mix_buffers,
 			   MASTER_MIX_MAX_TRACKS, channels, frames, gain,
 			   &pre_peak, &post_peak);
+
+	/* Optional parametric EQ, before the compressor and limiter. The
+	 * coefficients are recomputed when a control or the sample rate changed;
+	 * a changed setting resets the filter state, and a flat or disabled EQ
+	 * leaves the bus untouched. */
+	if (eq_enabled) {
+		bool changed = !mix->eq_applied ||
+			       mix->eq_applied_sample_rate != mix->sample_rate;
+		for (int i = 0; i < MASTER_MIX_EQ_BANDS && !changed; i++) {
+			changed = mix->eq_applied_enabled[i] !=
+					  eq_band_enabled[i] ||
+				  mix->eq_applied_frequency_hz[i] !=
+					  eq_band_frequency_hz[i] ||
+				  mix->eq_applied_gain_db[i] !=
+					  eq_band_gain_db[i] ||
+				  mix->eq_applied_q[i] != eq_band_q[i];
+		}
+		if (changed) {
+			struct master_mix_eq_band_params
+				bands[MASTER_MIX_EQ_BANDS];
+			for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+				bands[i].enabled = eq_band_enabled[i];
+				bands[i].frequency_hz =
+					eq_band_frequency_hz[i];
+				bands[i].gain_db = eq_band_gain_db[i];
+				bands[i].q = eq_band_q[i];
+			}
+			master_mix_eq_init(&mix->eq, bands,
+					   mix->sample_rate);
+			mix->eq_applied = true;
+			mix->eq_applied_sample_rate = mix->sample_rate;
+			for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+				mix->eq_applied_enabled[i] =
+					eq_band_enabled[i];
+				mix->eq_applied_frequency_hz[i] =
+					eq_band_frequency_hz[i];
+				mix->eq_applied_gain_db[i] = eq_band_gain_db[i];
+				mix->eq_applied_q[i] = eq_band_q[i];
+			}
+		}
+		master_mix_eq_process(&mix->eq, mix->bus, channels, frames);
+	} else if (mix->eq_applied) {
+		master_mix_eq_reset(&mix->eq);
+		mix->eq_applied = false;
+	}
 
 	/* Optional bus compressor, before the limiter. Parameters are
 	 * re-read each block; a change re-initialises the stage (envelope
@@ -1340,6 +1411,17 @@ bool master_mix_init(void)
 	mix->duck_trigger_track = 0;
 	mix->duck_target_track = 1;
 	mix->duck_amount_db = MASTER_MIX_DUCK_DEFAULT_AMOUNT_DB;
+	mix->eq_enabled = false;
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		const struct master_mix_eq_band_params def =
+			master_mix_eq_band_default(i);
+		mix->eq_band_enabled[i] = def.enabled;
+		mix->eq_band_frequency_hz[i] = def.frequency_hz;
+		mix->eq_band_gain_db[i] = def.gain_db;
+		mix->eq_band_q[i] = def.q;
+	}
+	memset(&mix->eq, 0, sizeof(mix->eq));
+	mix->eq_applied = false;
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
 		mix->track_gain[i] = MASTER_MIX_TRACK_GAIN_DEFAULT;
 		mix->track_muted[i] = false;
@@ -1799,6 +1881,65 @@ void master_mix_get_ducking_params(int *trigger_track, int *target_track,
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 }
 
+void master_mix_set_eq(bool enabled)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->eq_enabled = enabled;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+bool master_mix_get_eq(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool enabled = mix->eq_enabled;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return enabled;
+}
+
+void master_mix_set_eq_band(int band, bool enabled, float frequency_hz,
+			    float gain_db, float q)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || band < 0 || band >= MASTER_MIX_EQ_BANDS)
+		return;
+	struct master_mix_eq_band_params params;
+	params.enabled = enabled;
+	params.frequency_hz = frequency_hz;
+	params.gain_db = gain_db;
+	params.q = q;
+	master_mix_eq_band_sanitize(band, &params);
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->eq_band_enabled[band] = params.enabled;
+	mix->eq_band_frequency_hz[band] = params.frequency_hz;
+	mix->eq_band_gain_db[band] = params.gain_db;
+	mix->eq_band_q[band] = params.q;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_get_eq_band(int band, bool *enabled, float *frequency_hz,
+			    float *gain_db, float *q)
+{
+	struct master_mix *mix = &g_mix;
+	if (band < 0 || band >= MASTER_MIX_EQ_BANDS)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (enabled)
+		*enabled = mix->eq_band_enabled[band];
+	if (frequency_hz)
+		*frequency_hz = mix->eq_band_frequency_hz[band];
+	if (gain_db)
+		*gain_db = mix->eq_band_gain_db[band];
+	if (q)
+		*q = mix->eq_band_q[band];
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
 void master_mix_set_meter_mode(int mode)
 {
 	struct master_mix *mix = &g_mix;
@@ -1852,6 +1993,13 @@ static void state_from_mix_locked(const struct master_mix *mix,
 	state->duck_trigger_track = mix->duck_trigger_track;
 	state->duck_target_track = mix->duck_target_track;
 	state->duck_amount_db = mix->duck_amount_db;
+	state->eq_enabled = mix->eq_enabled;
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		state->eq_band_enabled[i] = mix->eq_band_enabled[i];
+		state->eq_band_frequency_hz[i] = mix->eq_band_frequency_hz[i];
+		state->eq_band_gain_db[i] = mix->eq_band_gain_db[i];
+		state->eq_band_q[i] = mix->eq_band_q[i];
+	}
 	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS; i++) {
 		state->track_gain[i] = mix->track_gain[i];
 		state->track_muted[i] = mix->track_muted[i];
@@ -1880,6 +2028,13 @@ static void state_to_mix_locked(struct master_mix *mix,
 	mix->duck_trigger_track = clean.duck_trigger_track;
 	mix->duck_target_track = clean.duck_target_track;
 	mix->duck_amount_db = clean.duck_amount_db;
+	mix->eq_enabled = clean.eq_enabled;
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		mix->eq_band_enabled[i] = clean.eq_band_enabled[i];
+		mix->eq_band_frequency_hz[i] = clean.eq_band_frequency_hz[i];
+		mix->eq_band_gain_db[i] = clean.eq_band_gain_db[i];
+		mix->eq_band_q[i] = clean.eq_band_q[i];
+	}
 	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS &&
 			i < MASTER_MIX_MAX_TRACKS;
 	     i++) {
@@ -3047,6 +3202,40 @@ static void state_write_to_obs_data(obs_data_t *data,
 	obs_data_set_double(data, "duck_amount_db",
 			    (double)state->duck_amount_db);
 
+	obs_data_set_bool(data, "eq_enabled", state->eq_enabled);
+	obs_data_array_t *eq_band_enabled = obs_data_array_create();
+	obs_data_array_t *eq_band_frequency_hz = obs_data_array_create();
+	obs_data_array_t *eq_band_gain_db = obs_data_array_create();
+	obs_data_array_t *eq_band_q = obs_data_array_create();
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		obs_data_t *item = obs_data_create();
+		obs_data_set_bool(item, "v", state->eq_band_enabled[i]);
+		obs_data_array_push_back(eq_band_enabled, item);
+		obs_data_release(item);
+		item = obs_data_create();
+		obs_data_set_double(item, "v",
+				    (double)state->eq_band_frequency_hz[i]);
+		obs_data_array_push_back(eq_band_frequency_hz, item);
+		obs_data_release(item);
+		item = obs_data_create();
+		obs_data_set_double(item, "v",
+				    (double)state->eq_band_gain_db[i]);
+		obs_data_array_push_back(eq_band_gain_db, item);
+		obs_data_release(item);
+		item = obs_data_create();
+		obs_data_set_double(item, "v", (double)state->eq_band_q[i]);
+		obs_data_array_push_back(eq_band_q, item);
+		obs_data_release(item);
+	}
+	obs_data_set_array(data, "eq_band_enabled", eq_band_enabled);
+	obs_data_set_array(data, "eq_band_frequency_hz", eq_band_frequency_hz);
+	obs_data_set_array(data, "eq_band_gain_db", eq_band_gain_db);
+	obs_data_set_array(data, "eq_band_q", eq_band_q);
+	obs_data_array_release(eq_band_enabled);
+	obs_data_array_release(eq_band_frequency_hz);
+	obs_data_array_release(eq_band_gain_db);
+	obs_data_array_release(eq_band_q);
+
 	obs_data_array_t *gains = obs_data_array_create();
 	obs_data_array_t *muted = obs_data_array_create();
 	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS; i++) {
@@ -3063,6 +3252,40 @@ static void state_write_to_obs_data(obs_data_t *data,
 	obs_data_set_array(data, "track_muted", muted);
 	obs_data_array_release(gains);
 	obs_data_array_release(muted);
+}
+
+/* Reads an array of {"v": bool} entries into @p out; missing entries keep
+ * their current value. */
+static void read_bool_array_into(obs_data_t *data, const char *key, bool *out,
+				 size_t count)
+{
+	obs_data_array_t *array = obs_data_get_array(data, key);
+	if (!array)
+		return;
+	const size_t n = obs_data_array_count(array);
+	for (size_t i = 0; i < n && i < count; i++) {
+		obs_data_t *item = obs_data_array_item(array, i);
+		out[i] = obs_data_get_bool(item, "v");
+		obs_data_release(item);
+	}
+	obs_data_array_release(array);
+}
+
+/* Reads an array of {"v": number} entries into @p out; missing entries keep
+ * their current value. */
+static void read_double_array_into(obs_data_t *data, const char *key,
+				   float *out, size_t count)
+{
+	obs_data_array_t *array = obs_data_get_array(data, key);
+	if (!array)
+		return;
+	const size_t n = obs_data_array_count(array);
+	for (size_t i = 0; i < n && i < count; i++) {
+		obs_data_t *item = obs_data_array_item(array, i);
+		out[i] = (float)obs_data_get_double(item, "v");
+		obs_data_release(item);
+	}
+	obs_data_array_release(array);
 }
 
 /* Reads a state; missing keys keep their default values. */
@@ -3099,6 +3322,16 @@ static void state_read_from_obs_data(obs_data_t *data,
 						    "duck_target_track");
 	s.duck_amount_db = (float)obs_data_get_double(merged,
 							"duck_amount_db");
+
+	s.eq_enabled = obs_data_get_bool(merged, "eq_enabled");
+	read_bool_array_into(merged, "eq_band_enabled", s.eq_band_enabled,
+			     MASTER_MIX_EQ_BANDS);
+	read_double_array_into(merged, "eq_band_frequency_hz",
+			       s.eq_band_frequency_hz, MASTER_MIX_EQ_BANDS);
+	read_double_array_into(merged, "eq_band_gain_db", s.eq_band_gain_db,
+			       MASTER_MIX_EQ_BANDS);
+	read_double_array_into(merged, "eq_band_q", s.eq_band_q,
+			       MASTER_MIX_EQ_BANDS);
 
 	obs_data_array_t *gains = obs_data_get_array(merged, "track_gain");
 	if (gains) {

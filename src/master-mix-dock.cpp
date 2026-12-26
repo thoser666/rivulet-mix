@@ -30,6 +30,7 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFontMetrics>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -241,6 +242,11 @@ private:
 	QComboBox *m_duckTriggerCombo = nullptr;
 	QComboBox *m_duckTargetCombo = nullptr;
 	QSpinBox *m_duckAmount = nullptr;
+	QCheckBox *m_eqCheck = nullptr;
+	QCheckBox *m_eqBandEnabled[MASTER_MIX_EQ_BANDS] = {};
+	QDoubleSpinBox *m_eqBandFreq[MASTER_MIX_EQ_BANDS] = {};
+	QDoubleSpinBox *m_eqBandGain[MASTER_MIX_EQ_BANDS] = {};
+	QDoubleSpinBox *m_eqBandQ[MASTER_MIX_EQ_BANDS] = {};
 	QComboBox *m_meterModeCombo = nullptr;
 	QLabel *m_meterValueLabel = nullptr;
 	QLabel *m_loudnessWarning = nullptr;
@@ -651,6 +657,75 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	m_duckAmount->setSuffix(QStringLiteral(" dB"));
 	m_duckAmount->setValue(12);
 
+	/* Parametric EQ: five fixed bands before the compressor and limiter. */
+	m_eqCheck = new QCheckBox(
+		obs_module_text("MasterAudioMix.EqHeader"), this);
+	m_eqCheck->setToolTip(obs_module_text("MasterAudioMix.EqTip"));
+	auto *eqGrid = new QGridLayout;
+	eqGrid->setHorizontalSpacing(4);
+	eqGrid->setVerticalSpacing(2);
+	const QString eqBandEnableTip =
+		obs_module_text("MasterAudioMix.EqBandEnableTip");
+	const QString eqFrequencyTip =
+		obs_module_text("MasterAudioMix.EqFrequencyTip");
+	const QString eqGainTip =
+		obs_module_text("MasterAudioMix.EqGainTip");
+	const QString eqQTip = obs_module_text("MasterAudioMix.EqQTip");
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		const enum master_mix_eq_band_type type =
+			master_mix_eq_band_get_type(i);
+		QString bandLabel;
+		if (type == MASTER_MIX_EQ_LOW_SHELF)
+			bandLabel = QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.EqBandLowShelf"));
+		else if (type == MASTER_MIX_EQ_HIGH_SHELF)
+			bandLabel = QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.EqBandHighShelf"));
+		else
+			bandLabel = QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.EqBandBell")).arg(i);
+		eqGrid->addWidget(new QLabel(bandLabel, this), i, 0);
+
+		m_eqBandEnabled[i] = new QCheckBox(this);
+		m_eqBandEnabled[i]->setToolTip(eqBandEnableTip);
+		m_eqBandEnabled[i]->setChecked(true);
+		eqGrid->addWidget(m_eqBandEnabled[i], i, 1);
+
+		m_eqBandFreq[i] = new QDoubleSpinBox(this);
+		m_eqBandFreq[i]->setRange(MASTER_MIX_EQ_FREQ_MIN,
+					  MASTER_MIX_EQ_FREQ_MAX);
+		m_eqBandFreq[i]->setDecimals(0);
+		m_eqBandFreq[i]->setSingleStep(10.0);
+		m_eqBandFreq[i]->setSuffix(QStringLiteral(" Hz"));
+		m_eqBandFreq[i]->setToolTip(eqFrequencyTip);
+		eqGrid->addWidget(m_eqBandFreq[i], i, 2);
+
+		m_eqBandGain[i] = new QDoubleSpinBox(this);
+		m_eqBandGain[i]->setRange(MASTER_MIX_EQ_GAIN_MIN_DB,
+					  MASTER_MIX_EQ_GAIN_MAX_DB);
+		m_eqBandGain[i]->setDecimals(1);
+		m_eqBandGain[i]->setSingleStep(0.5);
+		m_eqBandGain[i]->setSuffix(QStringLiteral(" dB"));
+		m_eqBandGain[i]->setToolTip(eqGainTip);
+		eqGrid->addWidget(m_eqBandGain[i], i, 3);
+
+		m_eqBandQ[i] = new QDoubleSpinBox(this);
+		if (type == MASTER_MIX_EQ_BELL) {
+			m_eqBandQ[i]->setRange(MASTER_MIX_EQ_Q_MIN,
+					       MASTER_MIX_EQ_Q_MAX);
+			m_eqBandQ[i]->setSingleStep(0.1);
+		} else {
+			m_eqBandQ[i]->setRange(MASTER_MIX_EQ_SLOPE_MIN,
+					       MASTER_MIX_EQ_SLOPE_MAX);
+			m_eqBandQ[i]->setSingleStep(0.05);
+		}
+		m_eqBandQ[i]->setDecimals(2);
+		m_eqBandQ[i]->setPrefix(QStringLiteral("Q "));
+		m_eqBandQ[i]->setToolTip(eqQTip);
+		eqGrid->addWidget(m_eqBandQ[i], i, 4);
+	}
+	eqGrid->setColumnStretch(2, 1);
+
 	/* Trim All Sources mode with an explicit warning. */
 	m_trimCheck = new QCheckBox(
 		obs_module_text("MasterAudioMix.TrimMode"), this);
@@ -918,6 +993,8 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	root->addLayout(limiterRow);
 	root->addLayout(compressorRow);
 	root->addLayout(duckRow);
+	root->addWidget(m_eqCheck);
+	root->addLayout(eqGrid);
 	root->addWidget(sendHeader);
 	root->addWidget(m_sendRowsWidget);
 	root->addWidget(m_sendAddButton);
@@ -1043,6 +1120,33 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		[duckParamsChanged](int) { duckParamsChanged(); });
 	connect(m_duckAmount, QOverload<int>::of(&QSpinBox::valueChanged),
 		this, [duckParamsChanged](int) { duckParamsChanged(); });
+
+	connect(m_eqCheck, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			master_mix_set_eq(checked);
+			scheduleSave();
+		});
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		auto eqBandChanged = [this, i]() {
+			master_mix_set_eq_band(
+				i, m_eqBandEnabled[i]->isChecked(),
+				(float)m_eqBandFreq[i]->value(),
+				(float)m_eqBandGain[i]->value(),
+				(float)m_eqBandQ[i]->value());
+			scheduleSave();
+		};
+		connect(m_eqBandEnabled[i], &QCheckBox::toggled, this,
+			[eqBandChanged](bool) { eqBandChanged(); });
+		connect(m_eqBandFreq[i],
+			QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+			this, [eqBandChanged](double) { eqBandChanged(); });
+		connect(m_eqBandGain[i],
+			QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+			this, [eqBandChanged](double) { eqBandChanged(); });
+		connect(m_eqBandQ[i],
+			QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+			this, [eqBandChanged](double) { eqBandChanged(); });
+	}
 
 	connect(m_meterModeCombo,
 		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1186,6 +1290,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		const QSignalBlocker blockMeterMode(m_meterModeCombo);
 		const QSignalBlocker blockRecDir(m_recordDirEdit);
 		const QSignalBlocker blockRecFormat(m_recordFormatCombo);
+		const QSignalBlocker blockEq(m_eqCheck);
 
 		setMasterGainValue(
 			m_fader, m_valueLabel,
@@ -1229,6 +1334,21 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		m_duckTargetCombo->setCurrentIndex(
 			m_duckTargetCombo->findData(d_target));
 		m_duckAmount->setValue((int)std::lround(d_amount));
+		m_eqCheck->setChecked(master_mix_get_eq());
+		for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+			const QSignalBlocker blockBandEnabled(m_eqBandEnabled[i]);
+			const QSignalBlocker blockFreq(m_eqBandFreq[i]);
+			const QSignalBlocker blockGain(m_eqBandGain[i]);
+			const QSignalBlocker blockQ(m_eqBandQ[i]);
+			bool band_enabled = false;
+			float band_freq = 0.0f, band_gain = 0.0f, band_q = 0.0f;
+			master_mix_get_eq_band(i, &band_enabled, &band_freq,
+					       &band_gain, &band_q);
+			m_eqBandEnabled[i]->setChecked(band_enabled);
+			m_eqBandFreq[i]->setValue((double)band_freq);
+			m_eqBandGain[i]->setValue((double)band_gain);
+			m_eqBandQ[i]->setValue((double)band_q);
+		}
 		m_meterModeCombo->setCurrentIndex(master_mix_get_meter_mode());
 		QString recDir = QString::fromUtf8(master_mix_get_record_dir());
 		if (recDir.isEmpty()) {
@@ -1678,6 +1798,7 @@ void MasterMixDock::refreshControls()
 	const QSignalBlocker blockMeterMode(m_meterModeCombo);
 	const QSignalBlocker blockRecDir(m_recordDirEdit);
 	const QSignalBlocker blockRecFormat(m_recordFormatCombo);
+	const QSignalBlocker blockEq(m_eqCheck);
 
 	setMasterGainValue(m_fader, m_valueLabel,
 			   (int)std::lround(master_mix_get_gain() * 100.0f));
@@ -1718,6 +1839,21 @@ void MasterMixDock::refreshControls()
 	m_duckTargetCombo->setCurrentIndex(
 		m_duckTargetCombo->findData(d_target));
 	m_duckAmount->setValue((int)std::lround(d_amount));
+	m_eqCheck->setChecked(master_mix_get_eq());
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		const QSignalBlocker blockBandEnabled(m_eqBandEnabled[i]);
+		const QSignalBlocker blockFreq(m_eqBandFreq[i]);
+		const QSignalBlocker blockGain(m_eqBandGain[i]);
+		const QSignalBlocker blockQ(m_eqBandQ[i]);
+		bool band_enabled = false;
+		float band_freq = 0.0f, band_gain = 0.0f, band_q = 0.0f;
+		master_mix_get_eq_band(i, &band_enabled, &band_freq,
+				       &band_gain, &band_q);
+		m_eqBandEnabled[i]->setChecked(band_enabled);
+		m_eqBandFreq[i]->setValue((double)band_freq);
+		m_eqBandGain[i]->setValue((double)band_gain);
+		m_eqBandQ[i]->setValue((double)band_q);
+	}
 	m_meterModeCombo->setCurrentIndex(master_mix_get_meter_mode());
 
 	QString recDir = QString::fromUtf8(master_mix_get_record_dir());
