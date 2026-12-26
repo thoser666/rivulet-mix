@@ -28,6 +28,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
 #include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -41,6 +42,7 @@
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QStringList>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -205,6 +207,7 @@ private:
 	void refreshDeviceList();
 	void refreshTrackLabels();
 	void refreshMonitorLoopWarning();
+	void updateRecorderControls();
 	void scheduleSave();
 	void rebuildPresetCombo();
 	void rebuildSendRows();
@@ -263,6 +266,10 @@ private:
 	QWidget *m_monitorLoopActions = nullptr;
 	QPushButton *m_loopDisableMonitorButton = nullptr;
 	QPushButton *m_loopChangeDeviceButton = nullptr;
+	QLineEdit *m_recordDirEdit = nullptr;
+	QPushButton *m_recordBrowseButton = nullptr;
+	QComboBox *m_recordFormatCombo = nullptr;
+	QPushButton *m_recordButton = nullptr;
 	QLabel *m_statusLabel = nullptr;
 	QPushButton *m_statusClose = nullptr;
 	QLabel *m_clipLabel = nullptr;
@@ -277,6 +284,9 @@ private:
 	/* True while the Output Device list shows the "not connected" entry of
 	 * a stored selection that is missing right now. */
 	bool m_devicePendingShown = false;
+	/* True while the recorder button and the disabled folder/format fields
+	 * show a running recording (updated from the core poll). */
+	bool m_recorderActiveShown = false;
 	/* Throttles the 30 Hz refresh loop down to one track-name poll per
 	 * second (names are edited in OBS' settings, not here). */
 	int m_labelTick = 0;
@@ -853,6 +863,46 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	m_sendAddButton = new QPushButton(
 		obs_module_text("MasterAudioMix.MonitorOutputAdd"), this);
 
+	/* Bus recorder: folder, WAV format and start/stop. The audio thread
+	 * only copies the processed bus into the ring; the writer thread
+	 * writes the file. */
+	auto *recorderHeader = new QLabel(
+		obs_module_text("MasterAudioMix.RecorderHeader"), this);
+	recorderHeader->setToolTip(
+		obs_module_text("MasterAudioMix.RecorderTip"));
+	auto *recFolderRow = new QHBoxLayout;
+	recFolderRow->setSpacing(4);
+	recFolderRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.RecorderFolder"), this));
+	m_recordDirEdit = new QLineEdit(this);
+	m_recordDirEdit->setToolTip(
+		obs_module_text("MasterAudioMix.RecorderTip"));
+	recFolderRow->addWidget(m_recordDirEdit, 1);
+	m_recordBrowseButton = new QPushButton(
+		obs_module_text("MasterAudioMix.RecorderBrowse"), this);
+	recFolderRow->addWidget(m_recordBrowseButton);
+	auto *recFormatRow = new QHBoxLayout;
+	recFormatRow->setSpacing(4);
+	recFormatRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.RecorderFormat"), this));
+	m_recordFormatCombo = new QComboBox(this);
+	m_recordFormatCombo->addItem(
+		obs_module_text("MasterAudioMix.RecorderFormatFloat"),
+		MASTER_MIX_RECORD_FORMAT_FLOAT32);
+	m_recordFormatCombo->addItem(
+		obs_module_text("MasterAudioMix.RecorderFormatPcm24"),
+		MASTER_MIX_RECORD_FORMAT_PCM24);
+	m_recordFormatCombo->addItem(
+		obs_module_text("MasterAudioMix.RecorderFormatPcm16"),
+		MASTER_MIX_RECORD_FORMAT_PCM16);
+	recFormatRow->addWidget(m_recordFormatCombo);
+	recFormatRow->addStretch(1);
+	m_recordButton = new QPushButton(
+		obs_module_text("MasterAudioMix.RecorderStart"), this);
+	m_recordButton->setToolTip(
+		obs_module_text("MasterAudioMix.RecorderTip"));
+	recFormatRow->addWidget(m_recordButton);
+
 	/* Assemble. */
 	auto *root = new QVBoxLayout(this);
 	root->setSpacing(6);
@@ -871,6 +921,9 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	root->addWidget(sendHeader);
 	root->addWidget(m_sendRowsWidget);
 	root->addWidget(m_sendAddButton);
+	root->addWidget(recorderHeader);
+	root->addLayout(recFolderRow);
+	root->addLayout(recFormatRow);
 	root->addWidget(m_trimCheck);
 	root->addWidget(m_trimWarning);
 	root->addWidget(m_monitorLoopWarning);
@@ -1059,6 +1112,43 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	});
 	connect(m_statusClose, &QPushButton::clicked, this,
 		[]() { master_mix_clear_status(); });
+	connect(m_recordBrowseButton, &QPushButton::clicked, this, [this]() {
+		const QString start = m_recordDirEdit->text().trimmed();
+		const QString dir = QFileDialog::getExistingDirectory(
+			this,
+			QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.RecorderBrowseTitle")),
+			start);
+		if (dir.isEmpty())
+			return;
+		m_recordDirEdit->setText(dir);
+		master_mix_set_record_dir(dir.toUtf8().constData());
+		scheduleSave();
+	});
+	connect(m_recordDirEdit, &QLineEdit::editingFinished, this, [this]() {
+		if (master_mix_is_recording())
+			return;
+		const QString dir = m_recordDirEdit->text().trimmed();
+		master_mix_set_record_dir(dir.toUtf8().constData());
+		scheduleSave();
+	});
+	connect(m_recordFormatCombo,
+		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		[this](int index) {
+			master_mix_set_record_format(
+				m_recordFormatCombo->itemData(index).toInt());
+			scheduleSave();
+		});
+	connect(m_recordButton, &QPushButton::clicked, this, [this]() {
+		if (master_mix_is_recording()) {
+			master_mix_record_stop();
+		} else {
+			const QString dir = m_recordDirEdit->text().trimmed();
+			master_mix_set_record_dir(dir.toUtf8().constData());
+			master_mix_record_start();
+		}
+		updateRecorderControls();
+	});
 	/* The warning's actions act through the controls: unchecking the monitor
 	 * button runs its handler (core state, loop check, save), so the warning
 	 * clears through the same path as a manual click. The settings call can
@@ -1094,6 +1184,8 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		const QSignalBlocker blockDuckTarget(m_duckTargetCombo);
 		const QSignalBlocker blockDuckAmount(m_duckAmount);
 		const QSignalBlocker blockMeterMode(m_meterModeCombo);
+		const QSignalBlocker blockRecDir(m_recordDirEdit);
+		const QSignalBlocker blockRecFormat(m_recordFormatCombo);
 
 		setMasterGainValue(
 			m_fader, m_valueLabel,
@@ -1138,7 +1230,21 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			m_duckTargetCombo->findData(d_target));
 		m_duckAmount->setValue((int)std::lround(d_amount));
 		m_meterModeCombo->setCurrentIndex(master_mix_get_meter_mode());
+		QString recDir = QString::fromUtf8(master_mix_get_record_dir());
+		if (recDir.isEmpty()) {
+			const QString movies =
+				QStandardPaths::writableLocation(
+					QStandardPaths::MoviesLocation);
+			if (!movies.isEmpty())
+				recDir = movies;
+		}
+		m_recordDirEdit->setText(recDir);
+		m_recordDirEdit->setCursorPosition(0);
+		m_recordFormatCombo->setCurrentIndex(
+			m_recordFormatCombo->findData(
+				master_mix_get_record_format()));
 	}
+	updateRecorderControls();
 
 	rebuildPresetCombo();
 	rebuildSendRows();
@@ -1183,7 +1289,11 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
  *   DEVICE_FAILED          detail      = device id
  *   DEVICE_MISSING         detail      = device id
  *   DEVICE_LOST            detail      = device id
- *   SAVE_FAILED            detail      = settings file path */
+ *   SAVE_FAILED            detail      = settings file path
+ *   RECORDER_ACTIVE        detail      = active WAV file path
+ *   RECORDER_FOLDER_MISSING detail     = configured folder
+ *   RECORDER_OPEN_FAILED   detail      = attempted file path
+ *   RECORDER_WRITE_FAILED  detail      = active file path */
 static QString statusMessageText(const struct master_mix_status &status)
 {
 	auto text = [](const char *key) {
@@ -1214,6 +1324,18 @@ static QString statusMessageText(const struct master_mix_status &status)
 	case MASTER_MIX_STATUS_MESSAGE_SAVE_FAILED:
 		return text("MasterAudioMix.StatusSaveFailed")
 			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE:
+		return text("MasterAudioMix.StatusRecorderActive")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_RECORDER_FOLDER_MISSING:
+		return text("MasterAudioMix.StatusRecorderFolderMissing")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_RECORDER_OPEN_FAILED:
+		return text("MasterAudioMix.StatusRecorderOpenFailed")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_RECORDER_WRITE_FAILED:
+		return text("MasterAudioMix.StatusRecorderWriteFailed")
+			.arg(QString::fromUtf8(status.detail));
 	case MASTER_MIX_STATUS_MESSAGE_NONE:
 		break;
 	}
@@ -1230,6 +1352,12 @@ void MasterMixDock::refresh()
 		m_revision = revision;
 		refreshControls();
 	}
+
+	/* Keep the recorder button and the locked folder/format fields in sync
+	 * with the core (a failed recording stops itself in the device timer). */
+	const bool recordingNow = master_mix_is_recording();
+	if (recordingNow != m_recorderActiveShown)
+		updateRecorderControls();
 
 	struct master_mix_levels levels;
 	master_mix_get_levels(&levels);
@@ -1548,6 +1676,8 @@ void MasterMixDock::refreshControls()
 	const QSignalBlocker blockDuckTarget(m_duckTargetCombo);
 	const QSignalBlocker blockDuckAmount(m_duckAmount);
 	const QSignalBlocker blockMeterMode(m_meterModeCombo);
+	const QSignalBlocker blockRecDir(m_recordDirEdit);
+	const QSignalBlocker blockRecFormat(m_recordFormatCombo);
 
 	setMasterGainValue(m_fader, m_valueLabel,
 			   (int)std::lround(master_mix_get_gain() * 100.0f));
@@ -1590,6 +1720,18 @@ void MasterMixDock::refreshControls()
 	m_duckAmount->setValue((int)std::lround(d_amount));
 	m_meterModeCombo->setCurrentIndex(master_mix_get_meter_mode());
 
+	QString recDir = QString::fromUtf8(master_mix_get_record_dir());
+	if (recDir.isEmpty()) {
+		const QString movies = QStandardPaths::writableLocation(
+			QStandardPaths::MoviesLocation);
+		if (!movies.isEmpty())
+			recDir = movies;
+	}
+	m_recordDirEdit->setText(recDir);
+	m_recordDirEdit->setCursorPosition(0);
+	m_recordFormatCombo->setCurrentIndex(
+		m_recordFormatCombo->findData(master_mix_get_record_format()));
+
 	/* A profile switch and a scene-collection switch both end the trim
 	 * mode in the core (its sources are gone), so the controls have to
 	 * follow instead of showing a checked box for an inactive mode. */
@@ -1613,6 +1755,21 @@ void MasterMixDock::refreshControls()
 	 * warning follows the monitoring and output settings right away. */
 	master_mix_refresh_monitor_loop();
 	refreshMonitorLoopWarning();
+	updateRecorderControls();
+}
+
+/* Reflects the recorder state in the button and locks the folder/format
+ * fields while a recording runs (the active file keeps its original settings). */
+void MasterMixDock::updateRecorderControls()
+{
+	const bool recording = master_mix_is_recording();
+	m_recorderActiveShown = recording;
+	m_recordButton->setText(QString::fromUtf8(obs_module_text(
+		recording ? "MasterAudioMix.RecorderStop"
+			  : "MasterAudioMix.RecorderStart")));
+	m_recordDirEdit->setEnabled(!recording);
+	m_recordBrowseButton->setEnabled(!recording);
+	m_recordFormatCombo->setEnabled(!recording);
 }
 
 void MasterMixDock::scheduleSave()

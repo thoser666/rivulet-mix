@@ -1,0 +1,421 @@
+/*
+ * Master Audio Mix plugin for OBS Studio
+ *
+ * Copyright (C) 2026 Steffen Brumm
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License along
+ * with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#if defined(_MSC_VER) && !defined(_CRT_SECURE_NO_WARNINGS)
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <pthread.h>
+#endif
+#include <sys/stat.h>
+
+#include "master-mix-recorder.h"
+#include "master-mix-ring.h"
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+#define RECORDER_CHUNK_FRAMES 1024
+#define RECORDER_SLEEP_MS 5
+#define RECORDER_PATH_ATTEMPTS 100
+
+struct master_mix_recorder {
+	/* 64-bit atomics kept first for alignment; see master-mix-ring.c. */
+	volatile long long stop_requested;
+	volatile long long failed_code;
+	struct master_mix_ring ring;
+	struct master_mix_wav wav;
+	char path[MASTER_MIX_RECORDER_PATH_MAX];
+#if defined(_WIN32)
+	HANDLE thread;
+#else
+	pthread_t thread;
+#endif
+	bool thread_started;
+};
+
+/* Same platform split as master-mix-ring.c. */
+
+static long long recorder_load(const volatile long long *value)
+{
+#if defined(_MSC_VER)
+	return (long long)_InterlockedCompareExchange64(
+		(volatile __int64 *)value, 0, 0);
+#else
+	return __atomic_load_n(value, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static void recorder_store(volatile long long *value, long long next)
+{
+#if defined(_MSC_VER)
+	_InterlockedExchange64((volatile __int64 *)value, (__int64)next);
+#else
+	__atomic_store_n(value, next, __ATOMIC_RELEASE);
+#endif
+}
+
+static void recorder_sleep_ms(unsigned ms)
+{
+#if defined(_WIN32)
+	Sleep(ms);
+#else
+	struct timespec ts;
+	ts.tv_sec = (time_t)(ms / 1000);
+	ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+	nanosleep(&ts, NULL);
+#endif
+}
+
+static bool recorder_dir_exists(const char *dir)
+{
+#if defined(_WIN32)
+	const DWORD attributes = GetFileAttributesA(dir);
+	return attributes != INVALID_FILE_ATTRIBUTES &&
+	       (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+#else
+	struct stat st;
+	return stat(dir, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+static bool recorder_file_exists(const char *path)
+{
+	FILE *file = fopen(path, "rb");
+	if (!file)
+		return false;
+	fclose(file);
+	return true;
+}
+
+bool master_mix_recorder_build_path(const char *dir, time_t now,
+				    unsigned suffix, char *out,
+				    size_t out_size)
+{
+	if (!dir || !*dir || !out || out_size == 0)
+		return false;
+
+	struct tm tm;
+#if defined(_MSC_VER)
+	if (localtime_s(&tm, &now) != 0)
+		return false;
+#else
+	const struct tm *tmp = localtime(&now);
+	if (!tmp)
+		return false;
+	tm = *tmp;
+#endif
+
+	char name[160];
+	int written;
+	if (suffix == 0) {
+		written = snprintf(name, sizeof(name),
+				   "rivulet-mix-bus-%04d%02d%02d-%02d%02d%02d.wav",
+				   tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+				   tm.tm_hour, tm.tm_min, tm.tm_sec);
+	} else {
+		written = snprintf(
+			name, sizeof(name),
+			"rivulet-mix-bus-%04d%02d%02d-%02d%02d%02d-%u.wav",
+			tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+			tm.tm_hour, tm.tm_min, tm.tm_sec, suffix);
+	}
+	if (written <= 0 || (size_t)written >= sizeof(name))
+		return false;
+
+	const size_t dir_len = strlen(dir);
+	const bool has_separator =
+		dir[dir_len - 1] == '/' || dir[dir_len - 1] == '\\';
+	const int total = snprintf(out, out_size, has_separator ? "%s%s" : "%s/%s",
+				   dir, name);
+	if (total <= 0 || (size_t)total >= out_size) {
+		out[0] = '\0';
+		return false;
+	}
+	return true;
+}
+
+static void recorder_writer_main(struct master_mix_recorder *recorder)
+{
+	float scratch[RECORDER_CHUNK_FRAMES * MASTER_MIX_WAV_MAX_CHANNELS];
+	time_t last_refresh = time(NULL);
+
+	for (;;) {
+		const bool stopping =
+			recorder_load(&recorder->stop_requested) != 0;
+		const size_t got = master_mix_ring_read(
+			&recorder->ring, scratch, RECORDER_CHUNK_FRAMES);
+		if (got > 0) {
+			if (!master_mix_wav_write(&recorder->wav, scratch,
+						  got)) {
+				recorder_store(&recorder->failed_code,
+					       MASTER_MIX_RECORDER_ERROR_WRITE_FAILED);
+				break;
+			}
+			if (!stopping) {
+				const time_t now = time(NULL);
+				if (now != last_refresh) {
+					last_refresh = now;
+					if (!master_mix_wav_refresh_header(
+						    &recorder->wav)) {
+						recorder_store(
+							&recorder->failed_code,
+							MASTER_MIX_RECORDER_ERROR_WRITE_FAILED);
+						break;
+					}
+				}
+			}
+			/* Drain what is there without sleeping. */
+			continue;
+		}
+		if (stopping)
+			break;
+		recorder_sleep_ms(RECORDER_SLEEP_MS);
+	}
+
+	/* On a clean stop, write what is still in the ring before the final
+	 * header update. After a write error there is nothing more to do. */
+	if (recorder_load(&recorder->failed_code) == 0) {
+		for (;;) {
+			const size_t got = master_mix_ring_read(
+				&recorder->ring, scratch, RECORDER_CHUNK_FRAMES);
+			if (got == 0)
+				break;
+			if (!master_mix_wav_write(&recorder->wav, scratch,
+						  got)) {
+				recorder_store(&recorder->failed_code,
+					       MASTER_MIX_RECORDER_ERROR_WRITE_FAILED);
+				break;
+			}
+		}
+	}
+
+	if (!master_mix_wav_finalize(&recorder->wav) &&
+	    recorder_load(&recorder->failed_code) == 0)
+		recorder_store(&recorder->failed_code,
+			       MASTER_MIX_RECORDER_ERROR_WRITE_FAILED);
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI recorder_thread_entry(LPVOID arg)
+{
+	recorder_writer_main((struct master_mix_recorder *)arg);
+	return 0;
+}
+#else
+static void *recorder_thread_entry(void *arg)
+{
+	recorder_writer_main((struct master_mix_recorder *)arg);
+	return NULL;
+}
+#endif
+
+static bool recorder_thread_start(struct master_mix_recorder *recorder)
+{
+#if defined(_WIN32)
+	recorder->thread =
+		CreateThread(NULL, 0, recorder_thread_entry, recorder, 0, NULL);
+	return recorder->thread != NULL;
+#else
+	return pthread_create(&recorder->thread, NULL, recorder_thread_entry,
+			      recorder) == 0;
+#endif
+}
+
+/* Ring sized for about two seconds at the mix rate, rounded up to a power of
+ * two (at least 65536 frames). */
+static size_t recorder_ring_capacity(uint32_t sample_rate)
+{
+	size_t capacity = 65536;
+	size_t target = (size_t)sample_rate * 2;
+	const size_t maximum = 1u << 20;
+	if (target > maximum)
+		target = maximum;
+	while (capacity < target && capacity < maximum)
+		capacity <<= 1;
+	return capacity;
+}
+
+struct master_mix_recorder *master_mix_recorder_start(
+	const char *dir, uint32_t sample_rate, unsigned channels,
+	enum master_mix_wav_format format,
+	enum master_mix_recorder_error *out_error, char *out_path,
+	size_t out_path_size)
+{
+	if (out_error)
+		*out_error = MASTER_MIX_RECORDER_ERROR_NONE;
+	if (out_path && out_path_size > 0)
+		out_path[0] = '\0';
+
+	if (!dir || !*dir || !recorder_dir_exists(dir)) {
+		if (out_error)
+			*out_error = MASTER_MIX_RECORDER_ERROR_FOLDER_MISSING;
+		if (out_path && out_path_size > 0 && dir)
+			snprintf(out_path, out_path_size, "%s", dir);
+		return NULL;
+	}
+
+	struct master_mix_recorder *recorder = calloc(1, sizeof(*recorder));
+	if (!recorder) {
+		if (out_error)
+			*out_error = MASTER_MIX_RECORDER_ERROR_OPEN_FAILED;
+		return NULL;
+	}
+	if (!master_mix_ring_init(&recorder->ring, channels,
+				  recorder_ring_capacity(sample_rate))) {
+		free(recorder);
+		if (out_error)
+			*out_error = MASTER_MIX_RECORDER_ERROR_OPEN_FAILED;
+		return NULL;
+	}
+
+	bool path_ok = false;
+	for (unsigned suffix = 0; suffix < RECORDER_PATH_ATTEMPTS; suffix++) {
+		if (!master_mix_recorder_build_path(
+			    dir, time(NULL), suffix, recorder->path,
+			    sizeof(recorder->path)))
+			break;
+		if (!recorder_file_exists(recorder->path)) {
+			path_ok = true;
+			break;
+		}
+	}
+	if (!path_ok) {
+		if (out_error)
+			*out_error = MASTER_MIX_RECORDER_ERROR_OPEN_FAILED;
+		if (out_path && out_path_size > 0)
+			snprintf(out_path, out_path_size, "%s", dir);
+		master_mix_ring_free(&recorder->ring);
+		free(recorder);
+		return NULL;
+	}
+
+	if (!master_mix_wav_open(&recorder->wav, recorder->path, sample_rate,
+				 channels, format)) {
+		if (out_error)
+			*out_error = MASTER_MIX_RECORDER_ERROR_OPEN_FAILED;
+		if (out_path && out_path_size > 0)
+			snprintf(out_path, out_path_size, "%s",
+				 recorder->path);
+		master_mix_ring_free(&recorder->ring);
+		free(recorder);
+		return NULL;
+	}
+
+	if (!recorder_thread_start(recorder)) {
+		if (out_error)
+			*out_error = MASTER_MIX_RECORDER_ERROR_OPEN_FAILED;
+		if (out_path && out_path_size > 0)
+			snprintf(out_path, out_path_size, "%s",
+				 recorder->path);
+		(void)master_mix_wav_finalize(&recorder->wav);
+		remove(recorder->path);
+		master_mix_ring_free(&recorder->ring);
+		free(recorder);
+		return NULL;
+	}
+	recorder->thread_started = true;
+
+	if (out_path && out_path_size > 0)
+		snprintf(out_path, out_path_size, "%s", recorder->path);
+	return recorder;
+}
+
+void master_mix_recorder_push(struct master_mix_recorder *recorder,
+			      const float *const *planes, size_t frames)
+{
+	if (!recorder || frames == 0)
+		return;
+	if (recorder_load(&recorder->failed_code) != 0)
+		return;
+	(void)master_mix_ring_push_planar(&recorder->ring, planes, frames);
+}
+
+void master_mix_recorder_stop(struct master_mix_recorder *recorder)
+{
+	if (!recorder)
+		return;
+	recorder_store(&recorder->stop_requested, 1);
+	if (recorder->thread_started) {
+#if defined(_WIN32)
+		WaitForSingleObject(recorder->thread, INFINITE);
+		CloseHandle(recorder->thread);
+		recorder->thread = NULL;
+#else
+		pthread_join(recorder->thread, NULL);
+#endif
+		recorder->thread_started = false;
+	}
+	if (recorder->wav.file)
+		(void)master_mix_wav_finalize(&recorder->wav);
+}
+
+void master_mix_recorder_destroy(struct master_mix_recorder *recorder)
+{
+	if (!recorder)
+		return;
+	master_mix_recorder_stop(recorder);
+	master_mix_ring_free(&recorder->ring);
+	free(recorder);
+}
+
+bool master_mix_recorder_failed(const struct master_mix_recorder *recorder,
+				enum master_mix_recorder_error *out_error)
+{
+	if (out_error)
+		*out_error = MASTER_MIX_RECORDER_ERROR_NONE;
+	if (!recorder)
+		return false;
+	const long long code = recorder_load(&recorder->failed_code);
+	if (code == 0)
+		return false;
+	if (out_error)
+		*out_error = (enum master_mix_recorder_error)code;
+	return true;
+}
+
+const char *
+master_mix_recorder_path(const struct master_mix_recorder *recorder)
+{
+	return recorder ? recorder->path : "";
+}
+
+uint64_t
+master_mix_recorder_frames(const struct master_mix_recorder *recorder)
+{
+	return recorder ? recorder->wav.frames : 0;
+}
+
+uint64_t master_mix_recorder_dropped_frames(
+	const struct master_mix_recorder *recorder)
+{
+	return recorder
+		       ? master_mix_ring_dropped_frames(&recorder->ring)
+		       : 0;
+}

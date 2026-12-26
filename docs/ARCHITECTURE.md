@@ -7,12 +7,17 @@ The README explains what the plugin does for a user; this is the inside.
 
 | Thread | Owns | Never does |
 | --- | --- | --- |
-| OBS audio thread | the raw mix callbacks (tracks 1-6), the master bus, gain/mute, the limiter, the meters, the timestamp of the bus | open a device, touch Qt, wait on a lock longer than 5 ms |
-| UI thread (Qt) | the dock, the device list, opening and closing the output device, settings | read audio buffers directly |
-| device and loop timer | reopening a device that is missing or busy, and checking the monitoring loop, once a second | open a device while the audio thread is inside a write |
+| OBS audio thread | the raw mix callbacks (tracks 1-6), the master bus, gain/mute, the limiter, the meters, the timestamp of the bus, the copy into the recorder ring | open a device, touch Qt, wait on a lock longer than 5 ms, open or write a file |
+| UI thread (Qt) | the dock, the device list, opening and closing the output device, starting/stopping the recorder (folder check, file creation, detach), settings | read audio buffers directly |
+| device and loop timer | reopening a device that is missing or busy, checking the monitoring loop and polling the recorder writer's error flag, once a second | open a device while the audio thread is inside a write |
+| recorder writer thread | draining the ring, converting and writing the WAV file, refreshing the header about once a second, finalizing on stop | touch OBS or Qt, hold the audio lock |
 
 The dock reads a level snapshot at about 30 Hz; the audio thread only writes it
-under a mutex. That is the whole contract between the two.
+under a mutex. The recorder adds one lock-free SPSC ring: the audio thread
+pushes planar float frames, the writer thread reads interleaved float frames.
+The recorder pointer is swapped under `outputs_mutex`; the UI thread detaches
+it under that lock first and only then joins the writer thread, so the audio
+thread never sees a destroyed recorder.
 
 ## Modules
 
@@ -21,7 +26,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | File | Job |
 | --- | --- |
 | `src/plugin-main.c` | module load: registers the source, initialises the bus, hooks the frontend events, starts the device timer, registers the hotkeys |
-| `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, limiter, meters, monitoring source, per-profile settings, trim journal, status line, device retry, monitoring loop check |
+| `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, limiter, meters, monitoring source, recorder glue (start/stop/status/error polling), per-profile settings, trim journal, status line, device retry, monitoring loop check |
 | `src/master-mix-source.c` | the private `master_audio_mix_source` that carries the bus into OBS' monitoring |
 | `src/master-mix-dsp.c` | mixdown, gain and clamp, peak hold, the limiter - no OBS types |
 | `src/master-mix-track.c` | per-track fader and mute on the captured track buffers, post-gain peaks |
@@ -29,6 +34,9 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | `src/master-mix-duck.c` | auto-ducking envelope: trigger track peak lowers the target track |
 | `src/master-mix-loudness.c` | RMS, K-weighted momentary/short-term LUFS and 4x inter-sample peak estimate, streaming warning flags |
 | `src/master-mix-preset.c` | mixer state defaults, sanitizing and the preset store behind the dock and hotkeys |
+| `src/master-mix-ring.c` | bus recorder ring buffer between the audio thread (single producer) and the writer thread (single consumer); lock-free atomics, drops and counts frames when full |
+| `src/master-mix-wav.c` | streaming WAV writer: float32 (format tag 3, fact chunk), PCM24 and PCM16 (format tag 1), 32-bit RIFF size limit, header refresh and finalize, no OBS types |
+| `src/master-mix-recorder.c` | bus recorder writer thread, folder check, unique timestamped file names, header refresh every second, drain on stop and clean failure reporting; OBS-free, Win32/pthread threads |
 | `src/master-mix-ts.h` | the timestamp arithmetic that feeds the bus back into OBS, including the 40 ms lead |
 | `src/master-mix-cycle.c` | which audio cycle a block belongs to |
 | `src/master-mix-trim.c` | *Trim All Sources*: which source had which volume, and the journal that repairs them after a crash |
@@ -52,6 +60,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   -> limiter (optional, adjustable threshold/release, default -1 dBFS)
   -> chain peak                         -> clipping indicator (above 0 dBFS)
   -> clamp to +-1
+  -> bus recorder ring (WAV writer thread; post clamp, pre monitor volume)
   -> post-fader peak / RMS / LUFS / true peak -> meter, loudness warning, peak hold
   -> per-track monitor outputs (own device, own level, post track fader)
   -> monitor volume (playback only)
@@ -90,6 +99,11 @@ closes the loop; the choice is `master_mix_device_loop_actions()` in
   measures a recording of it.
 - The bus source is **private**: a public source that is in no scene trips OBS'
   source-leak detection at shutdown.
+- The bus recorder **never does file I/O on the audio thread**: the callback
+  only copies the processed bus into the ring (no lock, no allocation). The
+  writer thread owns the WAV file. A full ring drops new frames and counts
+  them instead of blocking the mix; stop/shutdown detach the recorder under
+  `outputs_mutex` before joining the writer thread and finalizing the WAV.
 - *Trim All Sources* writes the pre-trim volumes to a journal **before** OBS
   saves the scene, because OBS saves the scaled volumes first.
 
@@ -97,7 +111,9 @@ closes the loop; the choice is `master_mix_device_loop_actions()` in
 
 `tests/` holds one suite per OBS-free module (DSP, timestamps, cycle, trim,
 device list, loop path flags, the once-per-appearance log state and the fixes
-the warning offers). The plugin
+the warning offers, plus the recorder's ring buffer and WAV writer); the
+integration suite drives the recorder thread against real temporary WAV files.
+The plugin
 build and the headless PulseAudio run (which includes a monitoring-loop case,
 `MM_TEST_LOOP=1`) are in `docker/` and in `linux-plugin-build.yml`; the Windows build is in
 `msvc-build.yml`, which also smoke-loads the package in a portable OBS

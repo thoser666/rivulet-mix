@@ -38,6 +38,7 @@
 #include "master-mix-loudness.h"
 #include "master-mix-output.h"
 #include "master-mix-preset.h"
+#include "master-mix-recorder.h"
 #include "master-mix-track.h"
 #include "master-mix-trim.h"
 #include "master-mix-ts.h"
@@ -203,6 +204,14 @@ struct master_mix {
 	 * needed for the repair on the next start. */
 	struct master_mix_trim_journal journal;
 	bool journal_dirty;
+
+	/* Bus recorder. recorder is read by the audio thread under
+	 * outputs_mutex and swapped by the UI thread under the same lock; the
+	 * writer thread owns the file I/O. record_dir and record_format are
+	 * UI-thread only and persisted per profile. */
+	struct master_mix_recorder *recorder;
+	char *record_dir;
+	int record_format;
 };
 
 static struct master_mix g_mix;
@@ -217,6 +226,10 @@ static char *g_profile_path = NULL;
  * re-applying it on a later profile switch would overwrite volumes the user
  * has changed since. */
 static bool g_journal_repair_pending = true;
+
+/* Recorder housekeeping lives further down with the public recorder API. */
+static void recorder_poll(struct master_mix *mix);
+static void recorder_shutdown(struct master_mix *mix);
 
 #define MASTER_MIX_SETTINGS_FILE "master-audio-mix.json"
 
@@ -234,6 +247,7 @@ enum status_topic {
 	STATUS_TOPIC_SAVE,
 	STATUS_TOPIC_DEVICE,
 	STATUS_TOPIC_TRIM,
+	STATUS_TOPIC_RECORDER,
 };
 
 static pthread_mutex_t g_status_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -268,10 +282,16 @@ static void report_status(enum master_mix_status_kind kind,
 	pthread_mutex_lock(&g_status_mutex);
 	g_status.kind = kind;
 	g_status.message = message;
-	if (detail && *detail)
-		snprintf(g_status.detail, sizeof(g_status.detail), "%s", detail);
-	else
+	if (detail && *detail) {
+		/* Explicit truncation: detail can be a full recorder path. */
+		size_t len = strlen(detail);
+		if (len >= sizeof(g_status.detail))
+			len = sizeof(g_status.detail) - 1;
+		memcpy(g_status.detail, detail, len);
+		g_status.detail[len] = '\0';
+	} else {
 		g_status.detail[0] = '\0';
+	}
 	memset(g_status.values, 0, sizeof(g_status.values));
 	if (values) {
 		if (value_count > MASTER_MIX_STATUS_VALUES_MAX)
@@ -330,6 +350,7 @@ static void finalise_master(struct master_mix *mix)
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
 	struct master_mix_output *output;
+	struct master_mix_recorder *recorder;
 	struct master_mix_output *send_output[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	int send_track[MASTER_MIX_MAX_MONITOR_OUTPUTS];
 	float send_gain[MASTER_MIX_MAX_MONITOR_OUTPUTS];
@@ -359,6 +380,7 @@ static void finalise_master(struct master_mix *mix)
 		send_gain[i] = mix->send_slots[i].gain;
 	}
 	output = mix->output;
+	recorder = mix->recorder;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	/* Per-track faders and mute act on the captured copies, so the master
@@ -471,6 +493,17 @@ static void finalise_master(struct master_mix *mix)
 	/* Safety net for the unclamped path and for rounding in the limiter. */
 	master_mix_dsp_clamp(mix->bus, channels, frames);
 	post_peak = master_mix_dsp_peak(mix->bus, channels, frames);
+
+	/* Bus recorder: copy the processed bus (post limiter and clamp, pre
+	 * monitor volume) into the ring. This is only a memory copy and atomic
+	 * bookkeeping on the audio thread - the writer thread converts and
+	 * writes the WAV file, so no file I/O or allocation happens here. */
+	if (recorder) {
+		const float *planes[MAX_AUDIO_CHANNELS];
+		for (int c = 0; c < channels; c++)
+			planes[c] = mix->bus + (size_t)c * frames;
+		master_mix_recorder_push(recorder, planes, frames);
+	}
 
 	/* Loudness / RMS / true-peak measurement of the mastered bus, before
 	 * the monitor volume (the meter shows the bus, not the headphones). */
@@ -1312,6 +1345,7 @@ bool master_mix_init(void)
 		mix->track_muted[i] = false;
 	}
 	mix->meter_mode = 0;
+	mix->record_format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
 	master_mix_presets_init(&mix->presets);
 	master_mix_limiter_init(&mix->limiter, MASTER_MIX_LIMITER_THRESHOLD,
 				MASTER_MIX_LIMITER_RELEASE_MS, mix->sample_rate);
@@ -1413,7 +1447,9 @@ void master_mix_shutdown(void)
 		obs_remove_raw_audio_callback(i, on_mix_audio, mix);
 
 	/* Detached above, so no audio callback can be inside an output any
-	 * more: the current outputs can be torn down here on the UI thread. */
+	 * more: the current outputs and the recorder can be torn down here on
+	 * the UI thread (the recorder drains its ring and finalizes the WAV). */
+	recorder_shutdown(mix);
 	if (mix->output) {
 		master_mix_output_destroy(mix->output);
 		mix->output = NULL;
@@ -1454,6 +1490,9 @@ void master_mix_shutdown(void)
 	}
 	bfree(mix->bus);
 	mix->bus = NULL;
+	bfree(mix->record_dir);
+	mix->record_dir = NULL;
+	mix->record_format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
 
 	pthread_mutex_destroy(&mix->ctrl_mutex);
 	pthread_mutex_destroy(&mix->outputs_mutex);
@@ -2649,6 +2688,201 @@ void master_mix_get_levels(struct master_mix_levels *out)
 	pthread_mutex_unlock(&mix->levels_mutex);
 }
 
+/* Bus recorder
+ *
+ * The writer thread runs OBS-free in master-mix-recorder.c. This glue owns
+ * the lifetime: start() creates the recorder and installs it on the audio
+ * thread under outputs_mutex, stop() detaches it under the same lock and only
+ * then joins the writer thread. The audio thread therefore never touches a
+ * destroyed recorder, and the UI thread never waits for the disk while the
+ * audio callback is blocked. */
+
+static struct master_mix_recorder *recorder_detach(struct master_mix *mix)
+{
+	pthread_mutex_lock(&mix->outputs_mutex);
+	struct master_mix_recorder *recorder = mix->recorder;
+	mix->recorder = NULL;
+	pthread_mutex_unlock(&mix->outputs_mutex);
+	return recorder;
+}
+
+/* Stops, finalizes and frees a detached recorder. Reports the write failure
+ * on the status line when the writer failed; a clean stop clears the active
+ * recording message. */
+static void recorder_finish(struct master_mix_recorder *recorder)
+{
+	if (!recorder)
+		return;
+	char path[MASTER_MIX_RECORDER_PATH_MAX];
+	snprintf(path, sizeof(path), "%s", master_mix_recorder_path(recorder));
+
+	master_mix_recorder_stop(recorder);
+
+	enum master_mix_recorder_error error = MASTER_MIX_RECORDER_ERROR_NONE;
+	const bool failed = master_mix_recorder_failed(recorder, &error);
+	const unsigned long long frames =
+		(unsigned long long)master_mix_recorder_frames(recorder);
+	const unsigned long long dropped =
+		(unsigned long long)master_mix_recorder_dropped_frames(recorder);
+
+	if (failed) {
+		blog(LOG_WARNING,
+		     "[Master Audio Mix] recording to '%s' stopped: "
+		     "write failed (error %d, %llu frame(s) written, %llu "
+		     "dropped)",
+		     path, (int)error, frames, dropped);
+		report_status(MASTER_MIX_STATUS_ERROR, STATUS_TOPIC_RECORDER,
+			      MASTER_MIX_STATUS_MESSAGE_RECORDER_WRITE_FAILED,
+			      path, NULL, 0);
+	} else {
+		blog(LOG_INFO,
+		     "[Master Audio Mix] recording stopped: '%s' (%llu "
+		     "frame(s), %llu dropped)",
+		     path, frames, dropped);
+		status_clear_topic(STATUS_TOPIC_RECORDER);
+	}
+	master_mix_recorder_destroy(recorder);
+}
+
+static void recorder_poll(struct master_mix *mix)
+{
+	if (!mix->recorder)
+		return;
+	if (!master_mix_recorder_failed(mix->recorder, NULL))
+		return;
+	/* Detach first so the audio thread stops pushing; the writer already
+	 * stopped on its error. finish() reports the failure and finalizes the
+	 * WAV with the sizes of the bytes that reached the file. */
+	struct master_mix_recorder *recorder = recorder_detach(mix);
+	recorder_finish(recorder);
+}
+
+static void recorder_shutdown(struct master_mix *mix)
+{
+	struct master_mix_recorder *recorder = recorder_detach(mix);
+	if (recorder) {
+		char path[MASTER_MIX_RECORDER_PATH_MAX];
+		snprintf(path, sizeof(path), "%s",
+			 master_mix_recorder_path(recorder));
+		master_mix_recorder_stop(recorder);
+		blog(LOG_INFO,
+		     "[Master Audio Mix] recorder closed on shutdown: '%s' "
+		     "(%llu frame(s))",
+		     path,
+		     (unsigned long long)master_mix_recorder_frames(recorder));
+		master_mix_recorder_destroy(recorder);
+	}
+	status_clear_topic(STATUS_TOPIC_RECORDER);
+}
+
+void master_mix_set_record_dir(const char *path)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	char *copy = (path && *path) ? bstrdup(path) : NULL;
+	bfree(mix->record_dir);
+	mix->record_dir = copy;
+}
+
+const char *master_mix_get_record_dir(void)
+{
+	return g_mix.record_dir ? g_mix.record_dir : "";
+}
+
+void master_mix_set_record_format(int format)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	if (format < MASTER_MIX_RECORD_FORMAT_FLOAT32)
+		format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
+	if (format > MASTER_MIX_RECORD_FORMAT_PCM16)
+		format = MASTER_MIX_RECORD_FORMAT_PCM16;
+	mix->record_format = format;
+}
+
+int master_mix_get_record_format(void)
+{
+	return g_mix.record_format;
+}
+
+bool master_mix_is_recording(void)
+{
+	return g_mix.active && g_mix.recorder != NULL;
+}
+
+const char *master_mix_get_record_path(void)
+{
+	return g_mix.recorder ? master_mix_recorder_path(g_mix.recorder) : "";
+}
+
+bool master_mix_record_start(void)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return false;
+	if (mix->recorder)
+		return true;
+
+	const char *dir = mix->record_dir ? mix->record_dir : "";
+	enum master_mix_recorder_error error = MASTER_MIX_RECORDER_ERROR_NONE;
+	char path[MASTER_MIX_RECORDER_PATH_MAX];
+	path[0] = '\0';
+	struct master_mix_recorder *recorder = master_mix_recorder_start(
+		dir, mix->sample_rate, (unsigned)mix->channels,
+		(enum master_mix_wav_format)mix->record_format, &error, path,
+		sizeof(path));
+	if (!recorder) {
+		const char *detail = path[0] ? path : dir;
+		if (error == MASTER_MIX_RECORDER_ERROR_FOLDER_MISSING) {
+			blog(LOG_WARNING,
+			     "[Master Audio Mix] recorder: folder '%s' does not "
+			     "exist",
+			     detail);
+			report_status(MASTER_MIX_STATUS_ERROR,
+				      STATUS_TOPIC_RECORDER,
+				      MASTER_MIX_STATUS_MESSAGE_RECORDER_FOLDER_MISSING,
+				      detail, NULL, 0);
+		} else {
+			blog(LOG_WARNING,
+			     "[Master Audio Mix] recorder: could not create '%s'",
+			     detail);
+			report_status(MASTER_MIX_STATUS_ERROR,
+				      STATUS_TOPIC_RECORDER,
+				      MASTER_MIX_STATUS_MESSAGE_RECORDER_OPEN_FAILED,
+				      detail, NULL, 0);
+		}
+		return false;
+	}
+
+	pthread_mutex_lock(&mix->outputs_mutex);
+	mix->recorder = recorder;
+	pthread_mutex_unlock(&mix->outputs_mutex);
+
+	blog(LOG_INFO,
+	     "[Master Audio Mix] recording to '%s' (%u Hz, %d channel(s), "
+	     "format %d)",
+	     path, mix->sample_rate, mix->channels, mix->record_format);
+	report_status(MASTER_MIX_STATUS_INFO, STATUS_TOPIC_RECORDER,
+		      MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE, path, NULL, 0);
+	return true;
+}
+
+void master_mix_record_stop(void)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	struct master_mix_recorder *recorder = recorder_detach(mix);
+	if (!recorder)
+		return;
+	/* Make the status line follow the click immediately; the writer thread
+	 * may take a moment to drain and close the file. */
+	status_clear_topic(STATUS_TOPIC_RECORDER);
+	recorder_finish(recorder);
+}
+
 void master_mix_device_tick(void)
 {
 	struct master_mix *mix = &g_mix;
@@ -2658,6 +2892,10 @@ void master_mix_device_tick(void)
 	 * ticks, and every field this touches belongs to the initialised bus. */
 	if (!mix->active)
 		return;
+
+	/* Stop a recording whose writer thread hit a write error; the audio
+	 * path keeps running and the status line reports the failure. */
+	recorder_poll(mix);
 
 	output_device_retry(mix);
 
@@ -2922,6 +3160,9 @@ void master_mix_save_settings(void)
 	obs_data_set_bool(data, "monitoring", mix->monitoring);
 	obs_data_set_string(data, "output_device",
 			    mix->output_device_id ? mix->output_device_id : "");
+	obs_data_set_string(data, "record_dir",
+			    mix->record_dir ? mix->record_dir : "");
+	obs_data_set_int(data, "record_format", mix->record_format);
 
 	/* Presets: name plus a state object each. */
 	obs_data_array_t *preset_array = obs_data_array_create();
@@ -3003,6 +3244,8 @@ void master_mix_load_settings(void)
 	obs_data_set_int(data, "meter_mode", 0);
 	obs_data_set_bool(data, "monitoring", false);
 	obs_data_set_string(data, "output_device", "");
+	obs_data_set_string(data, "record_dir", "");
+	obs_data_set_int(data, "record_format", 0);
 	obs_data_set_int(data, "preset_index", 0);
 
 	obs_data_t *saved = obs_data_create_from_json_file_safe(file, "bak");
@@ -3020,6 +3263,12 @@ void master_mix_load_settings(void)
 	const bool limiter = state.limiter;
 	const bool monitoring = obs_data_get_bool(data, "monitoring");
 	const char *device = obs_data_get_string(data, "output_device");
+	const char *record_dir = obs_data_get_string(data, "record_dir");
+	int record_format = (int)obs_data_get_int(data, "record_format");
+	if (record_format < 0)
+		record_format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
+	if (record_format > 2)
+		record_format = MASTER_MIX_RECORD_FORMAT_PCM16;
 	int meter_mode = (int)obs_data_get_int(data, "meter_mode");
 	if (meter_mode < 0)
 		meter_mode = 0;
@@ -3053,6 +3302,14 @@ void master_mix_load_settings(void)
 	}
 
 	master_mix_set_monitoring(monitoring);
+
+	/* Recorder settings of this profile. The active recording (if any) is
+	 * not touched: it keeps writing to its file until stopped, and the new
+	 * folder/format apply to the next start. */
+	bfree(mix->record_dir);
+	mix->record_dir =
+		(record_dir && *record_dir) ? bstrdup(record_dir) : NULL;
+	mix->record_format = record_format;
 
 	/* Apply the saved controls under the lock in one step, so the audio
 	 * thread never sees half of a profile (e.g. a new limiter threshold

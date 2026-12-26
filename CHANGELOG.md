@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Bus recorder (WAV).** The dock records the processed master bus (after gain, compressor, limiter and safety clamp, before the monitor volume) to a WAV file: 32-bit float, 24-bit PCM or 16-bit PCM, at the OBS mix rate. The audio thread only copies into a lock-free ring buffer; a separate writer thread converts and writes the file, refreshes the header about once a second and finalizes it on stop or shutdown, so a valid WAV is left even after an unclean stop. Folder and format are saved per profile. The status line shows the active file, a missing folder and write errors (disk full or removed drive) while the audio path keeps running. WAV only (no FLAC encoder is bundled).
+
 ## 1.1.1
 
 ### Added
