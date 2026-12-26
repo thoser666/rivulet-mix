@@ -6,6 +6,25 @@
 
 - **Bus recorder (WAV).** The dock records the processed master bus (after gain, compressor, limiter and safety clamp, before the monitor volume) to a WAV file: 32-bit float, 24-bit PCM or 16-bit PCM, at the OBS mix rate. The audio thread only copies into a lock-free ring buffer; a separate writer thread converts and writes the file, refreshes the header about once a second and finalizes it on stop or shutdown, so a valid WAV is left even after an unclean stop. Folder and format are saved per profile. The status line shows the active file, a missing folder and write errors (disk full or removed drive) while the audio path keeps running. WAV only (no FLAC encoder is bundled).
 
+### Fixed
+
+- **The clipping indicator lit while the limiter or compressor held the level.**
+  It now shows the output of the bus chain: the peak after compressor and
+  limiter, before the safety clamp. It lights only when that output still
+  exceeds 0 dBFS and stays dark while the limiter or compressor pull a hot mix
+  below full scale. Found in the Windows hand pass for 1.1.1.
+- **The percent label under the master fader could be stale.** Recalling a
+  preset, stepping presets by hotkey or starting OBS with a saved gain moved
+  the fader but left the label at the value from before - 100 % while the fader
+  was at 80 %, for example. The label now follows the fader whenever the
+  controls are re-read (preset recall, hotkey, restart, profile switch). Found
+  in the Windows hand pass for 1.1.1.
+- **The preset combo forgot the selected preset on restart.** The selected
+  preset index is now saved with the profile (`preset_index` in
+  `master-audio-mix.json`) and restored on load, so the combo shows the preset
+  the controls came from instead of the first one. Found in the Windows hand
+  pass for 1.1.1.
+
 ## 1.1.1
 
 ### Added
@@ -106,22 +125,6 @@
 
 ### Fixed
 
-- **The clipping indicator lit while the limiter or compressor held the level.**
-  It now shows the output of the bus chain: the peak after compressor and
-  limiter, before the safety clamp. It lights only when that output still
-  exceeds 0 dBFS and stays dark while the limiter or compressor pull a hot mix
-  below full scale. Found in the Windows hand pass for 1.1.1.
-- **The percent label under the master fader could be stale.** Recalling a
-  preset, stepping presets by hotkey or starting OBS with a saved gain moved
-  the fader but left the label at the value from before - 100 % while the fader
-  was at 80 %, for example. The label now follows the fader whenever the
-  controls are re-read (preset recall, hotkey, restart, profile switch). Found
-  in the Windows hand pass for 1.1.1.
-- **The preset combo forgot the selected preset on restart.** The selected
-  preset index is now saved with the profile (`preset_index` in
-  `master-audio-mix.json`) and restored on load, so the combo shows the preset
-  the controls came from instead of the first one. Found in the Windows hand
-  pass for 1.1.1.
 - **`echo-scan` reported `FAIL` for ordinary music and for loud drums.** The
   threshold was 0.30 with a 2 ms lag floor, where 40 passages of a 119 minute
   music recording peaked at 0.10 to 0.70 on their own, and a kick drum
