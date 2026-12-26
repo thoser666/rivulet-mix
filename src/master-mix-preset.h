@@ -17,6 +17,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "master-mix-eq.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -42,6 +44,11 @@ struct master_mix_state {
 	int duck_trigger_track;
 	int duck_target_track;
 	float duck_amount_db;
+	bool eq_enabled;
+	bool eq_band_enabled[MASTER_MIX_EQ_BANDS];
+	float eq_band_frequency_hz[MASTER_MIX_EQ_BANDS];
+	float eq_band_gain_db[MASTER_MIX_EQ_BANDS];
+	float eq_band_q[MASTER_MIX_EQ_BANDS];
 	float track_gain[MASTER_MIX_PRESET_TRACKS];
 	bool track_muted[MASTER_MIX_PRESET_TRACKS];
 };
