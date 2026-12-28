@@ -66,6 +66,9 @@ struct master_mix_wav {
 	uint64_t frames;
 	/** Set after a failed write or header update; no more data is written. */
 	bool failed;
+	/** Set when a write was refused because the RIFF size limit (4 GB)
+	 *  would be exceeded; the data and header written so far stay valid. */
+	bool limit_reached;
 	/** Set once finalize() closed the file. */
 	bool finalized;
 };

@@ -1293,7 +1293,8 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
  *   RECORDER_ACTIVE        detail      = active WAV file path
  *   RECORDER_FOLDER_MISSING detail     = configured folder
  *   RECORDER_OPEN_FAILED   detail      = attempted file path
- *   RECORDER_WRITE_FAILED  detail      = active file path */
+ *   RECORDER_WRITE_FAILED  detail      = active file path
+ *   RECORDER_SIZE_LIMIT    detail      = active file path */
 static QString statusMessageText(const struct master_mix_status &status)
 {
 	auto text = [](const char *key) {
@@ -1335,6 +1336,9 @@ static QString statusMessageText(const struct master_mix_status &status)
 			.arg(QString::fromUtf8(status.detail));
 	case MASTER_MIX_STATUS_MESSAGE_RECORDER_WRITE_FAILED:
 		return text("MasterAudioMix.StatusRecorderWriteFailed")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_RECORDER_SIZE_LIMIT:
+		return text("MasterAudioMix.StatusRecorderSizeLimit")
 			.arg(QString::fromUtf8(status.detail));
 	case MASTER_MIX_STATUS_MESSAGE_NONE:
 		break;

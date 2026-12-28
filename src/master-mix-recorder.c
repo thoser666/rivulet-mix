@@ -192,6 +192,15 @@ bool master_mix_recorder_build_path(const char *dir, time_t now,
 	return true;
 }
 
+/* A refused WAV write is either the 4 GB RIFF size limit or a real I/O
+ * error; the WAV writer tells them apart. */
+static long long recorder_wav_error(const struct master_mix_recorder *recorder)
+{
+	return recorder->wav.limit_reached
+		       ? MASTER_MIX_RECORDER_ERROR_SIZE_LIMIT
+		       : MASTER_MIX_RECORDER_ERROR_WRITE_FAILED;
+}
+
 static void recorder_writer_main(struct master_mix_recorder *recorder)
 {
 	float scratch[RECORDER_CHUNK_FRAMES * MASTER_MIX_WAV_MAX_CHANNELS];
@@ -206,7 +215,7 @@ static void recorder_writer_main(struct master_mix_recorder *recorder)
 			if (!master_mix_wav_write(&recorder->wav, scratch,
 						  got)) {
 				recorder_store(&recorder->failed_code,
-					       MASTER_MIX_RECORDER_ERROR_WRITE_FAILED);
+					       recorder_wav_error(recorder));
 				break;
 			}
 			if (!stopping) {
@@ -241,7 +250,7 @@ static void recorder_writer_main(struct master_mix_recorder *recorder)
 			if (!master_mix_wav_write(&recorder->wav, scratch,
 						  got)) {
 				recorder_store(&recorder->failed_code,
-					       MASTER_MIX_RECORDER_ERROR_WRITE_FAILED);
+					       recorder_wav_error(recorder));
 				break;
 			}
 		}

@@ -38,6 +38,8 @@ enum master_mix_recorder_error {
 	MASTER_MIX_RECORDER_ERROR_FOLDER_MISSING,
 	MASTER_MIX_RECORDER_ERROR_OPEN_FAILED,
 	MASTER_MIX_RECORDER_ERROR_WRITE_FAILED,
+	/** The WAV RIFF size limit (4 GB) was reached; the file is valid. */
+	MASTER_MIX_RECORDER_ERROR_SIZE_LIMIT,
 };
 
 /**

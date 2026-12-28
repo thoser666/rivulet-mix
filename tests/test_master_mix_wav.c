@@ -433,6 +433,36 @@ static void test_open_is_exclusive(void)
 	remove(path);
 }
 
+static void test_riff_size_limit(void)
+{
+	const char *path = "test_master_mix_wav_limit.wav";
+	remove(path);
+
+	struct master_mix_wav wav;
+	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_OK);
+	const float frame[2] = {0.25f, -0.25f};
+	CHECK(master_mix_wav_write(&wav, frame, 1));
+
+	/* Move the bookkeeping to one frame below the RIFF limit: that frame
+	 * still fits, the next one is refused as a size-limit stop, not as a
+	 * write error. */
+	const uint64_t max_data = 0xFFFFFFFFULL - (56 - 8);
+	wav.data_bytes = max_data - 8;
+	wav.frames = 1000;
+	CHECK(master_mix_wav_write(&wav, frame, 1));
+	CHECK(!wav.limit_reached);
+	CHECK(wav.data_bytes == max_data);
+	CHECK(!master_mix_wav_write(&wav, frame, 1));
+	CHECK(wav.failed);
+	CHECK(wav.limit_reached);
+	CHECK(wav.data_bytes == max_data);
+	CHECK(!master_mix_wav_refresh_header(&wav));
+	CHECK(!master_mix_wav_finalize(&wav));
+	remove(path);
+}
+
 static void test_write_failure_is_safe(void)
 {
 	const char *path = "test_master_mix_wav_fail.wav";
@@ -455,6 +485,7 @@ static void test_write_failure_is_safe(void)
 	/* Finalize after a failure is safe and reports the failure. */
 	CHECK(!master_mix_wav_finalize(&wav));
 	CHECK(wav.file == NULL);
+	CHECK(!wav.limit_reached);
 
 	/* Make the real fwrite fail like a full disk: reopen the same file
 	 * read-only as the writer's stream. This needs no special device and
@@ -484,6 +515,7 @@ int main(void)
 	test_pcm24_format_and_long_block();
 	test_open_and_argument_failures();
 	test_open_is_exclusive();
+	test_riff_size_limit();
 	test_write_failure_is_safe();
 
 	if (g_failures) {
