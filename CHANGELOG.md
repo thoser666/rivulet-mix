@@ -4,9 +4,16 @@
 
 ### Added
 
-- **Bus recorder (WAV).** The dock records the processed master bus (after gain, compressor, limiter and safety clamp, before the monitor volume) to a WAV file: 32-bit float, 24-bit PCM or 16-bit PCM, at the OBS mix rate. The audio thread only copies into a lock-free ring buffer; a separate writer thread converts and writes the file, refreshes the header about once a second and finalizes it on stop or shutdown, so a valid WAV is left even after an unclean stop. Folder and format are saved per profile. The status line shows the active file, a missing folder and write errors (disk full or removed drive) while the audio path keeps running. WAV only (no FLAC encoder is bundled).
+- **Bus recorder (WAV).** The dock records the processed master bus (after gain, compressor, limiter and safety clamp, before the monitor volume) to a WAV file: 32-bit float, 24-bit PCM or 16-bit PCM, at the OBS mix rate. The audio thread only copies into a lock-free ring buffer; a separate writer thread converts and writes the file, refreshes the header about once a second and finalizes it on stop or shutdown, so a valid WAV is left even after an unclean stop. Folder and format are saved per profile. The status line shows the active file, a missing folder and write errors (disk full or removed drive) while the audio path keeps running. WAV only (no FLAC encoder is bundled). WAV files are limited to 4 GB by the RIFF header (about 3.1 hours at 48 kHz stereo 32-bit float); the recording stops cleanly at the limit and shows its own status message. Auto-split is not implemented.
+- **Bus recorder tests.** New recorder-only tests cover path building, partial blocks below the writer chunk, several push blocks, ring wraparound, exclusive file names and a write error in the writer thread (`RLIMIT_FSIZE` on POSIX). The ring tests now cover partial reads across wraparound and a concurrent producer/consumer stress test that runs under TSAN; the WAV tests cover exclusive file creation and the RIFF 4 GB limit.
 
 ### Fixed
+
+- **The bus recorder failed on Windows paths with umlauts or other special characters.** Recording paths cross the dock and core as UTF-8, but the Win32 calls used the ANSI code page. Folder checks, file creation and cleanup now convert the path to UTF-16, so such folders and file names work.
+- **A recording file could be overwritten by a name collision.** The recorder checked whether a file existed and then opened it, which left a race. The WAV file is now created exclusively; on a collision the recorder moves to the next numeric suffix and never truncates an existing file.
+- **The active recording path disappeared from the status line when another message arrived.** A device warning or save error replaced the recording message. The dock now reads the active recording from the recorder state and keeps its path visible alongside the other message until the recording stops.
+- **The 4 GB WAV size limit was reported as disk full.** The writer now flags the RIFF size limit separately, and the recorder shows its own warning with the file path instead of the write-failure message. The file stays valid and a new recording can be started.
+- **The WAV write-failure test used `/dev/full` and could remove the device when run as root.** It now writes to a read-only stream, which makes the real `fwrite` fail safely without a special device.
 
 - **The clipping indicator lit while the limiter or compressor held the level.**
   It now shows the output of the bus chain: the peak after compressor and

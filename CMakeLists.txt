@@ -189,6 +189,15 @@ if(MASTER_MIX_BUILD_TESTS)
     tests/test_master_mix_wav.c
   )
 
+  # Bus recorder writer thread: several push blocks, ring wraparound,
+  # exclusive file creation and a write error in the writer thread.
+  master_mix_add_test(master-mix-recorder-tests
+    src/master-mix-ring.c
+    src/master-mix-wav.c
+    src/master-mix-recorder.c
+    tests/test_master_mix_recorder.c
+  )
+
   # Integration tests for the OBS-facing glue in master-mix.c (preset cursor,
   # trim recall, send lifecycle/retry, loop detection, settings round trip).
   # The real master-mix.c runs against the small OBS API stubs in

@@ -140,6 +140,10 @@ enum master_mix_status_message {
 	/** Recording stopped because writing failed (disk full, removed drive);
 	 *  detail = active file path. The audio path keeps running. */
 	MASTER_MIX_STATUS_MESSAGE_RECORDER_WRITE_FAILED,
+	/** Recording stopped cleanly because the WAV RIFF size limit (4 GB)
+	 *  was reached; detail = active file path. The audio path keeps
+	 *  running and a new recording can be started. */
+	MASTER_MIX_STATUS_MESSAGE_RECORDER_SIZE_LIMIT,
 };
 
 /** Bus recorder output formats; values match master_mix_wav_format and are

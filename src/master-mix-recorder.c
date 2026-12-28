@@ -93,10 +93,37 @@ static void recorder_sleep_ms(unsigned ms)
 #endif
 }
 
+#if defined(_WIN32)
+/* The dock passes paths as UTF-8, so the Win32 calls need UTF-16 to handle
+ * umlauts and other characters outside the ANSI code page. */
+static wchar_t *recorder_utf8_to_wide(const char *text)
+{
+	if (!text)
+		return NULL;
+	const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+					       text, -1, NULL, 0);
+	if (length <= 0)
+		return NULL;
+	wchar_t *wide = malloc((size_t)length * sizeof(wchar_t));
+	if (!wide)
+		return NULL;
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1,
+				wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	return wide;
+}
+#endif
+
 static bool recorder_dir_exists(const char *dir)
 {
 #if defined(_WIN32)
-	const DWORD attributes = GetFileAttributesA(dir);
+	wchar_t *wide = recorder_utf8_to_wide(dir);
+	if (!wide)
+		return false;
+	const DWORD attributes = GetFileAttributesW(wide);
+	free(wide);
 	return attributes != INVALID_FILE_ATTRIBUTES &&
 	       (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
 #else
@@ -105,13 +132,17 @@ static bool recorder_dir_exists(const char *dir)
 #endif
 }
 
-static bool recorder_file_exists(const char *path)
+static void recorder_remove_file(const char *path)
 {
-	FILE *file = fopen(path, "rb");
-	if (!file)
-		return false;
-	fclose(file);
-	return true;
+#if defined(_WIN32)
+	wchar_t *wide = recorder_utf8_to_wide(path);
+	if (wide) {
+		DeleteFileW(wide);
+		free(wide);
+	}
+#else
+	remove(path);
+#endif
 }
 
 bool master_mix_recorder_build_path(const char *dir, time_t now,
@@ -161,6 +192,15 @@ bool master_mix_recorder_build_path(const char *dir, time_t now,
 	return true;
 }
 
+/* A refused WAV write is either the 4 GB RIFF size limit or a real I/O
+ * error; the WAV writer tells them apart. */
+static long long recorder_wav_error(const struct master_mix_recorder *recorder)
+{
+	return recorder->wav.limit_reached
+		       ? MASTER_MIX_RECORDER_ERROR_SIZE_LIMIT
+		       : MASTER_MIX_RECORDER_ERROR_WRITE_FAILED;
+}
+
 static void recorder_writer_main(struct master_mix_recorder *recorder)
 {
 	float scratch[RECORDER_CHUNK_FRAMES * MASTER_MIX_WAV_MAX_CHANNELS];
@@ -175,7 +215,7 @@ static void recorder_writer_main(struct master_mix_recorder *recorder)
 			if (!master_mix_wav_write(&recorder->wav, scratch,
 						  got)) {
 				recorder_store(&recorder->failed_code,
-					       MASTER_MIX_RECORDER_ERROR_WRITE_FAILED);
+					       recorder_wav_error(recorder));
 				break;
 			}
 			if (!stopping) {
@@ -210,7 +250,7 @@ static void recorder_writer_main(struct master_mix_recorder *recorder)
 			if (!master_mix_wav_write(&recorder->wav, scratch,
 						  got)) {
 				recorder_store(&recorder->failed_code,
-					       MASTER_MIX_RECORDER_ERROR_WRITE_FAILED);
+					       recorder_wav_error(recorder));
 				break;
 			}
 		}
@@ -295,34 +335,33 @@ struct master_mix_recorder *master_mix_recorder_start(
 		return NULL;
 	}
 
+	/* The WAV writer creates the file exclusively, so two recorders (or a
+	 * file created in the same second) can never truncate each other: on a
+	 * collision the next numeric suffix is tried. */
 	bool path_ok = false;
 	for (unsigned suffix = 0; suffix < RECORDER_PATH_ATTEMPTS; suffix++) {
 		if (!master_mix_recorder_build_path(
 			    dir, time(NULL), suffix, recorder->path,
 			    sizeof(recorder->path)))
 			break;
-		if (!recorder_file_exists(recorder->path)) {
+		const enum master_mix_wav_open_result result =
+			master_mix_wav_open(&recorder->wav, recorder->path,
+					    sample_rate, channels, format);
+		if (result == MASTER_MIX_WAV_OPEN_OK) {
 			path_ok = true;
 			break;
 		}
+		if (result != MASTER_MIX_WAV_OPEN_EXISTS)
+			break;
 	}
 	if (!path_ok) {
 		if (out_error)
 			*out_error = MASTER_MIX_RECORDER_ERROR_OPEN_FAILED;
-		if (out_path && out_path_size > 0)
-			snprintf(out_path, out_path_size, "%s", dir);
-		master_mix_ring_free(&recorder->ring);
-		free(recorder);
-		return NULL;
-	}
-
-	if (!master_mix_wav_open(&recorder->wav, recorder->path, sample_rate,
-				 channels, format)) {
-		if (out_error)
-			*out_error = MASTER_MIX_RECORDER_ERROR_OPEN_FAILED;
-		if (out_path && out_path_size > 0)
-			snprintf(out_path, out_path_size, "%s",
-				 recorder->path);
+		if (out_path && out_path_size > 0) {
+			const char *attempted = recorder->path[0] ? recorder->path
+								  : dir;
+			snprintf(out_path, out_path_size, "%s", attempted);
+		}
 		master_mix_ring_free(&recorder->ring);
 		free(recorder);
 		return NULL;
@@ -335,7 +374,7 @@ struct master_mix_recorder *master_mix_recorder_start(
 			snprintf(out_path, out_path_size, "%s",
 				 recorder->path);
 		(void)master_mix_wav_finalize(&recorder->wav);
-		remove(recorder->path);
+		recorder_remove_file(recorder->path);
 		master_mix_ring_free(&recorder->ring);
 		free(recorder);
 		return NULL;

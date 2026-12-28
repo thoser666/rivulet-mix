@@ -35,6 +35,15 @@ enum master_mix_wav_format {
 	MASTER_MIX_WAV_PCM16 = 2,
 };
 
+/** Result of opening (and exclusively creating) a WAV file. */
+enum master_mix_wav_open_result {
+	MASTER_MIX_WAV_OPEN_OK = 0,
+	/** The file already exists; it was left untouched. */
+	MASTER_MIX_WAV_OPEN_EXISTS,
+	/** Invalid arguments, an invalid path or an I/O error. */
+	MASTER_MIX_WAV_OPEN_ERROR,
+};
+
 #define MASTER_MIX_WAV_MAX_CHANNELS 8
 
 /**
@@ -57,18 +66,25 @@ struct master_mix_wav {
 	uint64_t frames;
 	/** Set after a failed write or header update; no more data is written. */
 	bool failed;
+	/** Set when a write was refused because the RIFF size limit (4 GB)
+	 *  would be exceeded; the data and header written so far stay valid. */
+	bool limit_reached;
 	/** Set once finalize() closed the file. */
 	bool finalized;
 };
 
 /**
- * Creates @p path and writes an empty WAV header. Returns false on invalid
- * arguments or if the file cannot be created/written. On failure the file is
+ * Exclusively creates @p path and writes an empty WAV header. Returns
+ * MASTER_MIX_WAV_OPEN_EXISTS when the file already exists (it is not
+ * modified), MASTER_MIX_WAV_OPEN_ERROR on invalid arguments or an I/O error.
+ * @p path is interpreted as UTF-8 on every platform.
+ *
+ * If the header cannot be written after the file was created, the file is
  * closed and removed again.
  */
-bool master_mix_wav_open(struct master_mix_wav *wav, const char *path,
-			 uint32_t sample_rate, unsigned channels,
-			 enum master_mix_wav_format format);
+enum master_mix_wav_open_result master_mix_wav_open(
+	struct master_mix_wav *wav, const char *path, uint32_t sample_rate,
+	unsigned channels, enum master_mix_wav_format format);
 
 /**
  * Converts and writes @p frames interleaved float frames. Arbitrary block

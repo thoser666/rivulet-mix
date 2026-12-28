@@ -13,8 +13,21 @@
  */
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <pthread.h>
+#include <sched.h>
+#endif
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 #include "master-mix-ring.h"
 
@@ -195,6 +208,230 @@ static void test_missing_plane_is_silence(void)
 	master_mix_ring_free(&ring);
 }
 
+static void push_frames(struct master_mix_ring *ring, size_t first,
+			size_t count)
+{
+	float left[8];
+	float right[8];
+	for (size_t i = 0; i < count; i++) {
+		left[i] = (float)(first + i);
+		right[i] = -(float)(first + i);
+	}
+	const float *planes[2] = {left, right};
+	CHECK(master_mix_ring_push_planar(ring, planes, count) == count);
+}
+
+static void expect_frames(const float *out, size_t first, size_t count)
+{
+	for (size_t i = 0; i < count; i++) {
+		CHECK_NEAR(out[i * 2], (double)(first + i), 1e-6);
+		CHECK_NEAR(out[i * 2 + 1], -(double)(first + i), 1e-6);
+	}
+}
+
+static void test_partial_blocks_and_partial_reads(void)
+{
+	struct master_mix_ring ring;
+	CHECK(master_mix_ring_init(&ring, 2, 8));
+	float out[32];
+
+	/* A read larger than the ring returns only the available frames. */
+	push_frames(&ring, 0, 3);
+	CHECK(master_mix_ring_read(&ring, out, 5) == 3);
+	expect_frames(out, 0, 3);
+	CHECK(master_mix_ring_available(&ring) == 0);
+
+	/* A partial read leaves the rest in order, across further pushes. */
+	push_frames(&ring, 3, 2);
+	CHECK(master_mix_ring_read(&ring, out, 1) == 1);
+	expect_frames(out, 3, 1);
+	push_frames(&ring, 5, 3);
+	CHECK(master_mix_ring_read(&ring, out, 4) == 4);
+	expect_frames(out, 4, 4);
+	CHECK(master_mix_ring_available(&ring) == 0);
+
+	/* Partial blocks across a wraparound keep the order too. */
+	push_frames(&ring, 8, 5);
+	CHECK(master_mix_ring_read(&ring, out, 2) == 2);
+	expect_frames(out, 8, 2);
+	push_frames(&ring, 13, 4);
+	CHECK(master_mix_ring_read(&ring, out, 10) == 7);
+	expect_frames(out, 10, 7);
+	CHECK(master_mix_ring_available(&ring) == 0);
+	CHECK(master_mix_ring_dropped_frames(&ring) == 0);
+
+	master_mix_ring_free(&ring);
+}
+
+/* Concurrent producer/consumer stress test: the consumer checks that every
+ * frame arrives intact and in order, that wraps and drops only skip frames
+ * (never duplicate or corrupt them), and that the counters add up. Runs in
+ * the TSAN test job to catch data races in the ring. */
+struct ring_stress {
+	struct master_mix_ring *ring;
+	size_t total;
+	volatile long long producer_done;
+	size_t received;
+	int failures;
+};
+
+static long long stress_load(const volatile long long *value)
+{
+#if defined(_MSC_VER)
+	return (long long)_InterlockedCompareExchange64(
+		(volatile __int64 *)value, 0, 0);
+#else
+	return __atomic_load_n(value, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static void stress_store(volatile long long *value, long long next)
+{
+#if defined(_MSC_VER)
+	_InterlockedExchange64((volatile __int64 *)value, (__int64)next);
+#else
+	__atomic_store_n(value, next, __ATOMIC_RELEASE);
+#endif
+}
+
+static void stress_yield(void)
+{
+#if defined(_WIN32)
+	SwitchToThread();
+#else
+	sched_yield();
+#endif
+}
+
+static void ring_stress_producer(struct ring_stress *state)
+{
+	const size_t total = state->total;
+	size_t done = 0;
+	unsigned iteration = 0;
+	while (done < total) {
+		size_t count = 1 + (iteration % 127);
+		if (count > total - done)
+			count = total - done;
+		float left[127];
+		float right[127];
+		for (size_t i = 0; i < count; i++) {
+			left[i] = (float)(done + i);
+			right[i] = -(float)(done + i);
+		}
+		const float *planes[2] = {left, right};
+		(void)master_mix_ring_push_planar(state->ring, planes, count);
+		done += count;
+		iteration++;
+		if ((iteration & 7u) == 0)
+			stress_yield();
+	}
+	stress_store(&state->producer_done, 1);
+}
+
+static void ring_stress_consumer(struct ring_stress *state)
+{
+	float out[2 * 113];
+	long long previous = -1;
+	unsigned iteration = 0;
+	for (;;) {
+		if (stress_load(&state->producer_done) != 0 &&
+		    master_mix_ring_available(state->ring) == 0)
+			break;
+		const size_t want = 1 + (iteration % 113);
+		const size_t got =
+			master_mix_ring_read(state->ring, out, want);
+		iteration++;
+		if (got == 0) {
+			stress_yield();
+			continue;
+		}
+		for (size_t i = 0; i < got; i++) {
+			const float left = out[i * 2];
+			const float right = out[i * 2 + 1];
+			const long long index = (long long)left;
+			if (index < 0 || (size_t)index >= state->total ||
+			    (float)index != left ||
+			    fabsf(right + left) > 1e-6f || index <= previous)
+				state->failures++;
+			previous = index;
+			state->received++;
+		}
+	}
+}
+
+#if defined(_WIN32)
+static DWORD WINAPI ring_stress_producer_entry(LPVOID arg)
+{
+	ring_stress_producer((struct ring_stress *)arg);
+	return 0;
+}
+
+static DWORD WINAPI ring_stress_consumer_entry(LPVOID arg)
+{
+	ring_stress_consumer((struct ring_stress *)arg);
+	return 0;
+}
+#else
+static void *ring_stress_producer_entry(void *arg)
+{
+	ring_stress_producer((struct ring_stress *)arg);
+	return NULL;
+}
+
+static void *ring_stress_consumer_entry(void *arg)
+{
+	ring_stress_consumer((struct ring_stress *)arg);
+	return NULL;
+}
+#endif
+
+static void test_concurrent_stress(void)
+{
+	/* Small ring so pushes overflow and the indices wrap many times; the
+	 * producer and consumer run at the same time. */
+	const size_t capacity = 256;
+	const size_t total = 300000;
+	struct master_mix_ring ring;
+	CHECK(master_mix_ring_init(&ring, 2, capacity));
+	struct ring_stress state;
+	memset(&state, 0, sizeof(state));
+	state.ring = &ring;
+	state.total = total;
+
+#if defined(_WIN32)
+	HANDLE producer = CreateThread(NULL, 0, ring_stress_producer_entry,
+				       &state, 0, NULL);
+	HANDLE consumer = CreateThread(NULL, 0, ring_stress_consumer_entry,
+				       &state, 0, NULL);
+	CHECK(producer != NULL && consumer != NULL);
+	if (producer && consumer) {
+		WaitForSingleObject(producer, INFINITE);
+		WaitForSingleObject(consumer, INFINITE);
+	}
+	if (producer)
+		CloseHandle(producer);
+	if (consumer)
+		CloseHandle(consumer);
+#else
+	pthread_t producer;
+	pthread_t consumer;
+	CHECK(pthread_create(&producer, NULL,
+			     ring_stress_producer_entry, &state) == 0);
+	CHECK(pthread_create(&consumer, NULL,
+			     ring_stress_consumer_entry, &state) == 0);
+	(void)pthread_join(producer, NULL);
+	(void)pthread_join(consumer, NULL);
+#endif
+
+	CHECK(state.failures == 0);
+	CHECK(state.received > 0);
+	CHECK(state.received == (size_t)((long long)total -
+					  (long long)master_mix_ring_dropped_frames(
+						  &ring)));
+	CHECK(master_mix_ring_available(&ring) == 0);
+	master_mix_ring_free(&ring);
+}
+
 int main(void)
 {
 	test_init_validation();
@@ -202,6 +439,8 @@ int main(void)
 	test_overflow_drops_and_counts();
 	test_wraparound_many_small_blocks();
 	test_missing_plane_is_silence();
+	test_partial_blocks_and_partial_reads();
+	test_concurrent_stress();
 
 	if (g_failures) {
 		fprintf(stderr, "%d of %d checks failed\n", g_failures,

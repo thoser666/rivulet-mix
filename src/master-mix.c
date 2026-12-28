@@ -2725,7 +2725,16 @@ static void recorder_finish(struct master_mix_recorder *recorder)
 	const unsigned long long dropped =
 		(unsigned long long)master_mix_recorder_dropped_frames(recorder);
 
-	if (failed) {
+	if (failed && error == MASTER_MIX_RECORDER_ERROR_SIZE_LIMIT) {
+		blog(LOG_WARNING,
+		     "[Master Audio Mix] recording to '%s' stopped at the "
+		     "WAV 4 GB size limit (%llu frame(s) written, %llu "
+		     "dropped)",
+		     path, frames, dropped);
+		report_status(MASTER_MIX_STATUS_WARNING, STATUS_TOPIC_RECORDER,
+			      MASTER_MIX_STATUS_MESSAGE_RECORDER_SIZE_LIMIT,
+			      path, NULL, 0);
+	} else if (failed) {
 		blog(LOG_WARNING,
 		     "[Master Audio Mix] recording to '%s' stopped: "
 		     "write failed (error %d, %llu frame(s) written, %llu "

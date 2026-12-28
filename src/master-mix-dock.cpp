@@ -1293,7 +1293,8 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
  *   RECORDER_ACTIVE        detail      = active WAV file path
  *   RECORDER_FOLDER_MISSING detail     = configured folder
  *   RECORDER_OPEN_FAILED   detail      = attempted file path
- *   RECORDER_WRITE_FAILED  detail      = active file path */
+ *   RECORDER_WRITE_FAILED  detail      = active file path
+ *   RECORDER_SIZE_LIMIT    detail      = active file path */
 static QString statusMessageText(const struct master_mix_status &status)
 {
 	auto text = [](const char *key) {
@@ -1335,6 +1336,9 @@ static QString statusMessageText(const struct master_mix_status &status)
 			.arg(QString::fromUtf8(status.detail));
 	case MASTER_MIX_STATUS_MESSAGE_RECORDER_WRITE_FAILED:
 		return text("MasterAudioMix.StatusRecorderWriteFailed")
+			.arg(QString::fromUtf8(status.detail));
+	case MASTER_MIX_STATUS_MESSAGE_RECORDER_SIZE_LIMIT:
+		return text("MasterAudioMix.StatusRecorderSizeLimit")
 			.arg(QString::fromUtf8(status.detail));
 	case MASTER_MIX_STATUS_MESSAGE_NONE:
 		break;
@@ -1456,8 +1460,37 @@ void MasterMixDock::refresh()
 	 * the first device open - is shown as well. The text is built here and
 	 * not in the core, so it follows the UI language. */
 	struct master_mix_status status;
-	if (master_mix_get_status(&status)) {
-		const QString text = statusMessageText(status);
+	const bool has_status = master_mix_get_status(&status);
+	QString text;
+	const char *colour = "#8ab4f8";
+	bool dismissible = false;
+	if (has_status) {
+		text = statusMessageText(status);
+		colour = status.kind == MASTER_MIX_STATUS_ERROR
+				 ? "#ff5c5c"
+				 : status.kind == MASTER_MIX_STATUS_WARNING
+					   ? "#f0a020"
+					   : "#8ab4f8";
+		/* The active recording cannot be dismissed; stopping it in the
+		 * recorder row is what removes this line. */
+		dismissible =
+			status.message != MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE;
+	}
+	/* The active recording stays visible while another message (device
+	 * warning, save error, ...) is shown; it is read from the recorder
+	 * state, so clearing or replacing that message cannot hide the path. */
+	if (recordingNow &&
+	    (!has_status ||
+	     status.message != MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE)) {
+		const QString recording = QString::fromUtf8(obs_module_text(
+			"MasterAudioMix.StatusRecorderActive"))
+					   .arg(QString::fromUtf8(
+						   master_mix_get_record_path()));
+		text = text.isEmpty()
+			       ? recording
+			       : recording + QStringLiteral("\n") + text;
+	}
+	if (!text.isEmpty()) {
 		if (text != m_statusText) {
 			m_statusText = text;
 			m_statusLabel->setText(text);
@@ -1469,18 +1502,12 @@ void MasterMixDock::refresh()
 			const QByteArray utf8 = text.toUtf8();
 			blog(LOG_INFO, "[Master Audio Mix] status: %s",
 			     utf8.constData());
-			const char *colour =
-				status.kind == MASTER_MIX_STATUS_ERROR
-					? "#ff5c5c"
-					: status.kind == MASTER_MIX_STATUS_WARNING
-						  ? "#f0a020"
-						  : "#8ab4f8";
 			m_statusLabel->setStyleSheet(
 				QString("color: %1; font-weight: bold;")
 					.arg(colour));
 		}
 		m_statusLabel->setVisible(true);
-		m_statusClose->setVisible(true);
+		m_statusClose->setVisible(dismissible);
 	} else if (!m_statusText.isEmpty()) {
 		/* Dismissed or cleared by the core. */
 		m_statusText.clear();

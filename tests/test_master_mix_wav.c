@@ -148,7 +148,8 @@ static void test_float32_short_and_long_blocks(void)
 
 	struct master_mix_wav wav;
 	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
-				  MASTER_MIX_WAV_FLOAT32));
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_OK);
 	CHECK(wav.file != NULL);
 	CHECK(!wav.failed);
 
@@ -204,7 +205,8 @@ static void test_refresh_header_keeps_file_valid(void)
 
 	struct master_mix_wav wav;
 	CHECK(master_mix_wav_open(&wav, path, 44100, 1,
-				  MASTER_MIX_WAV_FLOAT32));
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_OK);
 	const size_t first_frames = 100;
 	float block[100];
 	for (size_t i = 0; i < first_frames; i++)
@@ -252,7 +254,8 @@ static void test_pcm16_format_and_clamping(void)
 
 	struct master_mix_wav wav;
 	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
-				  MASTER_MIX_WAV_PCM16));
+				  MASTER_MIX_WAV_PCM16) ==
+	      MASTER_MIX_WAV_OPEN_OK);
 	const float frames[8] = {0.5f,  -0.5f, 1.0f,  -1.0f,
 				 1.5f,  -1.5f, NAN,   -0.25f};
 	CHECK(master_mix_wav_write(&wav, frames, 4));
@@ -284,7 +287,8 @@ static void test_pcm24_format_and_long_block(void)
 
 	struct master_mix_wav wav;
 	CHECK(master_mix_wav_open(&wav, path, 96000, 2,
-				  MASTER_MIX_WAV_PCM24));
+				  MASTER_MIX_WAV_PCM24) ==
+	      MASTER_MIX_WAV_OPEN_OK);
 	const float frames[6] = {0.5f, -0.5f, 1.0f, -1.0f, -0.25f, 0.0f};
 	CHECK(master_mix_wav_write(&wav, frames, 3));
 
@@ -327,26 +331,36 @@ static void test_open_and_argument_failures(void)
 	const char *path = "test_master_mix_wav_bad.wav";
 	remove(path);
 
-	CHECK(!master_mix_wav_open(NULL, path, 48000, 2,
-				   MASTER_MIX_WAV_FLOAT32));
-	CHECK(!master_mix_wav_open(&wav, NULL, 48000, 2,
-				   MASTER_MIX_WAV_FLOAT32));
+	CHECK(master_mix_wav_open(NULL, path, 48000, 2,
+				 MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
+	CHECK(master_mix_wav_open(&wav, NULL, 48000, 2,
+				 MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
 	CHECK(wav.failed && wav.file == NULL);
-	CHECK(!master_mix_wav_open(&wav, "", 48000, 2,
-				   MASTER_MIX_WAV_FLOAT32));
-	CHECK(!master_mix_wav_open(&wav, path, 0, 2, MASTER_MIX_WAV_FLOAT32));
-	CHECK(!master_mix_wav_open(&wav, path, 48000, 0,
-				   MASTER_MIX_WAV_FLOAT32));
-	CHECK(!master_mix_wav_open(&wav, path, 48000,
-				   MASTER_MIX_WAV_MAX_CHANNELS + 1,
-				   MASTER_MIX_WAV_FLOAT32));
-	CHECK(!master_mix_wav_open(&wav, path, 48000, 2,
-				   (enum master_mix_wav_format)99));
-	CHECK(!master_mix_wav_open(&wav, "missing-wav-dir-xyz/out.wav", 48000,
-				   2, MASTER_MIX_WAV_FLOAT32));
+	CHECK(master_mix_wav_open(&wav, "", 48000, 2,
+				 MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
+	CHECK(master_mix_wav_open(&wav, path, 0, 2,
+				 MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
+	CHECK(master_mix_wav_open(&wav, path, 48000, 0,
+				 MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
+	CHECK(master_mix_wav_open(&wav, path, 48000,
+				 MASTER_MIX_WAV_MAX_CHANNELS + 1,
+				 MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
+	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
+				 (enum master_mix_wav_format)99) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
+	CHECK(master_mix_wav_open(&wav, "missing-wav-dir-xyz/out.wav",
+				 48000, 2, MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
 	CHECK(!wav.file);
-	CHECK(!master_mix_wav_open(&wav, path, 500000, 2,
-				   MASTER_MIX_WAV_FLOAT32));
+	CHECK(master_mix_wav_open(&wav, path, 500000, 2,
+				 MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_ERROR);
 
 	CHECK(!master_mix_wav_write(NULL, frame, 1));
 	CHECK(!master_mix_wav_refresh_header(NULL));
@@ -355,11 +369,95 @@ static void test_open_and_argument_failures(void)
 
 	/* A valid writer stops accepting data after finalize. */
 	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
-				  MASTER_MIX_WAV_FLOAT32));
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_OK);
 	CHECK(master_mix_wav_write(&wav, frame, 1));
 	CHECK(master_mix_wav_finalize(&wav));
 	CHECK(!master_mix_wav_write(&wav, frame, 1));
 	CHECK(wav.failed);
+	CHECK(!master_mix_wav_refresh_header(&wav));
+	CHECK(!master_mix_wav_finalize(&wav));
+	remove(path);
+}
+
+static void test_open_is_exclusive(void)
+{
+	const char *path = "test_master_mix_wav_exclusive.wav";
+	remove(path);
+
+	struct master_mix_wav wav;
+	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_OK);
+	const float frames[2] = {0.25f, -0.25f};
+	CHECK(master_mix_wav_write(&wav, frames, 1));
+
+	/* A second open of the same path must report the existing file and
+	 * leave it untouched - no truncation while the first writer runs. */
+	struct master_mix_wav second;
+	CHECK(master_mix_wav_open(&second, path, 48000, 2,
+				  MASTER_MIX_WAV_PCM16) ==
+	      MASTER_MIX_WAV_OPEN_EXISTS);
+	CHECK(second.file == NULL);
+	CHECK(second.failed);
+
+	CHECK(master_mix_wav_finalize(&wav));
+	size_t length = 0;
+	unsigned char *data = read_file(path, &length);
+	CHECK(data != NULL);
+	if (data) {
+		check_riff(data, length, 3, 2, 48000, 32, 8);
+		CHECK(length == 56 + 8);
+		CHECK_NEAR(rd_f32(data + 56), 0.25, 1e-7);
+		free(data);
+	}
+
+	/* An existing non-WAV file is reported, never overwritten. */
+	remove(path);
+	FILE *existing = fopen(path, "wb");
+	CHECK(existing != NULL);
+	if (existing) {
+		CHECK(fwrite("keep", 1, 4, existing) == 4);
+		fclose(existing);
+	}
+	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_EXISTS);
+	length = 0;
+	data = read_file(path, &length);
+	CHECK(data != NULL);
+	if (data) {
+		CHECK(length == 4 && memcmp(data, "keep", 4) == 0);
+		free(data);
+	}
+	remove(path);
+}
+
+static void test_riff_size_limit(void)
+{
+	const char *path = "test_master_mix_wav_limit.wav";
+	remove(path);
+
+	struct master_mix_wav wav;
+	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_OK);
+	const float frame[2] = {0.25f, -0.25f};
+	CHECK(master_mix_wav_write(&wav, frame, 1));
+
+	/* Move the bookkeeping to one frame below the RIFF limit: that frame
+	 * still fits, the next one is refused as a size-limit stop, not as a
+	 * write error. */
+	const uint64_t max_data = 0xFFFFFFFFULL - (56 - 8);
+	wav.data_bytes = max_data - 8;
+	wav.frames = 1000;
+	CHECK(master_mix_wav_write(&wav, frame, 1));
+	CHECK(!wav.limit_reached);
+	CHECK(wav.data_bytes == max_data);
+	CHECK(!master_mix_wav_write(&wav, frame, 1));
+	CHECK(wav.failed);
+	CHECK(wav.limit_reached);
+	CHECK(wav.data_bytes == max_data);
 	CHECK(!master_mix_wav_refresh_header(&wav));
 	CHECK(!master_mix_wav_finalize(&wav));
 	remove(path);
@@ -372,7 +470,8 @@ static void test_write_failure_is_safe(void)
 
 	struct master_mix_wav wav;
 	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
-				  MASTER_MIX_WAV_FLOAT32));
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_OK);
 	const float frames[4] = {0.25f, -0.25f, 0.5f, -0.5f};
 	CHECK(master_mix_wav_write(&wav, frames, 2));
 
@@ -386,18 +485,25 @@ static void test_write_failure_is_safe(void)
 	/* Finalize after a failure is safe and reports the failure. */
 	CHECK(!master_mix_wav_finalize(&wav));
 	CHECK(wav.file == NULL);
+	CHECK(!wav.limit_reached);
 
-#ifndef _WIN32
-	/* On POSIX, /dev/full makes the actual fwrite fail like a full disk.
-	 * If the device does not exist in this environment, skip it. */
+	/* Make the real fwrite fail like a full disk: reopen the same file
+	 * read-only as the writer's stream. This needs no special device and
+	 * cannot remove one, even when the tests run as root. */
 	remove(path);
-	if (master_mix_wav_open(&wav, "/dev/full", 48000, 2,
-				MASTER_MIX_WAV_FLOAT32)) {
-		CHECK(!master_mix_wav_write(&wav, frames, 1));
-		CHECK(wav.failed);
-		CHECK(!master_mix_wav_finalize(&wav));
+	CHECK(master_mix_wav_open(&wav, path, 48000, 2,
+				  MASTER_MIX_WAV_FLOAT32) ==
+	      MASTER_MIX_WAV_OPEN_OK);
+	if (wav.file) {
+		fclose(wav.file);
+		wav.file = fopen(path, "rb");
+		CHECK(wav.file != NULL);
 	}
-#endif
+	CHECK(!master_mix_wav_write(&wav, frames, 2));
+	CHECK(wav.failed);
+	CHECK(!master_mix_wav_refresh_header(&wav));
+	CHECK(!master_mix_wav_finalize(&wav));
+	CHECK(wav.file == NULL);
 	remove(path);
 }
 
@@ -408,6 +514,8 @@ int main(void)
 	test_pcm16_format_and_clamping();
 	test_pcm24_format_and_long_block();
 	test_open_and_argument_failures();
+	test_open_is_exclusive();
+	test_riff_size_limit();
 	test_write_failure_is_safe();
 
 	if (g_failures) {

@@ -35,7 +35,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | `src/master-mix-loudness.c` | RMS, K-weighted momentary/short-term LUFS and 4x inter-sample peak estimate, streaming warning flags |
 | `src/master-mix-preset.c` | mixer state defaults, sanitizing and the preset store behind the dock and hotkeys |
 | `src/master-mix-ring.c` | bus recorder ring buffer between the audio thread (single producer) and the writer thread (single consumer); lock-free atomics, drops and counts frames when full |
-| `src/master-mix-wav.c` | streaming WAV writer: float32 (format tag 3, fact chunk), PCM24 and PCM16 (format tag 1), 32-bit RIFF size limit, header refresh and finalize, no OBS types |
+| `src/master-mix-wav.c` | streaming WAV writer: float32 (format tag 3, fact chunk), PCM24 and PCM16 (format tag 1), 32-bit RIFF size limit (4 GB) reported separately from write errors, header refresh and finalize, no OBS types |
 | `src/master-mix-recorder.c` | bus recorder writer thread, folder check, unique timestamped file names, header refresh every second, drain on stop and clean failure reporting; OBS-free, Win32/pthread threads |
 | `src/master-mix-ts.h` | the timestamp arithmetic that feeds the bus back into OBS, including the 40 ms lead |
 | `src/master-mix-cycle.c` | which audio cycle a block belongs to |
@@ -104,6 +104,9 @@ closes the loop; the choice is `master_mix_device_loop_actions()` in
   writer thread owns the WAV file. A full ring drops new frames and counts
   them instead of blocking the mix; stop/shutdown detach the recorder under
   `outputs_mutex` before joining the writer thread and finalizing the WAV.
+- WAV uses a 32-bit RIFF size field, so a recording stops cleanly at 4 GB
+  with its own status message instead of a write error. The file stays valid
+  and a new recording can be started; auto-split is not implemented.
 - *Trim All Sources* writes the pre-trim volumes to a journal **before** OBS
   saves the scene, because OBS saves the scaled volumes first.
 
