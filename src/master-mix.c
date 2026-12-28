@@ -210,6 +210,9 @@ struct master_mix {
 	 * writer thread owns the file I/O. record_dir and record_format are
 	 * UI-thread only and persisted per profile. */
 	struct master_mix_recorder *recorder;
+	/** Active recording file (UI thread only; updated on start and when the
+	 *  writer splits to a new file). */
+	char record_path[MASTER_MIX_RECORDER_PATH_MAX];
 	char *record_dir;
 	int record_format;
 };
@@ -253,6 +256,23 @@ enum status_topic {
 static pthread_mutex_t g_status_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct master_mix_status g_status;
 static enum status_topic g_status_topic = STATUS_TOPIC_NONE;
+
+/* Updates the path in an already visible recording message after the writer
+ * split the recording. Other messages (warnings, errors) are left alone; the
+ * dock reads the active path from master_mix_get_record_path() as well. */
+static void status_update_recorder_path(const char *path)
+{
+	pthread_mutex_lock(&g_status_mutex);
+	if (g_status_topic == STATUS_TOPIC_RECORDER &&
+	    g_status.message == MASTER_MIX_STATUS_MESSAGE_RECORDER_ACTIVE) {
+		size_t len = strlen(path);
+		if (len >= sizeof(g_status.detail))
+			len = sizeof(g_status.detail) - 1;
+		memcpy(g_status.detail, path, len);
+		g_status.detail[len] = '\0';
+	}
+	pthread_mutex_unlock(&g_status_mutex);
+}
 
 /* Drops the current message when it belongs to @p topic. */
 static void status_clear_topic(enum status_topic topic)
@@ -2703,6 +2723,7 @@ static struct master_mix_recorder *recorder_detach(struct master_mix *mix)
 	struct master_mix_recorder *recorder = mix->recorder;
 	mix->recorder = NULL;
 	pthread_mutex_unlock(&mix->outputs_mutex);
+	mix->record_path[0] = '\0';
 	return recorder;
 }
 
@@ -2713,10 +2734,9 @@ static void recorder_finish(struct master_mix_recorder *recorder)
 {
 	if (!recorder)
 		return;
+	master_mix_recorder_stop(recorder);
 	char path[MASTER_MIX_RECORDER_PATH_MAX];
 	snprintf(path, sizeof(path), "%s", master_mix_recorder_path(recorder));
-
-	master_mix_recorder_stop(recorder);
 
 	enum master_mix_recorder_error error = MASTER_MIX_RECORDER_ERROR_NONE;
 	const bool failed = master_mix_recorder_failed(recorder, &error);
@@ -2757,6 +2777,18 @@ static void recorder_poll(struct master_mix *mix)
 {
 	if (!mix->recorder)
 		return;
+
+	/* The writer may have split the recording into a new file; publish the
+	 * new active path so the dock follows it. */
+	char path[MASTER_MIX_RECORDER_PATH_MAX];
+	master_mix_recorder_copy_path(mix->recorder, path, sizeof(path));
+	if (path[0] && strcmp(path, mix->record_path) != 0) {
+		memcpy(mix->record_path, path, sizeof(mix->record_path));
+		blog(LOG_INFO, "[Master Audio Mix] recording split to '%s'",
+		     mix->record_path);
+		status_update_recorder_path(mix->record_path);
+	}
+
 	if (!master_mix_recorder_failed(mix->recorder, NULL))
 		return;
 	/* Detach first so the audio thread stops pushing; the writer already
@@ -2770,10 +2802,10 @@ static void recorder_shutdown(struct master_mix *mix)
 {
 	struct master_mix_recorder *recorder = recorder_detach(mix);
 	if (recorder) {
+		master_mix_recorder_stop(recorder);
 		char path[MASTER_MIX_RECORDER_PATH_MAX];
 		snprintf(path, sizeof(path), "%s",
 			 master_mix_recorder_path(recorder));
-		master_mix_recorder_stop(recorder);
 		blog(LOG_INFO,
 		     "[Master Audio Mix] recorder closed on shutdown: '%s' "
 		     "(%llu frame(s))",
@@ -2823,7 +2855,7 @@ bool master_mix_is_recording(void)
 
 const char *master_mix_get_record_path(void)
 {
-	return g_mix.recorder ? master_mix_recorder_path(g_mix.recorder) : "";
+	return g_mix.active ? g_mix.record_path : "";
 }
 
 bool master_mix_record_start(void)
@@ -2865,6 +2897,7 @@ bool master_mix_record_start(void)
 		return false;
 	}
 
+	memcpy(mix->record_path, path, sizeof(mix->record_path));
 	pthread_mutex_lock(&mix->outputs_mutex);
 	mix->recorder = recorder;
 	pthread_mutex_unlock(&mix->outputs_mutex);
