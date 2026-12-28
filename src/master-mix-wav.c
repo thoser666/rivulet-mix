@@ -21,9 +21,23 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#include <errno.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include "master-mix-wav.h"
 
@@ -69,6 +83,89 @@ static int wav_seek(FILE *file, int64_t offset, int whence)
 	return _fseeki64(file, offset, whence);
 #else
 	return fseeko(file, (off_t)offset, whence);
+#endif
+}
+
+#if defined(_WIN32)
+/* Paths cross the recorder, the dock and the settings as UTF-8 strings, so
+ * the Win32/CRT calls have to see UTF-16 to handle umlauts and other
+ * characters outside the ANSI code page. */
+static wchar_t *wav_utf8_to_wide(const char *path)
+{
+	if (!path)
+		return NULL;
+	const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+					       path, -1, NULL, 0);
+	if (length <= 0)
+		return NULL;
+	wchar_t *wide = malloc((size_t)length * sizeof(wchar_t));
+	if (!wide)
+		return NULL;
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1,
+				wide, length) <= 0) {
+		free(wide);
+		return NULL;
+	}
+	return wide;
+}
+#endif
+
+static void wav_remove(const char *path)
+{
+#if defined(_WIN32)
+	wchar_t *wide = wav_utf8_to_wide(path);
+	if (wide) {
+		_wremove(wide);
+		free(wide);
+	}
+#else
+	remove(path);
+#endif
+}
+
+/* Creates @p path only if it does not exist yet (no truncation of an existing
+ * file, no race between a check and the open). */
+static enum master_mix_wav_open_result wav_create_file(const char *path,
+						       FILE **out_file)
+{
+	*out_file = NULL;
+#if defined(_WIN32)
+	wchar_t *wide = wav_utf8_to_wide(path);
+	if (!wide)
+		return MASTER_MIX_WAV_OPEN_ERROR;
+	const int fd = _wopen(wide,
+			      _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+			      _S_IREAD | _S_IWRITE);
+	const int saved_errno = errno;
+	if (fd < 0) {
+		free(wide);
+		return saved_errno == EEXIST ? MASTER_MIX_WAV_OPEN_EXISTS
+					     : MASTER_MIX_WAV_OPEN_ERROR;
+	}
+	FILE *file = _fdopen(fd, "wb");
+	if (!file) {
+		_close(fd);
+		_wremove(wide);
+		free(wide);
+		return MASTER_MIX_WAV_OPEN_ERROR;
+	}
+	free(wide);
+	*out_file = file;
+	return MASTER_MIX_WAV_OPEN_OK;
+#else
+	const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+			    0666);
+	if (fd < 0)
+		return errno == EEXIST ? MASTER_MIX_WAV_OPEN_EXISTS
+				       : MASTER_MIX_WAV_OPEN_ERROR;
+	FILE *file = fdopen(fd, "wb");
+	if (!file) {
+		close(fd);
+		remove(path);
+		return MASTER_MIX_WAV_OPEN_ERROR;
+	}
+	*out_file = file;
+	return MASTER_MIX_WAV_OPEN_OK;
 #endif
 }
 
@@ -161,12 +258,12 @@ static bool wav_write_header(struct master_mix_wav *wav, uint64_t data_bytes,
 	return true;
 }
 
-bool master_mix_wav_open(struct master_mix_wav *wav, const char *path,
-			 uint32_t sample_rate, unsigned channels,
-			 enum master_mix_wav_format format)
+enum master_mix_wav_open_result master_mix_wav_open(
+	struct master_mix_wav *wav, const char *path, uint32_t sample_rate,
+	unsigned channels, enum master_mix_wav_format format)
 {
 	if (!wav)
-		return false;
+		return MASTER_MIX_WAV_OPEN_ERROR;
 	memset(wav, 0, sizeof(*wav));
 	wav->sample_rate = sample_rate;
 	wav->channels = channels;
@@ -176,22 +273,23 @@ bool master_mix_wav_open(struct master_mix_wav *wav, const char *path,
 	    channels == 0 || channels > MASTER_MIX_WAV_MAX_CHANNELS ||
 	    !wav_format_valid(format)) {
 		wav->failed = true;
-		return false;
+		return MASTER_MIX_WAV_OPEN_ERROR;
 	}
 
-	wav->file = fopen(path, "wb");
-	if (!wav->file) {
+	const enum master_mix_wav_open_result result =
+		wav_create_file(path, &wav->file);
+	if (result != MASTER_MIX_WAV_OPEN_OK) {
 		wav->failed = true;
-		return false;
+		return result;
 	}
 	if (!wav_write_header(wav, 0, 0) || fflush(wav->file) != 0) {
 		fclose(wav->file);
 		wav->file = NULL;
-		remove(path);
+		wav_remove(path);
 		wav->failed = true;
-		return false;
+		return MASTER_MIX_WAV_OPEN_ERROR;
 	}
-	return true;
+	return MASTER_MIX_WAV_OPEN_OK;
 }
 
 static void wav_convert(const struct master_mix_wav *wav,

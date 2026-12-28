@@ -60,10 +60,12 @@ bool master_mix_recorder_build_path(const char *dir, time_t now,
 				    size_t out_size);
 
 /**
- * Checks the folder, picks a free file name, creates the WAV file and starts
- * the writer thread. On failure returns NULL, sets @p out_error and, when
- * available, fills @p out_path with the attempted path. On success @p out_path
- * receives the active file path. UI thread only (allocates and opens files).
+ * Checks the folder, picks a free file name, creates the WAV file exclusively
+ * (a collision tries the next numeric suffix) and starts the writer thread.
+ * @p dir is UTF-8 on every platform. On failure returns NULL, sets
+ * @p out_error and, when available, fills @p out_path with the attempted
+ * path. On success @p out_path receives the active file path. UI thread only
+ * (allocates and opens files).
  */
 struct master_mix_recorder *master_mix_recorder_start(
 	const char *dir, uint32_t sample_rate, unsigned channels,
