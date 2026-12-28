@@ -151,6 +151,67 @@ static void test_build_path(void)
 	CHECK(tiny[0] == '\0');
 }
 
+static void test_partial_blocks(void)
+{
+	enum master_mix_recorder_error error = MASTER_MIX_RECORDER_ERROR_NONE;
+	char path[MASTER_MIX_RECORDER_PATH_MAX];
+	struct master_mix_recorder *recorder = master_mix_recorder_start(
+		".", 48000, 2, MASTER_MIX_WAV_FLOAT32, &error, path,
+		sizeof(path));
+	CHECK(recorder != NULL);
+	if (!recorder)
+		return;
+
+	/* Blocks smaller than the writer chunk (1024 frames) and a total that
+	 * is not a multiple of it: the writer drains fewer frames than its
+	 * scratch buffer holds and writes a partial WAV data block. */
+	const size_t blocks[] = {1, 2, 100, 300};
+	size_t total = 0;
+	for (size_t b = 0; b < sizeof(blocks) / sizeof(blocks[0]); b++) {
+		const size_t count = blocks[b];
+		float left[300];
+		float right[300];
+		for (size_t i = 0; i < count; i++) {
+			const float value = frame_value(total + i);
+			left[i] = value;
+			right[i] = -value;
+		}
+		const float *planes[2] = {left, right};
+		master_mix_recorder_push(recorder, planes, count);
+		total += count;
+	}
+	CHECK(total == 403);
+
+	/* Stop right away, before the writer has necessarily woken up: the
+	 * stop path has to drain the partial block completely. */
+	master_mix_recorder_stop(recorder);
+	CHECK(!master_mix_recorder_failed(recorder, &error));
+	CHECK(master_mix_recorder_frames(recorder) == total);
+	CHECK(master_mix_recorder_dropped_frames(recorder) == 0);
+	master_mix_recorder_destroy(recorder);
+
+	const size_t expected_bytes = total * 2u * 4u;
+	size_t length = 0;
+	unsigned char *data = read_file(path, &length);
+	CHECK(data != NULL);
+	if (data) {
+		CHECK(length == 56 + expected_bytes);
+		if (length == 56 + expected_bytes) {
+			CHECK(rd_u32(data + 44) == (uint32_t)total);
+			CHECK(rd_u32(data + 52) == (uint32_t)expected_bytes);
+			for (size_t i = 0; i < total; i++) {
+				const float expected = frame_value(i);
+				CHECK_NEAR(rd_f32(data + 56 + i * 8), expected,
+					   1e-6);
+				CHECK_NEAR(rd_f32(data + 56 + i * 8 + 4),
+					   -expected, 1e-6);
+			}
+		}
+		free(data);
+	}
+	remove(path);
+}
+
 static void test_multiple_blocks(void)
 {
 	enum master_mix_recorder_error error = MASTER_MIX_RECORDER_ERROR_NONE;
@@ -417,6 +478,7 @@ static void test_writer_thread_write_failure(void)
 int main(void)
 {
 	test_build_path();
+	test_partial_blocks();
 	test_multiple_blocks();
 	test_ring_wraparound();
 	test_exclusive_file_names();
