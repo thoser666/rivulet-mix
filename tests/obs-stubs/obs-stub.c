@@ -531,12 +531,24 @@ obs_data_t *obs_data_create_from_json_file_safe(const char *path,
 
 static char g_monitoring_device[256] = "default";
 static char g_profile_path[512];
+static char g_output_mode[32];
+static char g_adv_track_index[16];
+static char g_adv_rec_tracks[16];
+static char g_simple_rec_tracks[16];
 
 config_t *obs_frontend_get_profile_config(void)
 {
 	static config_t config;
 	snprintf(config.monitoring_device, sizeof(config.monitoring_device),
 		 "%s", g_monitoring_device);
+	snprintf(config.output_mode, sizeof(config.output_mode), "%s",
+		 g_output_mode);
+	snprintf(config.adv_track_index, sizeof(config.adv_track_index), "%s",
+		 g_adv_track_index);
+	snprintf(config.adv_rec_tracks, sizeof(config.adv_rec_tracks), "%s",
+		 g_adv_rec_tracks);
+	snprintf(config.simple_rec_tracks, sizeof(config.simple_rec_tracks), "%s",
+		 g_simple_rec_tracks);
 	return &config;
 }
 
@@ -548,6 +560,19 @@ const char *config_get_string(config_t *config, const char *section,
 	if (strcmp(section, "Audio") == 0 &&
 	    strcmp(name, "MonitoringDeviceId") == 0)
 		return config->monitoring_device;
+	if (strcmp(section, "Output") == 0 && strcmp(name, "Mode") == 0)
+		return config->output_mode[0] ? config->output_mode : NULL;
+	if (strcmp(section, "AdvOut") == 0 &&
+	    strcmp(name, "TrackIndex") == 0)
+		return config->adv_track_index[0] ? config->adv_track_index
+						 : NULL;
+	if (strcmp(section, "AdvOut") == 0 &&
+	    strcmp(name, "RecTracks") == 0)
+		return config->adv_rec_tracks[0] ? config->adv_rec_tracks : NULL;
+	if (strcmp(section, "SimpleOutput") == 0 &&
+	    strcmp(name, "RecTracks") == 0)
+		return config->simple_rec_tracks[0] ? config->simple_rec_tracks
+						   : NULL;
 	return NULL;
 }
 
@@ -1084,6 +1109,20 @@ void obs_stub_set_profile_path(const char *path)
 		 path ? path : "");
 }
 
+void obs_stub_set_basic_config(const char *mode, const char *adv_track_index,
+			       const char *adv_rec_tracks,
+			       const char *simple_rec_tracks)
+{
+	snprintf(g_output_mode, sizeof(g_output_mode), "%s",
+		 mode ? mode : "");
+	snprintf(g_adv_track_index, sizeof(g_adv_track_index), "%s",
+		 adv_track_index ? adv_track_index : "");
+	snprintf(g_adv_rec_tracks, sizeof(g_adv_rec_tracks), "%s",
+		 adv_rec_tracks ? adv_rec_tracks : "");
+	snprintf(g_simple_rec_tracks, sizeof(g_simple_rec_tracks), "%s",
+		 simple_rec_tracks ? simple_rec_tracks : "");
+}
+
 void obs_stub_set_time_ns(uint64_t ns)
 {
 	g_time_ns = ns;
@@ -1124,6 +1163,10 @@ void obs_stub_reset(void)
 	g_default_output_id[0] = '\0';
 	g_monitoring_device[0] = '\0';
 	snprintf(g_monitoring_device, sizeof(g_monitoring_device), "default");
+	g_output_mode[0] = '\0';
+	g_adv_track_index[0] = '\0';
+	g_adv_rec_tracks[0] = '\0';
+	g_simple_rec_tracks[0] = '\0';
 	g_profile_path[0] = '\0';
 	g_time_ns = 1000000000000ULL;
 	g_fail_count = 0;

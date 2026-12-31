@@ -80,6 +80,22 @@ struct master_mix_levels {
 	/** Peak level of each of the 6 output track mixes (post track
 	 *  fader/mute, so a muted track reads zero). */
 	float track_peaks[MASTER_MIX_MAX_TRACKS];
+
+	/** Measurement-only stream (encoder) mix: the sum of the track mixes
+	 *  selected for OBS' stream output, captured before the plugin's
+	 *  track faders, ducking, master gain and effects. Unclamped, so a
+	 *  hot encoder mix stays visible. -120 LUFS means silence. */
+	float stream_peak;
+	float stream_true_peak;
+	float stream_momentary_lufs;
+	float stream_short_lufs;
+	bool stream_clipping;
+	/** Track masks currently measured and the record mask read from OBS. */
+	unsigned stream_mask;
+	unsigned stream_record_mask;
+	bool stream_from_obs;
+	/** True when the stream and record selections are both known and differ. */
+	bool stream_record_differs;
 };
 
 /** One configured per-track monitor output (extra device, own level). */
@@ -281,6 +297,29 @@ void master_mix_set_eq_band(int band, bool enabled, float frequency_hz,
 void master_mix_get_eq_band(int band, bool *enabled, float *frequency_hz,
 			    float *gain_db, float *q);
 
+/** Stream mix guard (measurement only): sums the OBS output tracks that feed
+ *  the stream encoder and measures peak, true peak and short-term loudness
+ *  with a second preallocated meter. It never changes the audio path, the
+ *  plugin bus, OBS' stream/record mix or presets.
+ *
+ *  With auto reading on (default), the stream and record track masks come
+ *  from OBS' profile config and follow a changed routing without a restart;
+ *  if they cannot be read, all six tracks are measured. Setting the tracks
+ *  manually turns auto reading off; the manual mask is saved per profile. */
+void master_mix_set_stream_auto(bool auto_read);
+bool master_mix_get_stream_auto(void);
+/** Selects the tracks to measure manually (bit 0 = track 1, 0 measures
+ *  silence) and turns auto reading off. */
+void master_mix_set_stream_tracks(unsigned mask);
+/** Effective tracks measured right now (resolved for the current mode). */
+unsigned master_mix_get_stream_tracks(void);
+/** Tracks OBS records, or the effective stream mask when unknown. */
+unsigned master_mix_get_record_tracks(void);
+/** True when the last auto read got the routing from OBS. */
+bool master_mix_stream_from_obs(void);
+/** True when the stream and record selections are known and differ. */
+bool master_mix_stream_record_differs(void);
+
 /** Auto-ducking: lowers @p target_track while @p trigger_track is above
  *  -30 dBFS, in the plugin bus only. Tracks are 0..5; amount 0..30 dB. */
 void master_mix_set_ducking(bool enabled);
@@ -471,7 +510,7 @@ bool master_mix_get_status(struct master_mix_status *out);
 /**
  * Persists the master fader (gain), monitor volume, mute, limiter (with its
  * parameters), compressor, equalizer (enabled and the five bands), ducking,
- * track faders/mute, meter mode, presets,
+ * track faders/mute, meter mode, the stream mix selection, presets,
  * monitor outputs, monitoring, output device, recorder folder/format and the
  * "Trim All Sources" journal (the pre-trim volume of every trimmed source) to the current OBS
  * profile as a JSON file ("<profile-path>/master-audio-mix.json"). Call from
@@ -483,7 +522,7 @@ void master_mix_save_settings(void);
  * Restores the controls saved by master_mix_save_settings() (gain, monitor
  * volume, mute, limiter, compressor, equalizer, ducking, track faders/mute,
  * meter mode,
- * presets, monitor outputs, monitoring, output device and recorder folder/format) from the current
+ * stream mix selection, presets, monitor outputs, monitoring, output device and recorder folder/format) from the current
  * OBS profile. Missing values keep their defaults (gain 1.0, monitor volume
  * 1.0, unmuted, limiter off, monitoring off, no device). On the first call of a session it also
  * repairs source volumes that a previous session left trimmed and resumes

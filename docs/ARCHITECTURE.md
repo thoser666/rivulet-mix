@@ -34,6 +34,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | `src/master-mix-eq.c` | stereo-linked five-band parametric EQ (low shelf, three bells, high shelf) before the compressor: RBJ biquads, per-band bypass; flat or disabled bands are skipped so 0 dB is bit-transparent; no OBS types |
 | `src/master-mix-duck.c` | auto-ducking envelope: trigger track peak lowers the target track |
 | `src/master-mix-loudness.c` | RMS, K-weighted momentary/short-term LUFS and 4x inter-sample peak estimate, streaming warning flags |
+| `src/master-mix-stream.c` | encoder (stream) mix guard helpers: OBS stream/record track masks, the routing parser and the unclamped sum of the selected track mixes; no OBS types |
 | `src/master-mix-preset.c` | mixer state defaults, sanitizing and the preset store behind the dock and hotkeys |
 | `src/master-mix-ring.c` | bus recorder ring buffer between the audio thread (single producer) and the writer thread (single consumer); lock-free atomics, drops and counts frames when full |
 | `src/master-mix-wav.c` | streaming WAV writer: float32 (format tag 3, fact chunk), PCM24 and PCM16 (format tag 1), 32-bit RIFF size limit (4 GB) reported separately from write errors, header refresh and finalize, no OBS types |
@@ -53,6 +54,8 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 ```
 6 raw mix callbacks (tracks 1-6, 48 kHz float)
   -> per-track capture buffers
+     -> stream mix guard (measurement only): sum of the OBS stream tracks
+        -> second preallocated LUFS/true-peak meter (never changes audio)
   -> track faders/mute (10 ms ramp)     -> track meters (post fader, target post duck)
   -> auto-ducking (trigger track -> target track)
   -> sum                                -> pre-fader peak (reference)

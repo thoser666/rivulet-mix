@@ -39,6 +39,7 @@
 #include "master-mix-output.h"
 #include "master-mix-preset.h"
 #include "master-mix-recorder.h"
+#include "master-mix-stream.h"
 #include "master-mix-track.h"
 #include "master-mix-trim.h"
 #include "master-mix-ts.h"
@@ -62,6 +63,8 @@ struct master_mix {
 
 	/* Summed master bus, planar float. */
 	float *bus;
+	/* Measurement-only stream (encoder) mix, planar float, preallocated. */
+	float *stream_bus;
 
 	/* Audio-thread bookkeeping. The audio output calls every connected
 	 * mix callback once per cycle; we sum all six mixes per cycle and
@@ -135,6 +138,18 @@ struct master_mix {
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
 
+	/* Stream mix guard selection. The config is UI-thread state; the
+	 * effective masks below are read by the audio thread under
+	 * ctrl_mutex and never change any audio path. */
+	bool stream_auto;
+	unsigned stream_manual_mask;
+	struct master_mix_stream_routing stream_obs;
+	uint64_t stream_routing_checked;
+	unsigned stream_mask;
+	unsigned stream_record_mask;
+	bool stream_from_obs;
+	bool stream_record_differs;
+
 	/* Audio-thread gain ramps (de-zippering): master gain/mute, monitor
 	 * volume and the six track faders/mutes. */
 	struct master_mix_ramp master_ramp;
@@ -145,8 +160,11 @@ struct master_mix {
 	bool ramp_snap;
 
 	/* Loudness/peak meter (audio-thread state) and the dock's readout
-	 * mode (0 peak, 1 RMS, 2 short LUFS). */
+	 * mode (0 peak, 1 RMS, 2 short LUFS). The stream mix has its own
+	 * preallocated meter, so measuring it never touches the master
+	 * meter or its windows. */
 	struct master_mix_loudness_meter loudness;
+	struct master_mix_loudness_meter stream_loudness;
 	int meter_mode;
 
 	/* Extra per-track monitor outputs. The config array is UI-thread
@@ -362,6 +380,82 @@ static void report_status(enum master_mix_status_kind kind,
  * audio block can still be using it. Every replacement happens on the UI
  * thread; shutdown runs after the raw callbacks are detached. */
 
+/* Stream mix routing
+ *
+ * The effective masks live under ctrl_mutex. stream_apply_routing_locked
+ * resolves auto vs. manual: auto uses the last OBS routing when it could be
+ * read, otherwise all six tracks (the documented fallback); manual uses the
+ * saved mask. Without OBS data the record selection falls back to the same
+ * mask, so no false "record differs" hint is shown. */
+static void stream_apply_routing_locked(struct master_mix *mix)
+{
+	unsigned stream_mask;
+	unsigned record_mask;
+	bool from_obs = false;
+	bool differs = false;
+
+	if (mix->stream_auto && mix->stream_obs.from_obs) {
+		stream_mask = master_mix_stream_mask(
+			mix->stream_obs.stream_mask);
+		record_mask = master_mix_stream_mask(
+			mix->stream_obs.record_mask);
+		from_obs = true;
+		differs = stream_mask != record_mask;
+	} else if (mix->stream_auto) {
+		stream_mask = MASTER_MIX_STREAM_MASK_ALL;
+		record_mask = stream_mask;
+	} else {
+		stream_mask = master_mix_stream_mask(mix->stream_manual_mask);
+		record_mask = stream_mask;
+	}
+
+	mix->stream_mask = stream_mask;
+	mix->stream_record_mask = record_mask;
+	mix->stream_from_obs = from_obs;
+	mix->stream_record_differs = differs;
+}
+
+/* Re-reads OBS' stream/record track routing at most once a second (force
+ * skips the throttle, e.g. after a profile load). UI thread only. */
+static void stream_refresh_from_obs(struct master_mix *mix, bool force)
+{
+	const uint64_t now = os_gettime_ns();
+	if (!force && mix->stream_routing_checked != 0 &&
+	    now - mix->stream_routing_checked < 1000000000ULL)
+		return;
+	mix->stream_routing_checked = now;
+	if (!mix->active || !mix->stream_auto)
+		return;
+
+	struct master_mix_stream_routing routing;
+	memset(&routing, 0, sizeof(routing));
+	config_t *config = obs_frontend_get_profile_config();
+	if (config) {
+		master_mix_stream_parse_obs(
+			config_get_string(config, "Output", "Mode"),
+			config_get_string(config, "AdvOut", "TrackIndex"),
+			config_get_string(config, "AdvOut", "RecTracks"),
+			config_get_string(config, "SimpleOutput", "RecTracks"),
+			&routing);
+	}
+
+	bool changed = false;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const unsigned old_stream = mix->stream_mask;
+	const unsigned old_record = mix->stream_record_mask;
+	const bool old_from_obs = mix->stream_from_obs;
+	const bool old_differs = mix->stream_record_differs;
+	mix->stream_obs = routing;
+	stream_apply_routing_locked(mix);
+	changed = old_stream != mix->stream_mask ||
+		  old_record != mix->stream_record_mask ||
+		  old_from_obs != mix->stream_from_obs ||
+		  old_differs != mix->stream_record_differs;
+	if (changed)
+		mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
 /* Audio thread */
 
 static void finalise_master(struct master_mix *mix)
@@ -398,6 +492,10 @@ static void finalise_master(struct master_mix *mix)
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
 	bool ramp_snap;
+	unsigned stream_mask;
+	unsigned stream_record_mask;
+	bool stream_from_obs;
+	bool stream_record_differs;
 	struct master_mix_output *output;
 	struct master_mix_recorder *recorder;
 	struct master_mix_output *send_output[MASTER_MIX_MAX_MONITOR_OUTPUTS];
@@ -432,6 +530,10 @@ static void finalise_master(struct master_mix *mix)
 	}
 	ramp_snap = mix->ramp_snap;
 	mix->ramp_snap = false;
+	stream_mask = mix->stream_mask;
+	stream_record_mask = mix->stream_record_mask;
+	stream_from_obs = mix->stream_from_obs;
+	stream_record_differs = mix->stream_record_differs;
 	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
 		send_output[i] = mix->send_slots[i].output;
 		send_track[i] = mix->send_slots[i].track;
@@ -463,6 +565,19 @@ static void finalise_master(struct master_mix *mix)
 		master_mix_ramp_set_target(&mix->master_ramp, gain);
 		master_mix_ramp_set_target(&mix->monitor_ramp, monitor_gain);
 	}
+
+	/* Stream mix guard: measure the raw sum of the OBS output tracks that
+	 * the encoder receives, before the plugin's track faders, ducking,
+	 * master gain and effects. Trim All Sources changes the OBS source
+	 * volumes themselves, so the sum follows the trimmed sources; the
+	 * master fader, limiter and compressor never move it. The buffer and
+	 * meter are preallocated, so this is only a sum plus meter work. */
+	master_mix_stream_sum_selected(mix->stream_bus, mix->mix_buffers,
+				       MASTER_MIX_MAX_TRACKS, stream_mask,
+				       channels, frames, NULL);
+	struct master_mix_loudness_result stream_loudness;
+	master_mix_loudness_process(&mix->stream_loudness, mix->stream_bus,
+				    channels, frames, &stream_loudness);
 
 	float track_peaks[MASTER_MIX_MAX_TRACKS] = {0};
 	master_mix_track_apply_ramp(mix->mix_buffers, MASTER_MIX_MAX_TRACKS,
@@ -659,6 +774,15 @@ static void finalise_master(struct master_mix *mix)
 	lv->momentary_lufs = loudness.momentary_lufs;
 	lv->short_lufs = loudness.short_lufs;
 	lv->peak_hold = master_mix_dsp_peak_hold(post_peak, lv->peak_hold);
+	lv->stream_peak = stream_loudness.peak;
+	lv->stream_true_peak = stream_loudness.true_peak;
+	lv->stream_momentary_lufs = stream_loudness.momentary_lufs;
+	lv->stream_short_lufs = stream_loudness.short_lufs;
+	lv->stream_clipping = stream_loudness.peak > 1.0f;
+	lv->stream_mask = stream_mask;
+	lv->stream_record_mask = stream_record_mask;
+	lv->stream_from_obs = stream_from_obs;
+	lv->stream_record_differs = stream_record_differs;
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		lv->track_peaks[i] = track_peaks[i];
 	pthread_mutex_unlock(&mix->levels_mutex);
@@ -1496,6 +1620,12 @@ bool master_mix_init(void)
 		master_mix_ramp_init(&mix->track_ramps[i], mix->sample_rate,
 				     MASTER_MIX_TRACK_GAIN_DEFAULT);
 	mix->ramp_snap = true;
+	mix->stream_auto = true;
+	mix->stream_manual_mask = MASTER_MIX_STREAM_MASK_ALL;
+	mix->stream_mask = MASTER_MIX_STREAM_MASK_ALL;
+	mix->stream_record_mask = MASTER_MIX_STREAM_MASK_ALL;
+	mix->stream_from_obs = false;
+	mix->stream_record_differs = false;
 	mix->meter_mode = 0;
 	mix->record_format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
 	master_mix_presets_init(&mix->presets);
@@ -1508,6 +1638,8 @@ bool master_mix_init(void)
 		return false;
 	}
 	master_mix_loudness_init(&mix->loudness, mix->sample_rate, mix->channels);
+	master_mix_loudness_init(&mix->stream_loudness, mix->sample_rate,
+				 mix->channels);
 
 	pthread_mutex_init_value(&mix->ctrl_mutex);
 	pthread_mutex_init_value(&mix->outputs_mutex);
@@ -1524,6 +1656,7 @@ bool master_mix_init(void)
 		mix->mix_buffers[i] =
 			bzalloc((size_t)mix->channels * frames * sizeof(float));
 	mix->bus = bzalloc((size_t)mix->channels * frames * sizeof(float));
+	mix->stream_bus = bzalloc((size_t)mix->channels * frames * sizeof(float));
 	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++)
 		mix->send_buffers[i] =
 			bzalloc((size_t)mix->channels * frames * sizeof(float));
@@ -1642,6 +1775,8 @@ void master_mix_shutdown(void)
 	}
 	bfree(mix->bus);
 	mix->bus = NULL;
+	bfree(mix->stream_bus);
+	mix->stream_bus = NULL;
 	bfree(mix->record_dir);
 	mix->record_dir = NULL;
 	mix->record_format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
@@ -1834,6 +1969,85 @@ bool master_mix_get_track_muted(int track)
 	muted = mix->track_muted[track];
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 	return muted;
+}
+
+void master_mix_set_stream_auto(bool auto_read)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	bool changed = false;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (mix->stream_auto != auto_read) {
+		mix->stream_auto = auto_read;
+		changed = true;
+	}
+	stream_apply_routing_locked(mix);
+	if (changed)
+		mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	mix->stream_routing_checked = 0;
+	if (auto_read)
+		stream_refresh_from_obs(mix, true);
+}
+
+bool master_mix_get_stream_auto(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool auto_read = mix->stream_auto;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return auto_read;
+}
+
+void master_mix_set_stream_tracks(unsigned mask)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->stream_manual_mask = master_mix_stream_mask(mask);
+	mix->stream_auto = false;
+	stream_apply_routing_locked(mix);
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	mix->stream_routing_checked = 0;
+}
+
+unsigned master_mix_get_stream_tracks(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const unsigned mask = mix->stream_mask;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return mask;
+}
+
+unsigned master_mix_get_record_tracks(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const unsigned mask = mix->stream_record_mask;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return mask;
+}
+
+bool master_mix_stream_from_obs(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool from_obs = mix->stream_from_obs;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return from_obs;
+}
+
+bool master_mix_stream_record_differs(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool differs = mix->stream_record_differs;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return differs;
 }
 
 void master_mix_set_compressor(bool enabled)
@@ -2910,6 +3124,9 @@ void master_mix_get_levels(struct master_mix_levels *out)
 	 * that has to keep running when the dock is closed, see
 	 * master_mix_device_tick(). */
 	trim_sync_if_due(mix);
+	/* Keep the stream mix routing in sync with OBS' profile config even
+	 * when the dock is open (the module timer also calls this). */
+	stream_refresh_from_obs(mix, false);
 
 	pthread_mutex_lock(&mix->levels_mutex);
 	*out = mix->levels;
@@ -3208,6 +3425,10 @@ void master_mix_device_tick(void)
 		}
 	}
 
+	/* Another place that keeps the stream mix routing in sync with OBS'
+	 * profile config even with the dock closed. */
+	stream_refresh_from_obs(mix, false);
+
 	/* Independent of the dock, so the OBS log gets the loop warning in a
 	 * session whose dock was never opened. */
 	monitor_loop_check(mix, false);
@@ -3480,11 +3701,16 @@ void master_mix_save_settings(void)
 	state_from_mix_locked(mix, &state);
 	const int meter_mode = mix->meter_mode;
 	const int preset_index = mix->preset_cursor;
+	const bool stream_auto = mix->stream_auto;
+	const unsigned stream_tracks =
+		master_mix_stream_mask(mix->stream_manual_mask);
 	struct master_mix_presets presets = mix->presets;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	state_write_to_obs_data(data, &state);
 	obs_data_set_int(data, "meter_mode", meter_mode);
+	obs_data_set_bool(data, "stream_auto", stream_auto);
+	obs_data_set_int(data, "stream_tracks", (long long)stream_tracks);
 	obs_data_set_bool(data, "monitoring", mix->monitoring);
 	obs_data_set_string(data, "output_device",
 			    mix->output_device_id ? mix->output_device_id : "");
@@ -3570,6 +3796,9 @@ void master_mix_load_settings(void)
 	const struct master_mix_state defaults = master_mix_state_default();
 	state_write_to_obs_data(data, &defaults);
 	obs_data_set_int(data, "meter_mode", 0);
+	obs_data_set_bool(data, "stream_auto", true);
+	obs_data_set_int(data, "stream_tracks",
+			 (long long)MASTER_MIX_STREAM_MASK_ALL);
 	obs_data_set_bool(data, "monitoring", false);
 	obs_data_set_string(data, "output_device", "");
 	obs_data_set_string(data, "record_dir", "");
@@ -3604,6 +3833,9 @@ void master_mix_load_settings(void)
 		meter_mode = 2;
 	const int saved_preset_index =
 		(int)obs_data_get_int(data, "preset_index");
+	const bool stream_auto = obs_data_get_bool(data, "stream_auto");
+	const unsigned stream_tracks = master_mix_stream_mask(
+		(unsigned)obs_data_get_int(data, "stream_tracks"));
 
 	/* The first load of a session is the one that repairs what a session
 	 * which ended while trimming left in the scene collection; every later
@@ -3645,7 +3877,12 @@ void master_mix_load_settings(void)
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	state_to_mix_locked(mix, &state, true);
 	mix->meter_mode = meter_mode;
+	mix->stream_auto = stream_auto;
+	mix->stream_manual_mask = stream_tracks;
+	stream_apply_routing_locked(mix);
 	pthread_mutex_unlock(&mix->ctrl_mutex);
+	mix->stream_routing_checked = 0;
+	stream_refresh_from_obs(mix, true);
 
 	/* Presets of this profile. Parsing OBS data can allocate and takes time,
 	 * so it happens before ctrl_mutex is taken; the audio thread must not

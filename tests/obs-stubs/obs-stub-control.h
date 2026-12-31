@@ -20,6 +20,12 @@ void obs_stub_advance_time_ns(uint64_t delta);
 void obs_stub_add_endpoint(const char *name, const char *id);
 void obs_stub_set_default_output_id(const char *id);
 void obs_stub_set_monitoring_device(const char *id);
+/* OBS profile config keys the stream mix guard reads: output mode, advanced
+ * stream track index, advanced recording track mask and simple recording
+ * track mask. NULL or "" removes a key. */
+void obs_stub_set_basic_config(const char *mode, const char *adv_track_index,
+			       const char *adv_rec_tracks,
+			       const char *simple_rec_tracks);
 
 struct obs_source *obs_stub_add_source(const char *id, const char *name,
 				       const char *uuid, const char *device_id,

@@ -93,6 +93,10 @@ struct dstr {
 
 struct config_s {
 	char monitoring_device[256];
+	char output_mode[32];
+	char adv_track_index[16];
+	char adv_rec_tracks[16];
+	char simple_rec_tracks[16];
 };
 
 typedef void (*signal_cb_t)(void *param, calldata_t *cd);

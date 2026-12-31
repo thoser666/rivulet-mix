@@ -76,6 +76,30 @@ act on the plugin's master bus, not on OBS' stream/record mix:
    and check the dock follows.
 8. Restart OBS and check that the new settings and presets are still there.
 
+### Stream mix guard (step 10)
+
+Do this with the dock open and a source routed to a track:
+
+1. **Encoder readout:** the dock shows a separate **Stream mix (encoder)** row
+   with peak and short-term LUFS. In simple output mode it follows track 1; in
+   advanced output mode it follows the track selected for streaming. It must
+   read a value even while the plugin's master bus is muted, and the master
+   fader must not move it.
+2. **Master fader and limiter:** mute or move the master fader, and drive a
+   hot mix through the limiter. The stream mix readout must stay the same;
+   the encoder mix clipping warning must appear when the real encoder mix is
+   above 0 dBFS, even while the limiter keeps the master meter below it.
+3. **Trim All Sources:** enable *Trim All Sources* and move the master fader.
+   The stream mix readout must now follow the trimmed source volumes.
+4. **Tracks and recording hint:** untick **Read tracks from OBS**, tick two
+   tracks and check that the readout sums them. When recording uses other
+   tracks than streaming, the source line must name the recorded tracks. If
+   OBS' routing cannot be read, the dock must say that all six tracks are
+   measured.
+5. **Live routing:** change the streaming track under Settings -> Output and
+   wait a second; the readout must follow without restarting OBS. Restart OBS
+   and check that a manual selection is still there.
+
 ## When a step fails
 
 Do not tag the release. Write the step number, what you did, what you saw, the
@@ -86,7 +110,7 @@ the device and the failure in its `[Master Audio Mix]` lines.
 
 Commit `docs/hand-pass/<version>.md` before the tag, with the date, the OBS
 version, the device, the package and the commit that was tested, and one line
-per step, step 9 included. [hand-pass/README.md](hand-pass/README.md) has the
+per step, step 10 included. [hand-pass/README.md](hand-pass/README.md) has the
 step-by-step checklist (what to start, what to hear, which commit to enter) and
 the format to copy. If a check could not be done by ear, say in its note what
 you checked instead: the meters, the dock labels, the OBS log, the settings

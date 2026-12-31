@@ -27,6 +27,7 @@
 
 #include "master-mix.h"
 #include "master-mix-preset.h"
+#include "master-mix-stream.h"
 #include "obs-stub-control.h"
 #include "obs-stub.h"
 
@@ -890,6 +891,186 @@ static uint64_t feed_cycle(float level, uint64_t timestamp)
 	return feed_cycle_n(level, timestamp, FEED_FRAMES);
 }
 
+/* Delivers one cycle with one level per output track. */
+static uint64_t feed_cycle_levels(const float levels[MASTER_MIX_MAX_TRACKS],
+				  uint64_t timestamp, uint32_t frames)
+{
+	float blocks[MASTER_MIX_MAX_TRACKS][FEED_CHANNELS * FEED_FRAMES];
+	for (int m = 0; m < MASTER_MIX_MAX_TRACKS; m++) {
+		for (uint32_t i = 0; i < FEED_CHANNELS * frames; i++)
+			blocks[m][i] = levels[m];
+	}
+	for (size_t m = 0; m < MASTER_MIX_MAX_TRACKS; m++)
+		obs_stub_feed_mix_block(m, blocks[m], FEED_CHANNELS, frames,
+					timestamp);
+	return timestamp + 1000000;
+}
+
+static void test_stream_mix_guard_measures_encoder_mix(void)
+{
+	setup();
+	struct master_mix_levels lv;
+	uint64_t ts = 7000000000ULL;
+
+	/* Fallback: OBS routing not readable -> all six tracks, no false
+	 * "record differs" hint, auto reading stays on. */
+	CHECK(master_mix_get_stream_auto());
+	CHECK(master_mix_get_stream_tracks() == MASTER_MIX_STREAM_MASK_ALL);
+	CHECK(!master_mix_stream_from_obs());
+	CHECK(!master_mix_stream_record_differs());
+
+	/* Simple mode streams track 1; recording uses tracks 1 and 2. */
+	obs_stub_set_basic_config("Simple", NULL, NULL, "3");
+	master_mix_load_settings();
+	CHECK(master_mix_get_stream_auto());
+	CHECK(master_mix_stream_from_obs());
+	CHECK(master_mix_get_stream_tracks() == 0x01u);
+	CHECK(master_mix_get_record_tracks() == 0x03u);
+	CHECK(master_mix_stream_record_differs());
+
+	const float levels[MASTER_MIX_MAX_TRACKS] = {0.2f, 0.3f, 0.4f,
+						     0.0f, 0.0f, 0.0f};
+	ts = feed_cycle_levels(levels, ts, FEED_FRAMES);
+	master_mix_get_levels(&lv);
+	CHECK(lv.active);
+	/* Only track 1 is measured, not the sum of all tracks. */
+	CHECK_NEAR(lv.stream_peak, 0.2, 1e-5);
+	CHECK(lv.stream_short_lufs > -100.0f);
+	CHECK(lv.stream_short_lufs < 0.0f);
+	CHECK(!lv.stream_clipping);
+	CHECK(lv.stream_mask == 0x01u);
+	CHECK(lv.stream_record_mask == 0x03u);
+	CHECK(lv.stream_from_obs);
+	CHECK(lv.stream_record_differs);
+
+	/* Master fader, mute, limiter and the plugin's track fader/mute do not
+	 * move the stream mix; they only act on the plugin bus. */
+	master_mix_set_gain(0.5f);
+	master_mix_set_muted(true);
+	master_mix_set_limiter(true);
+	master_mix_set_track_gain(0, 0.1f);
+	master_mix_set_track_muted(0, true);
+	/* Two blocks let the 10 ms mute and track ramps finish. */
+	ts = feed_cycle_levels(levels, ts, FEED_FRAMES);
+	ts = feed_cycle_levels(levels, ts, FEED_FRAMES);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.stream_peak, 0.2, 1e-5);
+	CHECK(lv.peak < 0.1f);
+
+	/* Untouched master controls: manual selection of tracks 2 and 3
+	 * measures their unclamped sum (0.3 + 0.4). */
+	master_mix_set_muted(false);
+	master_mix_set_gain(1.0f);
+	master_mix_set_stream_tracks(0x06u);
+	CHECK(!master_mix_get_stream_auto());
+	CHECK(master_mix_get_stream_tracks() == 0x06u);
+	ts = feed_cycle_levels(levels, ts, FEED_FRAMES);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.stream_peak, 0.7, 1e-5);
+	CHECK(!lv.stream_from_obs);
+	CHECK(!lv.stream_record_differs);
+
+	/* Empty selection measures silence; after the 3 s short-term window has
+	 * passed the loudness readout is silent too. */
+	master_mix_set_stream_tracks(0);
+	for (int i = 0; i < 150; i++)
+		ts = feed_cycle_levels(levels, ts, FEED_FRAMES);
+	master_mix_get_levels(&lv);
+	CHECK(lv.stream_peak == 0.0f);
+	CHECK(lv.stream_short_lufs <= -100.0f);
+
+	/* Auto reading again picks up OBS' advanced routing without a
+	 * restart: track 2 streamed, tracks 1-2 recorded. */
+	obs_stub_set_basic_config("Advanced", "2", "3", "1");
+	master_mix_set_stream_auto(true);
+	CHECK(master_mix_stream_from_obs());
+	CHECK(master_mix_get_stream_tracks() == 0x02u);
+	CHECK(master_mix_get_record_tracks() == 0x03u);
+	CHECK(master_mix_stream_record_differs());
+	ts = feed_cycle_levels(levels, ts, FEED_FRAMES);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.stream_peak, 0.3, 1e-5);
+
+	/* A routing change in OBS while the dock is closed is picked up by
+	 * the module timer (once per second) without a restart. */
+	obs_stub_set_basic_config("Simple", NULL, NULL, "1");
+	obs_stub_advance_time_ns(2000000000ULL);
+	master_mix_device_tick();
+	CHECK(master_mix_stream_from_obs());
+	CHECK(master_mix_get_stream_tracks() == 0x01u);
+	CHECK(master_mix_get_record_tracks() == 0x01u);
+	CHECK(!master_mix_stream_record_differs());
+
+	teardown();
+}
+
+static void test_stream_mix_guard_clipping_ignores_limiter(void)
+{
+	setup();
+	struct master_mix_levels lv;
+	uint64_t ts = 7100000000ULL;
+
+	obs_stub_set_basic_config("Simple", NULL, NULL, "1");
+	master_mix_load_settings();
+	master_mix_set_limiter(true);
+
+	const float levels[MASTER_MIX_MAX_TRACKS] = {1.5f, 0.0f, 0.0f,
+						     0.0f, 0.0f, 0.0f};
+	ts = feed_cycle_levels(levels, ts, FEED_FRAMES);
+	master_mix_get_levels(&lv);
+	/* The limiter holds the plugin bus below full scale, but the encoder
+	 * mix still shows the real unclamped peak and the clipping flag. */
+	CHECK(!lv.clipping);
+	CHECK(lv.stream_clipping);
+	CHECK_NEAR(lv.stream_peak, 1.5, 1e-5);
+	CHECK(lv.stream_true_peak >= 1.5f);
+
+	/* Limiter off and master muted still leaves the encoder mix visible. */
+	master_mix_set_limiter(false);
+	master_mix_set_muted(true);
+	ts = feed_cycle_levels(levels, ts, FEED_FRAMES);
+	master_mix_get_levels(&lv);
+	CHECK(lv.stream_clipping);
+	CHECK_NEAR(lv.stream_peak, 1.5, 1e-5);
+
+	teardown();
+}
+
+static void test_stream_mix_guard_settings_roundtrip(void)
+{
+	setup();
+	obs_stub_set_basic_config("Advanced", "2", "1", "1");
+	master_mix_load_settings();
+	master_mix_set_stream_tracks(0x05u);
+	master_mix_save_settings();
+
+	struct obs_data *saved = obs_stub_saved_data(kProfileDir);
+	CHECK(saved != NULL);
+	if (saved) {
+		CHECK(!obs_data_get_bool(saved, "stream_auto"));
+		CHECK(obs_data_get_int(saved, "stream_tracks") == 5);
+	}
+
+	master_mix_shutdown();
+	master_mix_free_settings();
+	CHECK(master_mix_init());
+	master_mix_load_settings();
+	CHECK(!master_mix_get_stream_auto());
+	CHECK(master_mix_get_stream_tracks() == 0x05u);
+	CHECK(!master_mix_stream_from_obs());
+
+	/* Turning auto back on leaves the saved manual mask alone and reads
+	 * OBS again. */
+	master_mix_set_stream_auto(true);
+	CHECK(master_mix_get_stream_auto());
+	CHECK(master_mix_stream_from_obs());
+	CHECK(master_mix_get_stream_tracks() == 0x02u);
+	master_mix_set_stream_auto(false);
+	CHECK(master_mix_get_stream_tracks() == 0x05u);
+
+	teardown();
+}
+
 static void test_gain_ramps_are_click_free(void)
 {
 	setup();
@@ -1352,6 +1533,9 @@ int main(void)
 	test_eq_affects_master_bus();
 	test_clipping_indicator_follows_bus_output();
 	test_gain_ramps_are_click_free();
+	test_stream_mix_guard_measures_encoder_mix();
+	test_stream_mix_guard_clipping_ignores_limiter();
+	test_stream_mix_guard_settings_roundtrip();
 	test_recorder_records_master_bus();
 	test_recorder_missing_folder_keeps_audio_running();
 	test_recorder_shutdown_finalizes_file();
