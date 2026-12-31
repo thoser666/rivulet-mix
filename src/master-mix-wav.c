@@ -356,7 +356,11 @@ bool master_mix_wav_write(struct master_mix_wav *wav, const float *interleaved,
 	const uint64_t bytes_per_frame = (uint64_t)wav->channels *
 					 bytes_per_sample;
 	const uint64_t header_size = wav_header_size(wav->format);
-	const uint64_t max_data = WAV_RIFF_LIMIT - (header_size - 8);
+	const uint64_t riff_max = WAV_RIFF_LIMIT - (header_size - 8);
+	const uint64_t max_data =
+		(wav->max_data_bytes > 0 && wav->max_data_bytes < riff_max)
+			? wav->max_data_bytes
+			: riff_max;
 	/* The WAV header stores 32-bit byte counts. Stop cleanly before the
 	 * file would exceed that instead of writing bytes the header cannot
 	 * describe. */
