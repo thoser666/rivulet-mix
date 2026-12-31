@@ -37,6 +37,7 @@
 #include "master-mix-duck.h"
 #include "master-mix-loudness.h"
 #include "master-mix-output.h"
+#include "master-mix-dip.h"
 #include "master-mix-preset.h"
 #include "master-mix-recorder.h"
 #include "master-mix-track.h"
@@ -140,6 +141,16 @@ struct master_mix {
 	struct master_mix_ramp master_ramp;
 	struct master_mix_ramp monitor_ramp;
 	struct master_mix_ramp track_ramps[MASTER_MIX_MAX_TRACKS];
+	/* Cough / privacy dip. The flags and settings are UI-thread control
+	 * state under ctrl_mutex; the ramp itself is owned by the audio thread.
+	 * The active state is never persisted. */
+	bool cough_held;
+	bool privacy_latched;
+	float dip_level_db;
+	bool dip_full_mute;
+	float dip_fade_ms;
+	struct master_mix_dip dip;
+
 	/* The next block snaps the ramps to the restored controls instead of
 	 * fading (first block after init or profile load). ctrl_mutex. */
 	bool ramp_snap;
@@ -398,6 +409,11 @@ static void finalise_master(struct master_mix *mix)
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
 	bool ramp_snap;
+	bool cough_held;
+	bool privacy_latched;
+	float dip_level_db;
+	bool dip_full_mute;
+	float dip_fade_ms;
 	struct master_mix_output *output;
 	struct master_mix_recorder *recorder;
 	struct master_mix_output *send_output[MASTER_MIX_MAX_MONITOR_OUTPUTS];
@@ -432,6 +448,11 @@ static void finalise_master(struct master_mix *mix)
 	}
 	ramp_snap = mix->ramp_snap;
 	mix->ramp_snap = false;
+	cough_held = mix->cough_held;
+	privacy_latched = mix->privacy_latched;
+	dip_level_db = mix->dip_level_db;
+	dip_full_mute = mix->dip_full_mute;
+	dip_fade_ms = mix->dip_fade_ms;
 	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
 		send_output[i] = mix->send_slots[i].output;
 		send_track[i] = mix->send_slots[i].track;
@@ -519,6 +540,17 @@ static void finalise_master(struct master_mix *mix)
 				   MASTER_MIX_MAX_TRACKS, channels, frames,
 				   mix->master_ramp.current, &pre_peak, &post_peak);
 	}
+
+	/* Cough / privacy dip: a separate gain stage after the master fader and
+	 * before the equalizer, compressor and limiter. The meter, limiter and
+	 * playback paths see the dipped bus; the fader value and the effect
+	 * settings stay untouched. The state is re-read each block, so a button
+	 * or hotkey change starts the fade on the next block. */
+	master_mix_dip_set_level(&mix->dip, dip_level_db, dip_full_mute);
+	master_mix_dip_set_fade_ms(&mix->dip, dip_fade_ms);
+	master_mix_dip_set_held(&mix->dip, cough_held);
+	master_mix_dip_set_privacy(&mix->dip, privacy_latched);
+	master_mix_dip_process(&mix->dip, mix->bus, channels, frames);
 
 	/* Optional parametric EQ, before the compressor and limiter. The
 	 * coefficients are recomputed when a control or the sample rate changed;
@@ -659,6 +691,9 @@ static void finalise_master(struct master_mix *mix)
 	lv->momentary_lufs = loudness.momentary_lufs;
 	lv->short_lufs = loudness.short_lufs;
 	lv->peak_hold = master_mix_dsp_peak_hold(post_peak, lv->peak_hold);
+	lv->dip_down = master_mix_dip_down(&mix->dip);
+	lv->dip_privacy = master_mix_dip_is_privacy(&mix->dip);
+	lv->dip_gain = master_mix_dip_current(&mix->dip);
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		lv->track_peaks[i] = track_peaks[i];
 	pthread_mutex_unlock(&mix->levels_mutex);
@@ -1495,6 +1530,10 @@ bool master_mix_init(void)
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		master_mix_ramp_init(&mix->track_ramps[i], mix->sample_rate,
 				     MASTER_MIX_TRACK_GAIN_DEFAULT);
+	mix->dip_level_db = MASTER_MIX_DIP_DEFAULT_DB;
+	mix->dip_full_mute = false;
+	mix->dip_fade_ms = MASTER_MIX_DIP_DEFAULT_FADE_MS;
+	master_mix_dip_init(&mix->dip, mix->sample_rate, mix->dip_fade_ms);
 	mix->ramp_snap = true;
 	mix->meter_mode = 0;
 	mix->record_format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
@@ -1732,6 +1771,104 @@ float master_mix_get_monitor_gain(void)
 	gain = mix->monitor_gain;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 	return gain;
+}
+
+void master_mix_set_dip_level(float db, bool full_mute)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	if (db != db) /* NaN falls back to default */
+		db = MASTER_MIX_DIP_DEFAULT_DB;
+	if (db < MASTER_MIX_DIP_MIN_DB)
+		db = MASTER_MIX_DIP_MIN_DB;
+	if (db > MASTER_MIX_DIP_MAX_DB)
+		db = MASTER_MIX_DIP_MAX_DB;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (mix->dip_level_db != db || mix->dip_full_mute != full_mute) {
+		mix->dip_level_db = db;
+		mix->dip_full_mute = full_mute;
+		mix->revision++;
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_get_dip_level(float *db, bool *full_mute)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (db)
+		*db = mix->dip_level_db;
+	if (full_mute)
+		*full_mute = mix->dip_full_mute;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_set_dip_fade_ms(float fade_ms)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	const float clamped = master_mix_dip_clamp_fade_ms(fade_ms);
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (mix->dip_fade_ms != clamped) {
+		mix->dip_fade_ms = clamped;
+		mix->revision++;
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+float master_mix_get_dip_fade_ms(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const float fade = mix->dip_fade_ms;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return fade;
+}
+
+void master_mix_set_cough_held(bool held)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	/* Transient hold state only: the dock refreshes just its dip controls
+	 * on press/release, so holding the button does not rebuild unrelated
+	 * widgets through the revision counter. */
+	mix->cough_held = held;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+bool master_mix_get_cough_held(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool held = mix->cough_held;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return held;
+}
+
+void master_mix_set_privacy_latched(bool latched)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (mix->privacy_latched != latched) {
+		mix->privacy_latched = latched;
+		mix->revision++;
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+bool master_mix_get_privacy_latched(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool latched = mix->privacy_latched;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return latched;
 }
 
 void master_mix_set_limiter(bool enabled)
@@ -2213,6 +2350,17 @@ void master_mix_hotkey_toggle_mute(void)
 		return;
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	mix->muted = !mix->muted;
+	mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_hotkey_toggle_privacy(void)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	mix->privacy_latched = !mix->privacy_latched;
 	mix->revision++;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 }
@@ -3480,11 +3628,19 @@ void master_mix_save_settings(void)
 	state_from_mix_locked(mix, &state);
 	const int meter_mode = mix->meter_mode;
 	const int preset_index = mix->preset_cursor;
+	const float dip_level_db = mix->dip_level_db;
+	const bool dip_full_mute = mix->dip_full_mute;
+	const float dip_fade_ms = mix->dip_fade_ms;
 	struct master_mix_presets presets = mix->presets;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	state_write_to_obs_data(data, &state);
 	obs_data_set_int(data, "meter_mode", meter_mode);
+	/* Only the dip configuration is saved; a held or latched dip is never
+	 * persisted, so a session that ends dipped starts undipped. */
+	obs_data_set_double(data, "dip_level_db", (double)dip_level_db);
+	obs_data_set_bool(data, "dip_full_mute", dip_full_mute);
+	obs_data_set_double(data, "dip_fade_ms", (double)dip_fade_ms);
 	obs_data_set_bool(data, "monitoring", mix->monitoring);
 	obs_data_set_string(data, "output_device",
 			    mix->output_device_id ? mix->output_device_id : "");
@@ -3570,6 +3726,11 @@ void master_mix_load_settings(void)
 	const struct master_mix_state defaults = master_mix_state_default();
 	state_write_to_obs_data(data, &defaults);
 	obs_data_set_int(data, "meter_mode", 0);
+	obs_data_set_double(data, "dip_level_db",
+			    (double)MASTER_MIX_DIP_DEFAULT_DB);
+	obs_data_set_bool(data, "dip_full_mute", false);
+	obs_data_set_double(data, "dip_fade_ms",
+			    (double)MASTER_MIX_DIP_DEFAULT_FADE_MS);
 	obs_data_set_bool(data, "monitoring", false);
 	obs_data_set_string(data, "output_device", "");
 	obs_data_set_string(data, "record_dir", "");
@@ -3604,6 +3765,16 @@ void master_mix_load_settings(void)
 		meter_mode = 2;
 	const int saved_preset_index =
 		(int)obs_data_get_int(data, "preset_index");
+	float dip_level_db = (float)obs_data_get_double(data, "dip_level_db");
+	if (dip_level_db != dip_level_db)
+		dip_level_db = MASTER_MIX_DIP_DEFAULT_DB;
+	if (dip_level_db < MASTER_MIX_DIP_MIN_DB)
+		dip_level_db = MASTER_MIX_DIP_MIN_DB;
+	if (dip_level_db > MASTER_MIX_DIP_MAX_DB)
+		dip_level_db = MASTER_MIX_DIP_MAX_DB;
+	const bool dip_full_mute = obs_data_get_bool(data, "dip_full_mute");
+	const float dip_fade_ms = master_mix_dip_clamp_fade_ms(
+		(float)obs_data_get_double(data, "dip_fade_ms"));
 
 	/* The first load of a session is the one that repairs what a session
 	 * which ended while trimming left in the scene collection; every later
@@ -3645,6 +3816,13 @@ void master_mix_load_settings(void)
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	state_to_mix_locked(mix, &state, true);
 	mix->meter_mode = meter_mode;
+	mix->dip_level_db = dip_level_db;
+	mix->dip_full_mute = dip_full_mute;
+	mix->dip_fade_ms = dip_fade_ms;
+	/* A profile load ends a live cough/privacy dip; the active state is
+	 * not part of the profile. */
+	mix->cough_held = false;
+	mix->privacy_latched = false;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	/* Presets of this profile. Parsing OBS data can allocate and takes time,

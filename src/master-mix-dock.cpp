@@ -24,11 +24,13 @@
 
 #include <QAbstractItemView>
 #include <QAction>
+#include <QApplication>
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QHideEvent>
 #include <QFontMetrics>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -48,12 +50,14 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 
 #include "master-mix-device.h"
+#include "master-mix-dip.h"
 #include "master-mix-dsp.h"
 #include "master-mix-loudness.h"
 #include "master-mix.h"
@@ -202,12 +206,18 @@ public:
 
 	/* Re-applies the core state to the controls (profile switch). */
 	void refreshControls();
+	/* Syncs only the cough/privacy buttons and active-dip label. */
+	void refreshDipControls();
+
+protected:
+	void hideEvent(QHideEvent *event) override;
 
 private:
 	void refresh();
 	void refreshDeviceList();
 	void refreshTrackLabels();
 	void refreshMonitorLoopWarning();
+	void releaseCough();
 	void updateRecorderControls();
 	void scheduleSave();
 	void rebuildPresetCombo();
@@ -225,6 +235,13 @@ private:
 	QLabel *m_monitorValueLabel = nullptr;
 	QPushButton *m_muteButton = nullptr;
 	QPushButton *m_monitorButton = nullptr;
+	QPushButton *m_coughButton = nullptr;
+	QPushButton *m_privacyButton = nullptr;
+	QLabel *m_dipLabel = nullptr;
+	QDoubleSpinBox *m_dipLevelSpin = nullptr;
+	QCheckBox *m_dipFullMuteCheck = nullptr;
+	QSpinBox *m_dipFadeSpin = nullptr;
+	bool m_dipShownDown = false;
 	QComboBox *m_deviceCombo = nullptr;
 	QSlider *m_trackFaders[MASTER_MIX_MAX_TRACKS] = {};
 	QPushButton *m_trackMuteButtons[MASTER_MIX_MAX_TRACKS] = {};
@@ -563,6 +580,31 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	m_monitorButton->setCheckable(true);
 	masterCol->addWidget(m_monitorButton);
 
+	/* Cough (hold) and privacy mute (latch): a separate smooth dip stage.
+	 * The indicator under the buttons stays visible while the dip is down,
+	 * and the status line names it as well. */
+	auto *dipButtonRow = new QHBoxLayout;
+	dipButtonRow->setSpacing(4);
+	m_coughButton = new QPushButton(
+		obs_module_text("MasterAudioMix.Cough"), this);
+	m_coughButton->setToolTip(
+		obs_module_text("MasterAudioMix.CoughTip"));
+	dipButtonRow->addWidget(m_coughButton);
+	m_privacyButton = new QPushButton(
+		obs_module_text("MasterAudioMix.Privacy"), this);
+	m_privacyButton->setCheckable(true);
+	m_privacyButton->setToolTip(
+		obs_module_text("MasterAudioMix.PrivacyTip"));
+	dipButtonRow->addWidget(m_privacyButton);
+	masterCol->addLayout(dipButtonRow);
+	m_dipLabel = new QLabel(this);
+	m_dipLabel->setAlignment(Qt::AlignHCenter);
+	m_dipLabel->setWordWrap(true);
+	m_dipLabel->setStyleSheet(
+		"color: #f0a020; font-weight: bold; font-size: 10px;");
+	m_dipLabel->setVisible(false);
+	masterCol->addWidget(m_dipLabel);
+
 	/* Monitor volume: the level of the playback paths only (OBS monitoring
 	 * and the output device). The master meter, the clipping indicator and
 	 * the stream mix stay untouched, so it is the headphone level while the
@@ -656,6 +698,39 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	m_duckAmount->setRange(0, 30);
 	m_duckAmount->setSuffix(QStringLiteral(" dB"));
 	m_duckAmount->setValue(12);
+
+	/* Cough / privacy dip settings: level (or full mute) and fade time. */
+	auto *dipRow = new QHBoxLayout;
+	dipRow->setSpacing(4);
+	dipRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.DipSettings"), this));
+	m_dipLevelSpin = new QDoubleSpinBox(this);
+	m_dipLevelSpin->setRange(MASTER_MIX_DIP_MIN_DB,
+				 MASTER_MIX_DIP_MAX_DB);
+	m_dipLevelSpin->setDecimals(0);
+	m_dipLevelSpin->setSingleStep(1.0);
+	m_dipLevelSpin->setSuffix(QStringLiteral(" dB"));
+	m_dipLevelSpin->setValue(MASTER_MIX_DIP_DEFAULT_DB);
+	m_dipLevelSpin->setToolTip(
+		obs_module_text("MasterAudioMix.DipLevelTip"));
+	dipRow->addWidget(m_dipLevelSpin);
+	m_dipFullMuteCheck = new QCheckBox(
+		obs_module_text("MasterAudioMix.DipFullMute"), this);
+	m_dipFullMuteCheck->setToolTip(
+		obs_module_text("MasterAudioMix.DipFullMuteTip"));
+	dipRow->addWidget(m_dipFullMuteCheck);
+	dipRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.DipFade"), this));
+	m_dipFadeSpin = new QSpinBox(this);
+	m_dipFadeSpin->setRange((int)MASTER_MIX_DIP_MIN_FADE_MS,
+				(int)MASTER_MIX_DIP_MAX_FADE_MS);
+	m_dipFadeSpin->setSingleStep(10);
+	m_dipFadeSpin->setSuffix(QStringLiteral(" ms"));
+	m_dipFadeSpin->setValue((int)MASTER_MIX_DIP_DEFAULT_FADE_MS);
+	m_dipFadeSpin->setToolTip(
+		obs_module_text("MasterAudioMix.DipFadeTip"));
+	dipRow->addWidget(m_dipFadeSpin);
+	dipRow->addStretch(1);
 
 	/* Parametric EQ: five fixed bands before the compressor and limiter. */
 	m_eqCheck = new QCheckBox(
@@ -993,6 +1068,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	root->addLayout(limiterRow);
 	root->addLayout(compressorRow);
 	root->addLayout(duckRow);
+	root->addLayout(dipRow);
 	root->addWidget(m_eqCheck);
 	root->addLayout(eqGrid);
 	root->addWidget(sendHeader);
@@ -1120,6 +1196,52 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		[duckParamsChanged](int) { duckParamsChanged(); });
 	connect(m_duckAmount, QOverload<int>::of(&QSpinBox::valueChanged),
 		this, [duckParamsChanged](int) { duckParamsChanged(); });
+
+	/* Cough: held while the button is pressed; released also when the mouse
+	 * is released outside the button (Qt grabs the mouse) or the window is
+	 * deactivated. Privacy: latching. Neither state is saved. */
+	connect(m_coughButton, &QPushButton::pressed, this, [this]() {
+		master_mix_set_cough_held(true);
+		refreshDipControls();
+	});
+	connect(m_coughButton, &QPushButton::released, this, [this]() {
+		master_mix_set_cough_held(false);
+		refreshDipControls();
+	});
+	connect(m_privacyButton, &QPushButton::toggled, this,
+		[this](bool checked) {
+			master_mix_set_privacy_latched(checked);
+			refreshDipControls();
+		});
+	auto dipSettingsChanged = [this]() {
+		const bool full = m_dipFullMuteCheck->isChecked();
+		m_dipLevelSpin->setEnabled(!full);
+		master_mix_set_dip_level((float)m_dipLevelSpin->value(), full);
+		master_mix_set_dip_fade_ms((float)m_dipFadeSpin->value());
+		scheduleSave();
+	};
+	connect(m_dipLevelSpin,
+		QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+		[dipSettingsChanged](double) { dipSettingsChanged(); });
+	connect(m_dipFullMuteCheck, &QCheckBox::toggled, this,
+		[dipSettingsChanged](bool) { dipSettingsChanged(); });
+	connect(m_dipFadeSpin, QOverload<int>::of(&QSpinBox::valueChanged),
+		this, [dipSettingsChanged](int) { dipSettingsChanged(); });
+	/* A held cough must not stay down when OBS loses focus (Alt-Tab) or
+	 * another window (an OBS dialog, a floating dock) takes the focus:
+	 * the key or mouse release may never reach us. */
+	connect(qApp, &QGuiApplication::applicationStateChanged, this,
+		[this](Qt::ApplicationState state) {
+			if (state != Qt::ApplicationActive)
+				releaseCough();
+		});
+	connect(qApp, &QGuiApplication::focusWindowChanged, this,
+		[this](QWindow *focus) {
+			const QWindow *own =
+				window() ? window()->windowHandle() : nullptr;
+			if (!focus || (own && focus != own))
+				releaseCough();
+		});
 
 	connect(m_eqCheck, &QCheckBox::toggled, this,
 		[this](bool checked) {
@@ -1274,6 +1396,11 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	{
 		const QSignalBlocker blockMute(m_muteButton);
 		const QSignalBlocker blockMonitor(m_monitorButton);
+		const QSignalBlocker blockCough(m_coughButton);
+		const QSignalBlocker blockPrivacy(m_privacyButton);
+		const QSignalBlocker blockDipLevel(m_dipLevelSpin);
+		const QSignalBlocker blockDipFull(m_dipFullMuteCheck);
+		const QSignalBlocker blockDipFade(m_dipFadeSpin);
 		const QSignalBlocker blockTrim(m_trimCheck);
 		const QSignalBlocker blockLimiter(m_limiterCheck);
 		const QSignalBlocker blockLimiterThreshold(m_limiterThreshold);
@@ -1300,6 +1427,14 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			(int)std::lround(master_mix_get_monitor_gain() * 100.0f));
 		m_muteButton->setChecked(master_mix_get_muted());
 		m_monitorButton->setChecked(master_mix_get_monitoring());
+		float dip_db = MASTER_MIX_DIP_DEFAULT_DB;
+		bool dip_full = false;
+		master_mix_get_dip_level(&dip_db, &dip_full);
+		m_dipLevelSpin->setValue((double)dip_db);
+		m_dipFullMuteCheck->setChecked(dip_full);
+		m_dipLevelSpin->setEnabled(!dip_full);
+		m_dipFadeSpin->setValue(
+			(int)std::lround(master_mix_get_dip_fade_ms()));
 		m_limiterCheck->setChecked(master_mix_get_limiter());
 		m_trimCheck->setChecked(master_mix_get_trim_mode());
 		m_trimWarning->setVisible(master_mix_get_trim_mode());
@@ -1368,6 +1503,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 
 	rebuildPresetCombo();
 	rebuildSendRows();
+	refreshDipControls();
 	m_revision = master_mix_get_revision();
 
 	/* Initial track names from OBS' profile (falls back to "Track N"). */
@@ -1485,6 +1621,10 @@ void MasterMixDock::refresh()
 
 	struct master_mix_levels levels;
 	master_mix_get_levels(&levels);
+	/* A hotkey release or a window change can end the cough dip without a
+	 * dock click; keep the buttons and the active-dip label in sync. */
+	if (levels.dip_down != m_dipShownDown)
+		refreshDipControls();
 
 	const int mode = master_mix_get_meter_mode();
 	float shown = levels.peak;
@@ -1609,6 +1749,20 @@ void MasterMixDock::refresh()
 		text = text.isEmpty()
 			       ? recording
 			       : recording + QStringLiteral("\n") + text;
+	}
+	/* A held cough dip or a latched privacy mute stays in the status line
+	 * while it is down, even when another message is shown, and says that
+	 * OBS' stream/recording is unaffected unless Trim All Sources is on. */
+	if (levels.dip_down) {
+		const QString dip = QString::fromUtf8(obs_module_text(
+			levels.dip_privacy
+				? "MasterAudioMix.StatusPrivacyActive"
+				: "MasterAudioMix.StatusCoughActive"));
+		text = text.isEmpty()
+			       ? dip
+			       : dip + QStringLiteral("\n") + text;
+		if (!has_status)
+			colour = "#f0a020";
 	}
 	if (!text.isEmpty()) {
 		if (text != m_statusText) {
@@ -1809,6 +1963,11 @@ void MasterMixDock::refreshMonitorLoopWarning()
 void MasterMixDock::refreshControls()
 {
 	const QSignalBlocker blockMute(m_muteButton);
+	const QSignalBlocker blockCough(m_coughButton);
+	const QSignalBlocker blockPrivacy(m_privacyButton);
+	const QSignalBlocker blockDipLevel(m_dipLevelSpin);
+	const QSignalBlocker blockDipFull(m_dipFullMuteCheck);
+	const QSignalBlocker blockDipFade(m_dipFadeSpin);
 	const QSignalBlocker blockTrim(m_trimCheck);
 	const QSignalBlocker blockLimiter(m_limiterCheck);
 	const QSignalBlocker blockLimiterThreshold(m_limiterThreshold);
@@ -1834,6 +1993,14 @@ void MasterMixDock::refreshControls()
 					       100.0f));
 	m_muteButton->setChecked(master_mix_get_muted());
 	m_monitorButton->setChecked(master_mix_get_monitoring());
+	float dip_db = MASTER_MIX_DIP_DEFAULT_DB;
+	bool dip_full = false;
+	master_mix_get_dip_level(&dip_db, &dip_full);
+	m_dipLevelSpin->setValue((double)dip_db);
+	m_dipFullMuteCheck->setChecked(dip_full);
+	m_dipLevelSpin->setEnabled(!dip_full);
+	m_dipFadeSpin->setValue(
+		(int)std::lround(master_mix_get_dip_fade_ms()));
 	m_limiterCheck->setChecked(master_mix_get_limiter());
 
 	float limiter_threshold = -1.0f, limiter_release = 100.0f;
@@ -1918,7 +2085,45 @@ void MasterMixDock::refreshControls()
 	 * warning follows the monitoring and output settings right away. */
 	master_mix_refresh_monitor_loop();
 	refreshMonitorLoopWarning();
+	refreshDipControls();
 	updateRecorderControls();
+}
+
+/* Syncs the cough/privacy buttons and the active-dip label with the core.
+ * Signals stay blocked: a hotkey change must not queue a save. */
+void MasterMixDock::refreshDipControls()
+{
+	const bool held = master_mix_get_cough_held();
+	const bool privacy = master_mix_get_privacy_latched();
+	{
+		const QSignalBlocker blockPrivacy(m_privacyButton);
+		m_privacyButton->setChecked(privacy);
+	}
+	QString text;
+	if (privacy)
+		text = QString::fromUtf8(obs_module_text(
+			"MasterAudioMix.DipIndicatorPrivacy"));
+	else if (held)
+		text = QString::fromUtf8(obs_module_text(
+			"MasterAudioMix.DipIndicatorCough"));
+	if (text != m_dipLabel->text())
+		m_dipLabel->setText(text);
+	m_dipShownDown = held || privacy;
+	m_dipLabel->setVisible(m_dipShownDown);
+}
+
+void MasterMixDock::releaseCough()
+{
+	if (!master_mix_get_cough_held())
+		return;
+	master_mix_set_cough_held(false);
+	refreshDipControls();
+}
+
+void MasterMixDock::hideEvent(QHideEvent *event)
+{
+	releaseCough();
+	QWidget::hideEvent(event);
 }
 
 /* Reflects the recorder state in the button and locks the folder/format
@@ -1988,4 +2193,10 @@ extern "C" void master_mix_dock_refresh(void)
 {
 	if (s_dock)
 		s_dock->refreshControls();
+}
+
+extern "C" void master_mix_dock_refresh_dip(void)
+{
+	if (s_dock)
+		s_dock->refreshDipControls();
 }
