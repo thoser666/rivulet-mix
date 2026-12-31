@@ -46,6 +46,8 @@ extern void master_mix_dock_refresh(void);
  * The core update is thread-safe; the save and the dock refresh run on the
  * UI thread through obs_queue_task. */
 static obs_hotkey_id g_hotkey_toggle_mute = OBS_INVALID_HOTKEY_ID;
+static obs_hotkey_id g_hotkey_cough = OBS_INVALID_HOTKEY_ID;
+static obs_hotkey_id g_hotkey_privacy = OBS_INVALID_HOTKEY_ID;
 static obs_hotkey_id g_hotkey_preset_next = OBS_INVALID_HOTKEY_ID;
 static obs_hotkey_id g_hotkey_preset_previous = OBS_INVALID_HOTKEY_ID;
 
@@ -66,6 +68,35 @@ static void hotkey_toggle_mute(void *data, obs_hotkey_id id, obs_hotkey_t *key,
 		return;
 	master_mix_hotkey_toggle_mute();
 	obs_queue_task(OBS_TASK_UI, hotkey_ui_sync, NULL, false);
+}
+
+static void hotkey_ui_refresh(void *data)
+{
+	UNUSED_PARAMETER(data);
+	master_mix_dock_refresh();
+}
+
+/* Cough is a hold hotkey: OBS reports the press and the release. */
+static void hotkey_cough(void *data, obs_hotkey_id id, obs_hotkey_t *key,
+			 bool pressed)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(key);
+	master_mix_hotkey_set_cough(pressed);
+	obs_queue_task(OBS_TASK_UI, hotkey_ui_refresh, NULL, false);
+}
+
+static void hotkey_toggle_privacy(void *data, obs_hotkey_id id,
+				  obs_hotkey_t *key, bool pressed)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(key);
+	if (!pressed)
+		return;
+	master_mix_hotkey_toggle_privacy();
+	obs_queue_task(OBS_TASK_UI, hotkey_ui_refresh, NULL, false);
 }
 
 static void hotkey_preset_next(void *data, obs_hotkey_id id,
@@ -98,6 +129,13 @@ static void register_hotkeys(void)
 		"master-audio-mix.toggle-mute",
 		obs_module_text("MasterAudioMix.HotkeyToggleMute"),
 		hotkey_toggle_mute, NULL);
+	g_hotkey_cough = obs_hotkey_register_frontend(
+		"master-audio-mix.cough",
+		obs_module_text("MasterAudioMix.HotkeyCough"), hotkey_cough, NULL);
+	g_hotkey_privacy = obs_hotkey_register_frontend(
+		"master-audio-mix.toggle-privacy",
+		obs_module_text("MasterAudioMix.HotkeyPrivacy"), hotkey_toggle_privacy,
+		NULL);
 	g_hotkey_preset_next = obs_hotkey_register_frontend(
 		"master-audio-mix.preset-next",
 		obs_module_text("MasterAudioMix.HotkeyPresetNext"),
@@ -112,11 +150,17 @@ static void unregister_hotkeys(void)
 {
 	if (g_hotkey_toggle_mute != OBS_INVALID_HOTKEY_ID)
 		obs_hotkey_unregister(g_hotkey_toggle_mute);
+	if (g_hotkey_cough != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(g_hotkey_cough);
+	if (g_hotkey_privacy != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(g_hotkey_privacy);
 	if (g_hotkey_preset_next != OBS_INVALID_HOTKEY_ID)
 		obs_hotkey_unregister(g_hotkey_preset_next);
 	if (g_hotkey_preset_previous != OBS_INVALID_HOTKEY_ID)
 		obs_hotkey_unregister(g_hotkey_preset_previous);
 	g_hotkey_toggle_mute = OBS_INVALID_HOTKEY_ID;
+	g_hotkey_cough = OBS_INVALID_HOTKEY_ID;
+	g_hotkey_privacy = OBS_INVALID_HOTKEY_ID;
 	g_hotkey_preset_next = OBS_INVALID_HOTKEY_ID;
 	g_hotkey_preset_previous = OBS_INVALID_HOTKEY_ID;
 }

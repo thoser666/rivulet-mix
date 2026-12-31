@@ -74,7 +74,17 @@ act on the plugin's master bus, not on OBS' stream/record mix:
 7. **Presets and hotkeys:** save a preset, change a few controls, recall it.
    Bind *Next mixer preset* and *Toggle master mute* under Settings -> Hotkeys
    and check the dock follows.
-8. Restart OBS and check that the new settings and presets are still there.
+8. **Cough and privacy mute:** route audio and hold **Cough**: the bus fades
+   smoothly to the dip level (default -20 dB) with no click, the dock and
+   status line name the active cough dip, and the master fader and limiter
+   settings do not move. Release the button (also in the middle of the fade,
+   and after moving the mouse off the button) and the level returns smoothly
+   to where it was. Click **Privacy mute** and check that it stays down until
+   clicked again; repeat with the *Cough (hold)* and *Toggle privacy mute*
+   hotkeys. Bind both hotkeys under Settings -> Hotkeys. Check that OBS'
+   stream/recording is unaffected unless Trim All Sources is on, and that the
+   dip ends after a restart.
+9. Restart OBS and check that the new settings and presets are still there.
 
 ## When a step fails
 

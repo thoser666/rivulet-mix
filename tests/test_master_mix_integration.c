@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "master-mix-dip.h"
 #include "master-mix.h"
 #include "master-mix-preset.h"
 #include "obs-stub-control.h"
@@ -943,6 +944,229 @@ static void test_gain_ramps_are_click_free(void)
 	teardown();
 }
 
+static void test_cough_dip_ramps_and_release_returns_exactly(void)
+{
+	setup();
+	master_mix_set_gain(1.0f);
+	uint64_t ts = 6000000000ULL;
+	struct master_mix_levels lv;
+
+	/* Defaults: -20 dB dip level, 80 ms fade, no full mute, undipped. */
+	float dip_db = 0.0f;
+	bool dip_full = true;
+	master_mix_get_dip_level(&dip_db, &dip_full);
+	CHECK_NEAR(dip_db, MASTER_MIX_DIP_DEFAULT_DB, 1e-5);
+	CHECK(!dip_full);
+	CHECK_NEAR(master_mix_get_dip_fade_ms(),
+		   MASTER_MIX_DIP_DEFAULT_FADE_MS, 1e-5);
+
+	ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.5, 1e-5);
+	CHECK(!lv.dip_down);
+	CHECK_NEAR(lv.dip_gain, 1.0, 1e-5);
+
+	/* Hold the cough button: the first short block is lower but still
+	 * audible; the 10 ms master ramp was already idle, so this is the dip
+	 * fade (80 ms = 3840 samples, far longer than one 256-frame block). */
+	master_mix_set_cough_held(true);
+	CHECK(master_mix_get_cough_held());
+	ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK(lv.dip_down);
+	CHECK(!lv.dip_privacy);
+	CHECK(lv.peak > 0.05f && lv.peak < 0.5f);
+	CHECK(lv.dip_gain > 0.1f && lv.dip_gain < 1.0f);
+
+	/* Full fade lands on the exact dip gain, not a cut. */
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.05, 1e-5);
+	CHECK(lv.dip_gain == 0.1f);
+
+	/* Release mid-fade: no jump, and the ramp returns to exactly unity. */
+	master_mix_set_cough_held(false);
+	CHECK(!master_mix_get_cough_held());
+	for (int i = 0; i < 4; i++)
+		ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK(lv.peak > 0.05f && lv.peak < 0.5f);
+	master_mix_set_cough_held(true); /* re-press mid fade-out */
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.05, 1e-5);
+	master_mix_set_cough_held(false);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.5, 1e-5);
+	CHECK(!lv.dip_down);
+	CHECK(lv.dip_gain == 1.0f);
+
+	/* The master fader and the effect settings never moved. */
+	CHECK_NEAR(master_mix_get_gain(), 1.0, 1e-6);
+	CHECK(!master_mix_get_limiter());
+	CHECK(!master_mix_get_compressor());
+	teardown();
+}
+
+static void test_privacy_dip_latch_hotkeys_and_limiter(void)
+{
+	setup();
+	master_mix_set_gain(0.8f);
+	master_mix_set_limiter(true);
+	master_mix_set_limiter_params(-1.0f, 100.0f);
+	master_mix_set_compressor_params(-15.0f, 4.0f, 12.0f, 300.0f);
+	uint64_t ts = 6100000000ULL;
+	struct master_mix_levels lv;
+
+	/* Privacy is latching and follows the hotkey through the revision. */
+	const unsigned rev_before = master_mix_get_revision();
+	master_mix_hotkey_toggle_privacy();
+	CHECK(master_mix_get_privacy_latched());
+	CHECK(master_mix_get_revision() != rev_before);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK(lv.dip_down);
+	CHECK(lv.dip_privacy);
+	/* 0.5 * master 0.8 * dip 0.1 = 0.04. */
+	CHECK_NEAR(lv.peak, 0.04, 1e-5);
+	/* The fader, limiter and compressor settings are frozen. */
+	CHECK_NEAR(master_mix_get_gain(), 0.8, 1e-6);
+	float thresh = 0.0f, release = 0.0f;
+	master_mix_get_limiter_params(&thresh, &release);
+	CHECK_NEAR(thresh, -1.0, 1e-6);
+	CHECK_NEAR(release, 100.0, 1e-6);
+	float c_thresh = 0.0f, c_ratio = 0.0f, c_attack = 0.0f, c_release = 0.0f;
+	master_mix_get_compressor_params(&c_thresh, &c_ratio, &c_attack,
+					&c_release);
+	CHECK_NEAR(c_thresh, -15.0, 1e-5);
+	CHECK_NEAR(c_ratio, 4.0, 1e-5);
+	CHECK_NEAR(c_attack, 12.0, 1e-5);
+	CHECK_NEAR(c_release, 300.0, 1e-5);
+
+	/* The limiter sees the dipped bus: 1.5 through a -20 dB dip is 0.15,
+	 * below the -1 dBFS threshold, so it does not reduce. */
+	master_mix_set_gain(1.0f);
+	master_mix_set_compressor(false);
+	ts = feed_cycle(1.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.15, 1e-4);
+	CHECK_NEAR(lv.limiter_reduction, 0.0, 1e-5);
+
+	/* Toggling the latch off fades back up; the limiter then sees the hot
+	 * undipped mix and holds it at its threshold. */
+	master_mix_hotkey_toggle_privacy();
+	CHECK(!master_mix_get_privacy_latched());
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle(1.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK(!lv.dip_down);
+	CHECK(lv.dip_gain == 1.0f);
+	CHECK(lv.peak >= 0.891f && lv.peak <= 0.892f);
+	CHECK(lv.limiter_reduction > 0.0f);
+
+	/* Cough is hold-only: releasing the hotkey ends the dip; a quick
+	 * press/release during the fade settles back on unity. */
+	master_mix_set_limiter(false);
+	master_mix_hotkey_set_cough(true);
+	CHECK(master_mix_get_cough_held());
+	ts = feed_cycle(0.3f, ts);
+	master_mix_hotkey_set_cough(false);
+	CHECK(!master_mix_get_cough_held());
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle(0.3f, ts);
+	master_mix_get_levels(&lv);
+	CHECK(!lv.dip_down);
+	CHECK_NEAR(lv.peak, 0.3, 1e-5);
+
+	/* Rapid toggles without a block in between leave the last state. */
+	for (int i = 0; i < 5; i++)
+		master_mix_hotkey_toggle_privacy();
+	CHECK(master_mix_get_privacy_latched());
+	master_mix_hotkey_toggle_privacy();
+	CHECK(!master_mix_get_privacy_latched());
+
+	/* Saving while privacy is down still stores the untouched fader and
+	 * no active dip flag. */
+	master_mix_set_privacy_latched(true);
+	master_mix_set_gain(0.8f);
+	master_mix_save_settings();
+	struct obs_data *saved = obs_stub_saved_data(kProfileDir);
+	CHECK(saved != NULL);
+	if (saved) {
+		CHECK_NEAR(obs_data_get_double(saved, "gain"), 0.8, 1e-5);
+		CHECK(!obs_data_get_bool(saved, "privacy_latched"));
+		CHECK(!obs_data_get_bool(saved, "cough_held"));
+	}
+	teardown();
+}
+
+static void test_dip_settings_roundtrip_and_not_restored_active(void)
+{
+	setup();
+	master_mix_set_dip_level(-40.0f, false);
+	master_mix_set_dip_fade_ms(120.0f);
+	master_mix_set_privacy_latched(true);
+	master_mix_set_cough_held(true);
+	master_mix_save_settings();
+
+	master_mix_shutdown();
+	master_mix_free_settings();
+	CHECK(master_mix_init());
+	/* A session that ended dipped starts undipped. */
+	CHECK(!master_mix_get_privacy_latched());
+	CHECK(!master_mix_get_cough_held());
+
+	master_mix_load_settings();
+	CHECK(!master_mix_get_privacy_latched());
+	CHECK(!master_mix_get_cough_held());
+	float dip_db = 0.0f;
+	bool dip_full = true;
+	master_mix_get_dip_level(&dip_db, &dip_full);
+	CHECK_NEAR(dip_db, -40.0, 1e-5);
+	CHECK(!dip_full);
+	CHECK_NEAR(master_mix_get_dip_fade_ms(), 120.0, 1e-5);
+
+	uint64_t ts = 6200000000ULL;
+	struct master_mix_levels lv;
+	ts = feed_cycle(0.5f, ts);
+	master_mix_get_levels(&lv);
+	CHECK(!lv.dip_down);
+	CHECK_NEAR(lv.peak, 0.5, 1e-5);
+
+	/* Bad or out-of-range profile values are clamped. */
+	obs_data_t *bad = obs_data_create();
+	obs_data_set_double(bad, "dip_level_db", 99.0);
+	obs_data_set_double(bad, "dip_fade_ms", 9999.0);
+	CHECK(obs_data_save_json_safe(bad,
+				      "/stub-profile/master-audio-mix.json",
+				      "tmp", "bak"));
+	obs_data_release(bad);
+	master_mix_load_settings();
+	master_mix_get_dip_level(&dip_db, &dip_full);
+	/* A positive level clamps to 0 dB, a too-long fade to 500 ms. */
+	CHECK_NEAR(dip_db, MASTER_MIX_DIP_MAX_DB, 1e-5);
+	CHECK_NEAR(master_mix_get_dip_fade_ms(),
+		   MASTER_MIX_DIP_MAX_FADE_MS, 1e-5);
+
+	/* Presets do not store the dip state in either direction. */
+	master_mix_set_dip_level(-20.0f, true);
+	master_mix_set_dip_fade_ms(80.0f);
+	master_mix_set_privacy_latched(true);
+	CHECK(master_mix_save_preset("Dip"));
+	master_mix_set_privacy_latched(false);
+	CHECK(master_mix_apply_preset(0));
+	CHECK(!master_mix_get_privacy_latched());
+	master_mix_set_privacy_latched(true);
+	CHECK(master_mix_apply_preset(0));
+	CHECK(master_mix_get_privacy_latched());
+	teardown();
+}
+
 static void test_clipping_indicator_follows_bus_output(void)
 {
 	setup();
@@ -1352,6 +1576,9 @@ int main(void)
 	test_eq_affects_master_bus();
 	test_clipping_indicator_follows_bus_output();
 	test_gain_ramps_are_click_free();
+	test_cough_dip_ramps_and_release_returns_exactly();
+	test_privacy_dip_latch_hotkeys_and_limiter();
+	test_dip_settings_roundtrip_and_not_restored_active();
 	test_recorder_records_master_bus();
 	test_recorder_missing_folder_keeps_audio_running();
 	test_recorder_shutdown_finalizes_file();

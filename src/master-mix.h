@@ -80,6 +80,13 @@ struct master_mix_levels {
 	/** Peak level of each of the 6 output track mixes (post track
 	 *  fader/mute, so a muted track reads zero). */
 	float track_peaks[MASTER_MIX_MAX_TRACKS];
+
+	/** Cough / privacy dip state: true while the dip is requested (held or
+	 *  latched), true when the latch (privacy mute) is the active mode, and
+	 *  the gain the dip stage applies right now (1 = not dipped). */
+	bool dip_down;
+	bool dip_privacy;
+	float dip_gain;
 };
 
 /** One configured per-track monitor output (extra device, own level). */
@@ -323,9 +330,32 @@ bool master_mix_apply_preset(size_t index);
 unsigned master_mix_get_revision(void);
 
 /** Hotkey actions (thread-safe, called from OBS' hotkey callbacks): toggle
- *  master mute, and apply the next/previous preset (@p direction +1/-1). */
+ *  master mute, hold/release the cough dip (@p held), toggle the latching
+ *  privacy mute, and apply the next/previous preset (@p direction +1/-1). */
 void master_mix_hotkey_toggle_mute(void);
+void master_mix_hotkey_set_cough(bool held);
+void master_mix_hotkey_toggle_privacy(void);
 void master_mix_hotkey_step_preset(int direction);
+
+/** Cough / privacy dip: a separate gain stage after the master fader and
+ *  before the equalizer, compressor and limiter, faded over a configurable
+ *  time (default 80 ms, 20-500 ms). Cough is held: the bus dips while the
+ *  button or hotkey is held and returns to the exact previous stage gain on
+ *  release, also during a fade. Privacy is latching and stays down until
+ *  toggled again. The master fader value, effect parameters, presets and the
+ *  saved settings are not changed; the active state is never persisted, so a
+ *  session that ends dipped starts undipped. The master meter, limiter and
+ *  playback paths see the dipped bus; OBS' stream/record mix is unaffected
+ *  unless *Trim All Sources* is on. Dip level: -60..0 dB (default -20) or
+ *  full mute. */
+void master_mix_set_dip_level(float db, bool full_mute);
+void master_mix_get_dip_level(float *db, bool *full_mute);
+void master_mix_set_dip_fade_ms(float fade_ms);
+float master_mix_get_dip_fade_ms(void);
+void master_mix_set_cough_held(bool held);
+bool master_mix_get_cough_held(void);
+void master_mix_set_privacy_latched(bool latched);
+bool master_mix_get_privacy_latched(void);
 
 /** Monitor volume, 0.0 .. 1.0 (100 %). Scales only the two playback paths -
  *  the direct device output and OBS audio monitoring - and sits behind the
@@ -471,7 +501,8 @@ bool master_mix_get_status(struct master_mix_status *out);
 /**
  * Persists the master fader (gain), monitor volume, mute, limiter (with its
  * parameters), compressor, equalizer (enabled and the five bands), ducking,
- * track faders/mute, meter mode, presets,
+ * track faders/mute, meter mode, the dip level/fade settings (never the active
+ * dip), presets,
  * monitor outputs, monitoring, output device, recorder folder/format and the
  * "Trim All Sources" journal (the pre-trim volume of every trimmed source) to the current OBS
  * profile as a JSON file ("<profile-path>/master-audio-mix.json"). Call from
@@ -483,7 +514,7 @@ void master_mix_save_settings(void);
  * Restores the controls saved by master_mix_save_settings() (gain, monitor
  * volume, mute, limiter, compressor, equalizer, ducking, track faders/mute,
  * meter mode,
- * presets, monitor outputs, monitoring, output device and recorder folder/format) from the current
+ * dip level/fade settings (a running dip ends), presets, monitor outputs, monitoring, output device and recorder folder/format) from the current
  * OBS profile. Missing values keep their defaults (gain 1.0, monitor volume
  * 1.0, unmuted, limiter off, monitoring off, no device). On the first call of a session it also
  * repairs source volumes that a previous session left trimmed and resumes

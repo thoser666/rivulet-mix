@@ -163,6 +163,13 @@ if(MASTER_MIX_BUILD_TESTS)
     tests/test_master_mix_duck.c
   )
 
+  # Cough / privacy dip stage: smooth fade, hold/latch state machine.
+  master_mix_add_test(master-mix-dip-tests
+    src/master-mix-dip.c
+    src/master-mix-dsp.c
+    tests/test_master_mix_dip.c
+  )
+
   # Parametric master-bus EQ (five fixed bands, stereo-linked biquads).
   master_mix_add_test(master-mix-eq-tests
     src/master-mix-eq.c
@@ -219,6 +226,7 @@ if(MASTER_MIX_BUILD_TESTS)
     src/master-mix-loudness.c
     src/master-mix-compress.c
     src/master-mix-duck.c
+    src/master-mix-dip.c
     src/master-mix-eq.c
     src/master-mix-preset.c
     src/master-mix-track.c
@@ -310,6 +318,8 @@ add_library(master-audio-mix MODULE
   src/master-mix-compress.c
   src/master-mix-duck.h
   src/master-mix-duck.c
+  src/master-mix-dip.h
+  src/master-mix-dip.c
   src/master-mix-eq.h
   src/master-mix-eq.c
   src/master-mix-preset.h

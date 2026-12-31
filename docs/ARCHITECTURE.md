@@ -33,6 +33,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | `src/master-mix-compress.c` | stereo-linked feed-forward master compressor (threshold, ratio, attack, release) |
 | `src/master-mix-eq.c` | stereo-linked five-band parametric EQ (low shelf, three bells, high shelf) before the compressor: RBJ biquads, per-band bypass; flat or disabled bands are skipped so 0 dB is bit-transparent; no OBS types |
 | `src/master-mix-duck.c` | auto-ducking envelope: trigger track peak lowers the target track |
+| `src/master-mix-dip.c` | cough/privacy dip stage: held and latching modes, configurable level/full mute and a smooth fade on a separate master-bus gain stage; no OBS types |
 | `src/master-mix-loudness.c` | RMS, K-weighted momentary/short-term LUFS and 4x inter-sample peak estimate, streaming warning flags |
 | `src/master-mix-preset.c` | mixer state defaults, sanitizing and the preset store behind the dock and hotkeys |
 | `src/master-mix-ring.c` | bus recorder ring buffer between the audio thread (single producer) and the writer thread (single consumer); lock-free atomics, drops and counts frames when full |
@@ -57,6 +58,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   -> auto-ducking (trigger track -> target track)
   -> sum                                -> pre-fader peak (reference)
   -> master gain / mute (10 ms ramp)
+  -> cough / privacy dip (separate stage, 20-500 ms ramp, before effects)
   -> equalizer (optional, before the compressor)
   -> compressor (optional, before the limiter)
   -> limiter (optional, adjustable threshold/release, default -1 dBFS)
