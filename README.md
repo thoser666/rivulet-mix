@@ -21,6 +21,10 @@ This plugin implements it as a plugin-side **Master Audio Mix**:
   on a dedicated output device,
 - fully internationalized (i18n) UI via the standard OBS locale system.
 
+<p align="center">
+  <img src="docs/dock.png" width="460" alt="Master Audio Mix dock in OBS Studio: master meter, master volume, six track meters with faders, limiter, compressor and auto-duck controls">
+</p>
+
 > **Note on scope:** OBS provides no post-mix gain API, so the plugin cannot
 > insert a gain stage into OBS' built-in stream/recording encoder path. The
 > fader controls the level of the *plugin's* master bus (what you monitor /
