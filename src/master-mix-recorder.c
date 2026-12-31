@@ -21,6 +21,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,7 +52,16 @@ struct master_mix_recorder {
 	volatile long long failed_code;
 	struct master_mix_ring ring;
 	struct master_mix_wav wav;
+	char dir[MASTER_MIX_RECORDER_PATH_MAX];
+	time_t start_time;
+	unsigned suffix;
+	uint64_t data_limit;
 	char path[MASTER_MIX_RECORDER_PATH_MAX];
+#if defined(_WIN32)
+	CRITICAL_SECTION path_mutex;
+#else
+	pthread_mutex_t path_mutex;
+#endif
 #if defined(_WIN32)
 	HANDLE thread;
 #else
@@ -78,6 +88,42 @@ static void recorder_store(volatile long long *value, long long next)
 	_InterlockedExchange64((volatile __int64 *)value, (__int64)next);
 #else
 	__atomic_store_n(value, next, __ATOMIC_RELEASE);
+#endif
+}
+
+static void recorder_path_lock(struct master_mix_recorder *recorder)
+{
+#if defined(_WIN32)
+	EnterCriticalSection(&recorder->path_mutex);
+#else
+	pthread_mutex_lock(&recorder->path_mutex);
+#endif
+}
+
+static void recorder_path_unlock(struct master_mix_recorder *recorder)
+{
+#if defined(_WIN32)
+	LeaveCriticalSection(&recorder->path_mutex);
+#else
+	pthread_mutex_unlock(&recorder->path_mutex);
+#endif
+}
+
+static void recorder_path_lock_init(struct master_mix_recorder *recorder)
+{
+#if defined(_WIN32)
+	InitializeCriticalSection(&recorder->path_mutex);
+#else
+	pthread_mutex_init(&recorder->path_mutex, NULL);
+#endif
+}
+
+static void recorder_path_lock_destroy(struct master_mix_recorder *recorder)
+{
+#if defined(_WIN32)
+	DeleteCriticalSection(&recorder->path_mutex);
+#else
+	pthread_mutex_destroy(&recorder->path_mutex);
 #endif
 }
 
@@ -201,6 +247,65 @@ static long long recorder_wav_error(const struct master_mix_recorder *recorder)
 		       : MASTER_MIX_RECORDER_ERROR_WRITE_FAILED;
 }
 
+/* Closes the current file at the size limit and opens the next numbered one.
+ * The writer thread calls this with the WAV struct in its limit-reached state:
+ * finalize() writes the header for the frames received so far and closes the
+ * old file. Returns false if no new file could be created; callers then report
+ * the size-limit stop. */
+static bool recorder_split(struct master_mix_recorder *recorder)
+{
+	const uint32_t sample_rate = recorder->wav.sample_rate;
+	const unsigned channels = recorder->wav.channels;
+	const enum master_mix_wav_format format = recorder->wav.format;
+	(void)master_mix_wav_finalize(&recorder->wav);
+
+	unsigned suffix = recorder->suffix;
+	for (unsigned attempt = 0; attempt < RECORDER_PATH_ATTEMPTS; attempt++) {
+		if (suffix == UINT_MAX)
+			return false;
+		suffix++;
+		char next_path[MASTER_MIX_RECORDER_PATH_MAX];
+		if (!master_mix_recorder_build_path(
+			    recorder->dir, recorder->start_time, suffix,
+			    next_path, sizeof(next_path)))
+			return false;
+		const enum master_mix_wav_open_result result =
+			master_mix_wav_open(&recorder->wav, next_path,
+					    sample_rate, channels, format);
+		if (result == MASTER_MIX_WAV_OPEN_OK) {
+			recorder->wav.max_data_bytes = recorder->data_limit;
+			recorder_path_lock(recorder);
+			memcpy(recorder->path, next_path,
+			       sizeof(recorder->path));
+			recorder->suffix = suffix;
+			recorder_path_unlock(recorder);
+			return true;
+		}
+		if (result != MASTER_MIX_WAV_OPEN_EXISTS)
+			return false;
+	}
+	return false;
+}
+
+/* Writes one drained chunk. At the WAV size limit the recorder splits to a
+ * new file and writes the same frames there, so no frame is lost or duplicated
+ * at the boundary between two files. */
+static bool recorder_write_chunk(struct master_mix_recorder *recorder,
+				 const float *frames, size_t count)
+{
+	if (master_mix_wav_write(&recorder->wav, frames, count))
+		return true;
+	if (!recorder->wav.limit_reached)
+		return false;
+	if (!recorder_split(recorder)) {
+		/* Keep the size-limit error even after the failed open reset the
+		 * WAV struct: the current file is valid and stopped at the limit. */
+		recorder->wav.limit_reached = true;
+		return false;
+	}
+	return master_mix_wav_write(&recorder->wav, frames, count);
+}
+
 static void recorder_writer_main(struct master_mix_recorder *recorder)
 {
 	float scratch[RECORDER_CHUNK_FRAMES * MASTER_MIX_WAV_MAX_CHANNELS];
@@ -212,8 +317,7 @@ static void recorder_writer_main(struct master_mix_recorder *recorder)
 		const size_t got = master_mix_ring_read(
 			&recorder->ring, scratch, RECORDER_CHUNK_FRAMES);
 		if (got > 0) {
-			if (!master_mix_wav_write(&recorder->wav, scratch,
-						  got)) {
+			if (!recorder_write_chunk(recorder, scratch, got)) {
 				recorder_store(&recorder->failed_code,
 					       recorder_wav_error(recorder));
 				break;
@@ -247,8 +351,7 @@ static void recorder_writer_main(struct master_mix_recorder *recorder)
 				&recorder->ring, scratch, RECORDER_CHUNK_FRAMES);
 			if (got == 0)
 				break;
-			if (!master_mix_wav_write(&recorder->wav, scratch,
-						  got)) {
+			if (!recorder_write_chunk(recorder, scratch, got)) {
 				recorder_store(&recorder->failed_code,
 					       recorder_wav_error(recorder));
 				break;
@@ -338,10 +441,14 @@ struct master_mix_recorder *master_mix_recorder_start(
 	/* The WAV writer creates the file exclusively, so two recorders (or a
 	 * file created in the same second) can never truncate each other: on a
 	 * collision the next numeric suffix is tried. */
+	const time_t start_time = time(NULL);
+	snprintf(recorder->dir, sizeof(recorder->dir), "%s", dir);
+	recorder->start_time = start_time;
 	bool path_ok = false;
+	unsigned chosen_suffix = 0;
 	for (unsigned suffix = 0; suffix < RECORDER_PATH_ATTEMPTS; suffix++) {
 		if (!master_mix_recorder_build_path(
-			    dir, time(NULL), suffix, recorder->path,
+			    dir, start_time, suffix, recorder->path,
 			    sizeof(recorder->path)))
 			break;
 		const enum master_mix_wav_open_result result =
@@ -349,6 +456,7 @@ struct master_mix_recorder *master_mix_recorder_start(
 					    sample_rate, channels, format);
 		if (result == MASTER_MIX_WAV_OPEN_OK) {
 			path_ok = true;
+			chosen_suffix = suffix;
 			break;
 		}
 		if (result != MASTER_MIX_WAV_OPEN_EXISTS)
@@ -367,12 +475,16 @@ struct master_mix_recorder *master_mix_recorder_start(
 		return NULL;
 	}
 
+	recorder->suffix = chosen_suffix;
+	recorder->wav.max_data_bytes = recorder->data_limit;
+	recorder_path_lock_init(recorder);
 	if (!recorder_thread_start(recorder)) {
 		if (out_error)
 			*out_error = MASTER_MIX_RECORDER_ERROR_OPEN_FAILED;
 		if (out_path && out_path_size > 0)
 			snprintf(out_path, out_path_size, "%s",
 				 recorder->path);
+		recorder_path_lock_destroy(recorder);
 		(void)master_mix_wav_finalize(&recorder->wav);
 		recorder_remove_file(recorder->path);
 		master_mix_ring_free(&recorder->ring);
@@ -420,8 +532,34 @@ void master_mix_recorder_destroy(struct master_mix_recorder *recorder)
 	if (!recorder)
 		return;
 	master_mix_recorder_stop(recorder);
+	recorder_path_lock_destroy(recorder);
 	master_mix_ring_free(&recorder->ring);
 	free(recorder);
+}
+
+void master_mix_recorder_copy_path(struct master_mix_recorder *recorder,
+				   char *out, size_t out_size)
+{
+	if (!out || out_size == 0)
+		return;
+	out[0] = '\0';
+	if (!recorder)
+		return;
+	recorder_path_lock(recorder);
+	const size_t length = strlen(recorder->path);
+	const size_t copy = length < out_size ? length : out_size - 1;
+	memcpy(out, recorder->path, copy);
+	out[copy] = '\0';
+	recorder_path_unlock(recorder);
+}
+
+void master_mix_recorder_set_data_limit(struct master_mix_recorder *recorder,
+					uint64_t max_data_bytes)
+{
+	if (!recorder || max_data_bytes == 0)
+		return;
+	recorder->data_limit = max_data_bytes;
+	recorder->wav.max_data_bytes = max_data_bytes;
 }
 
 bool master_mix_recorder_failed(const struct master_mix_recorder *recorder,

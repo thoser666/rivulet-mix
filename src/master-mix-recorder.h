@@ -96,7 +96,26 @@ void master_mix_recorder_destroy(struct master_mix_recorder *recorder);
 bool master_mix_recorder_failed(const struct master_mix_recorder *recorder,
 				enum master_mix_recorder_error *out_error);
 
-/** Active (or last) file path; empty string for NULL. */
+/**
+ * Copies the current active file path into @p out (thread-safe; call from
+ * the UI thread while the writer may split to a new file).
+ */
+void master_mix_recorder_copy_path(struct master_mix_recorder *recorder,
+				   char *out, size_t out_size);
+
+/**
+ * Test hook: lowers the per-file sample data limit so tests can exercise
+ * the automatic split without writing 4 GB. Call before the first push.
+ * Zero is ignored (keep the default RIFF limit).
+ */
+void master_mix_recorder_set_data_limit(struct master_mix_recorder *recorder,
+					uint64_t max_data_bytes);
+
+/**
+ * Active (or last) file path; empty string for NULL. Call only after
+ * master_mix_recorder_stop(); the writer thread updates the path when it
+ * splits, so live readers use master_mix_recorder_copy_path().
+ */
 const char *master_mix_recorder_path(const struct master_mix_recorder *recorder);
 
 /** Frames written to the file; read after master_mix_recorder_stop(). */

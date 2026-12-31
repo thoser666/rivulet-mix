@@ -347,6 +347,109 @@ static void test_ring_wraparound(void)
 	remove(path);
 }
 
+static void test_auto_split(void)
+{
+	enum master_mix_recorder_error error = MASTER_MIX_RECORDER_ERROR_NONE;
+	char path[MASTER_MIX_RECORDER_PATH_MAX];
+	struct master_mix_recorder *recorder = master_mix_recorder_start(
+		".", 48000, 2, MASTER_MIX_WAV_FLOAT32, &error, path,
+		sizeof(path));
+	CHECK(recorder != NULL);
+	if (!recorder)
+		return;
+
+	/* One writer chunk is 1024 frames (8192 bytes). A 9000-byte limit
+	 * lets one chunk fit per file, so every following chunk has to split
+	 * into the next numbered file. */
+	const uint64_t limit = 9000;
+	master_mix_recorder_set_data_limit(recorder, limit);
+
+	static char files[8][MASTER_MIX_RECORDER_PATH_MAX];
+	int file_count = 0;
+	master_mix_recorder_copy_path(recorder, files[0], sizeof(files[0]));
+	CHECK(strcmp(files[0], path) == 0);
+	if (files[0][0] != '\0')
+		file_count = 1;
+
+	const size_t block = 1024;
+	const size_t blocks = 5;
+	float left[1024];
+	float right[1024];
+	for (size_t b = 0; b < blocks; b++) {
+		for (size_t i = 0; i < block; i++) {
+			const float value = (float)(b * block + i);
+			left[i] = value;
+			right[i] = -value;
+		}
+		const float *planes[2] = {left, right};
+		master_mix_recorder_push(recorder, planes, block);
+
+		/**
+		 * After the first chunk every chunk forces a split; wait until
+		 * the writer published the new path so no file is missed.
+		 */
+		if (b == 0)
+			continue;
+		char current[MASTER_MIX_RECORDER_PATH_MAX];
+		bool changed = false;
+		for (int wait = 0; wait < 1000 && !changed; wait++) {
+			master_mix_recorder_copy_path(recorder, current,
+						       sizeof(current));
+			changed = file_count > 0 &&
+				  strcmp(current, files[file_count - 1]) !=
+					  0;
+			if (!changed)
+				test_sleep_ms(5);
+		}
+		CHECK(changed);
+		if (changed && file_count < 8) {
+			snprintf(files[file_count], sizeof(files[file_count]),
+				 "%s", current);
+			file_count++;
+		}
+	}
+
+	master_mix_recorder_stop(recorder);
+	CHECK(!master_mix_recorder_failed(recorder, &error));
+	CHECK(master_mix_recorder_dropped_frames(recorder) == 0);
+	CHECK(master_mix_recorder_frames(recorder) == block);
+	CHECK(file_count == (int)blocks);
+	master_mix_recorder_destroy(recorder);
+
+	/* Every file is a valid WAV with one chunk. Reading the files in order
+	 * must give one uninterrupted sequence of frames across all files. */
+	size_t global_frame = 0;
+	for (int f = 0; f < file_count; f++) {
+		size_t length = 0;
+		unsigned char *data = read_file(files[f], &length);
+		CHECK(data != NULL);
+		if (data) {
+			CHECK(length == 56 + block * 2u * 4u);
+			if (length == 56 + block * 2u * 4u) {
+				CHECK(memcmp(data, "RIFF", 4) == 0);
+				CHECK(memcmp(data + 8, "WAVE", 4) == 0);
+				CHECK(rd_u32(data + 44) == block);
+				CHECK(rd_u32(data + 52) == block * 2u * 4u);
+				size_t mismatches = 0;
+				for (size_t i = 0; i < block; i++) {
+					const float expected =
+						(float)global_frame;
+					const float l = rd_f32(data + 56 + i * 8);
+					const float r =
+						rd_f32(data + 56 + i * 8 + 4);
+					if (l != expected || r != -expected)
+						mismatches++;
+					global_frame++;
+				}
+				CHECK(mismatches == 0);
+			}
+			free(data);
+		}
+		remove(files[f]);
+	}
+	CHECK(global_frame == blocks * block);
+}
+
 static void test_exclusive_file_names(void)
 {
 	/* Pre-create every name the recorder could pick in the next seconds
@@ -481,6 +584,7 @@ int main(void)
 	test_partial_blocks();
 	test_multiple_blocks();
 	test_ring_wraparound();
+	test_auto_split();
 	test_exclusive_file_names();
 #ifndef _WIN32
 	test_writer_thread_write_failure();
