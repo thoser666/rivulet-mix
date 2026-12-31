@@ -163,6 +163,13 @@ if(MASTER_MIX_BUILD_TESTS)
     tests/test_master_mix_duck.c
   )
 
+  # Encoder (stream) mix guard: track selection masks, OBS routing parser
+  # and the unclamped sum of the selected track mixes.
+  master_mix_add_test(master-mix-stream-tests
+    src/master-mix-stream.c
+    tests/test_master_mix_stream.c
+  )
+
   # Parametric master-bus EQ (five fixed bands, stereo-linked biquads).
   master_mix_add_test(master-mix-eq-tests
     src/master-mix-eq.c
@@ -221,6 +228,7 @@ if(MASTER_MIX_BUILD_TESTS)
     src/master-mix-duck.c
     src/master-mix-eq.c
     src/master-mix-preset.c
+    src/master-mix-stream.c
     src/master-mix-track.c
     src/master-mix-ring.c
     src/master-mix-wav.c
@@ -310,6 +318,8 @@ add_library(master-audio-mix MODULE
   src/master-mix-compress.c
   src/master-mix-duck.h
   src/master-mix-duck.c
+  src/master-mix-stream.h
+  src/master-mix-stream.c
   src/master-mix-eq.h
   src/master-mix-eq.c
   src/master-mix-preset.h

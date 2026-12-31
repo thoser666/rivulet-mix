@@ -208,6 +208,7 @@ private:
 	void refreshDeviceList();
 	void refreshTrackLabels();
 	void refreshMonitorLoopWarning();
+	void refreshStreamRoutingControls();
 	void updateRecorderControls();
 	void scheduleSave();
 	void rebuildPresetCombo();
@@ -250,6 +251,11 @@ private:
 	QComboBox *m_meterModeCombo = nullptr;
 	QLabel *m_meterValueLabel = nullptr;
 	QLabel *m_loudnessWarning = nullptr;
+	QLabel *m_streamMixLabel = nullptr;
+	QLabel *m_streamMixWarning = nullptr;
+	QLabel *m_streamMixSource = nullptr;
+	QCheckBox *m_streamAutoCheck = nullptr;
+	QCheckBox *m_streamTrackChecks[MASTER_MIX_MAX_TRACKS] = {};
 	QComboBox *m_presetCombo = nullptr;
 	QPushButton *m_presetSaveButton = nullptr;
 	QPushButton *m_presetDeleteButton = nullptr;
@@ -881,6 +887,46 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		"color: #f0a020; font-weight: bold; font-size: 10px;");
 	m_loudnessWarning->setVisible(false);
 
+	/* Stream mix guard: a separate, clearly named readout of what the
+	 * stream encoder receives, with its own meter warning. It sits apart
+	 * from the master meter and never moves with the master fader. */
+	auto *streamRow = new QHBoxLayout;
+	streamRow->setSpacing(4);
+	m_streamMixLabel = new QLabel(this);
+	m_streamMixLabel->setAccessibleName(
+		obs_module_text("MasterAudioMix.StreamMixTitle"));
+	m_streamMixLabel->setToolTip(
+		obs_module_text("MasterAudioMix.StreamMixTip"));
+	m_streamMixLabel->setStyleSheet("font-size: 10px;");
+	streamRow->addWidget(m_streamMixLabel);
+	streamRow->addStretch(1);
+	m_streamMixSource = new QLabel(this);
+	m_streamMixSource->setWordWrap(true);
+	m_streamMixSource->setStyleSheet("color: #9a9a9a; font-size: 9px;");
+	streamRow->addWidget(m_streamMixSource);
+	auto *streamRoutingRow = new QHBoxLayout;
+	streamRoutingRow->setSpacing(4);
+	m_streamAutoCheck = new QCheckBox(
+		obs_module_text("MasterAudioMix.StreamMixAuto"), this);
+	m_streamAutoCheck->setToolTip(
+		obs_module_text("MasterAudioMix.StreamMixTip"));
+	streamRoutingRow->addWidget(m_streamAutoCheck);
+	const QString streamTrackTip =
+		QString::fromUtf8(obs_module_text(
+			"MasterAudioMix.StreamMixTrackTip"));
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		m_streamTrackChecks[i] =
+			new QCheckBox(QString::number(i + 1), this);
+		m_streamTrackChecks[i]->setToolTip(streamTrackTip.arg(i + 1));
+		streamRoutingRow->addWidget(m_streamTrackChecks[i]);
+	}
+	streamRoutingRow->addStretch(1);
+	m_streamMixWarning = new QLabel(this);
+	m_streamMixWarning->setWordWrap(true);
+	m_streamMixWarning->setStyleSheet(
+		"color: #f0a020; font-weight: bold; font-size: 10px;");
+	m_streamMixWarning->setVisible(false);
+
 	/* Limiter row with its two parameters. */
 	auto *limiterRow = new QHBoxLayout;
 	limiterRow->setSpacing(4);
@@ -989,6 +1035,9 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	root->addLayout(topRow, 1);
 	root->addLayout(meterRow);
 	root->addWidget(m_loudnessWarning);
+	root->addLayout(streamRow);
+	root->addWidget(m_streamMixWarning);
+	root->addLayout(streamRoutingRow);
 	root->addLayout(deviceRow);
 	root->addLayout(limiterRow);
 	root->addLayout(compressorRow);
@@ -1154,6 +1203,26 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			master_mix_set_meter_mode(index);
 			scheduleSave();
 		});
+
+	connect(m_streamAutoCheck, &QCheckBox::toggled, this,
+		[this](bool checked) {
+			master_mix_set_stream_auto(checked);
+			refreshStreamRoutingControls();
+			scheduleSave();
+		});
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		connect(m_streamTrackChecks[i], &QCheckBox::toggled, this,
+			[this](bool) {
+				unsigned mask = 0;
+				for (int t = 0; t < MASTER_MIX_MAX_TRACKS; t++) {
+					if (m_streamTrackChecks[t]->isChecked())
+						mask |= 1u << t;
+				}
+				master_mix_set_stream_tracks(mask);
+				refreshStreamRoutingControls();
+				scheduleSave();
+			});
+	}
 
 	connect(m_presetCombo,
 		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
@@ -1368,6 +1437,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 
 	rebuildPresetCombo();
 	rebuildSendRows();
+	refreshStreamRoutingControls();
 	m_revision = master_mix_get_revision();
 
 	/* Initial track names from OBS' profile (falls back to "Track N"). */
@@ -1528,6 +1598,47 @@ void MasterMixDock::refresh()
 		m_loudnessWarning->setVisible(true);
 	} else {
 		m_loudnessWarning->setVisible(false);
+	}
+
+	/* Stream mix (encoder) readout: always shows peak and short-term LUFS,
+	 * separate from the master meter, with the same warning thresholds. */
+	{
+		const bool stream_measured =
+			levels.stream_short_lufs > -100.0f;
+		QString stream_text;
+		if (stream_measured) {
+			stream_text = QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.StreamMixReadout"))
+					     .arg(dbOf(levels.stream_peak), 0, 'f', 1)
+					     .arg(levels.stream_short_lufs, 0, 'f',
+						  1);
+		} else {
+			stream_text = QString::fromUtf8(obs_module_text(
+				"MasterAudioMix.StreamMixReadoutSilent"))
+					     .arg(dbOf(levels.stream_peak), 0, 'f', 1);
+		}
+		if (stream_text != m_streamMixLabel->text())
+			m_streamMixLabel->setText(stream_text);
+		const unsigned stream_warn = master_mix_loudness_warning(
+			levels.stream_short_lufs, levels.stream_true_peak);
+		if (levels.stream_clipping) {
+			m_streamMixWarning->setText(
+				QString::fromUtf8(obs_module_text(
+					"MasterAudioMix.StreamMixClip"))
+					.arg(dbOf(levels.stream_peak), 0, 'f', 1));
+			m_streamMixWarning->setVisible(true);
+		} else if (stream_warn) {
+			m_streamMixWarning->setText(
+				QString::fromUtf8(obs_module_text(
+					"MasterAudioMix.StreamMixWarning"))
+					.arg(levels.stream_short_lufs, 0, 'f', 1)
+					.arg(master_mix_loudness_linear_to_db(
+						     levels.stream_true_peak),
+					     0, 'f', 1));
+			m_streamMixWarning->setVisible(true);
+		} else {
+			m_streamMixWarning->setVisible(false);
+		}
 	}
 
 	if (levels.clipping)
@@ -1918,7 +2029,53 @@ void MasterMixDock::refreshControls()
 	 * warning follows the monitoring and output settings right away. */
 	master_mix_refresh_monitor_loop();
 	refreshMonitorLoopWarning();
+	refreshStreamRoutingControls();
 	updateRecorderControls();
+}
+
+/* Syncs the stream mix routing controls (auto reading and the six track
+ * boxes) and the source hint with the core. Signal-blocked: a routing change
+ * coming from OBS' settings must not queue a save. */
+void MasterMixDock::refreshStreamRoutingControls()
+{
+	const bool auto_read = master_mix_get_stream_auto();
+	const unsigned mask = master_mix_get_stream_tracks();
+	{
+		const QSignalBlocker blockAuto(m_streamAutoCheck);
+		m_streamAutoCheck->setChecked(auto_read);
+		for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+			const QSignalBlocker block(m_streamTrackChecks[i]);
+			m_streamTrackChecks[i]->setEnabled(!auto_read);
+			m_streamTrackChecks[i]->setChecked(
+				(mask & (1u << i)) != 0);
+		}
+	}
+
+	QString source;
+	if (!auto_read)
+		source = QString::fromUtf8(obs_module_text(
+			"MasterAudioMix.StreamMixManual"));
+	else if (master_mix_stream_from_obs())
+		source = QString::fromUtf8(obs_module_text(
+			"MasterAudioMix.StreamMixFromObs"));
+	else
+		source = QString::fromUtf8(obs_module_text(
+			"MasterAudioMix.StreamMixFallback"));
+
+	if (master_mix_stream_record_differs()) {
+		QStringList recorded;
+		const unsigned record_mask = master_mix_get_record_tracks();
+		for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+			if (record_mask & (1u << i))
+				recorded.append(QString::number(i + 1));
+		}
+		source += QStringLiteral(" · ") +
+			  QString::fromUtf8(obs_module_text(
+				  "MasterAudioMix.StreamMixRecordDiffers"))
+				  .arg(recorded.join(QStringLiteral(", ")));
+	}
+	if (source != m_streamMixSource->text())
+		m_streamMixSource->setText(source);
 }
 
 /* Reflects the recorder state in the button and locks the folder/format
