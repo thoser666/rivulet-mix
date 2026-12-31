@@ -21,6 +21,8 @@
 
 #include <stddef.h>
 
+#include "master-mix-dsp.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -45,6 +47,18 @@ float master_mix_track_gain_clamp(float gain);
 void master_mix_track_apply(float *tracks[], size_t n_tracks,
 			    const float *gains, const unsigned char *muted,
 			    int channels, size_t frames, float *peaks_out);
+
+/**
+ * Same as master_mix_track_apply(), but every track's fader and mute go
+ * through a gain ramp (one entry in @p ramps per track). A mute fades to
+ * exact silence over MASTER_MIX_RAMP_MS, an unmute fades back to the stored
+ * fader gain, and a change during a running fade continues from the current
+ * gain. NULL ramps keeps the instant behaviour of master_mix_track_apply().
+ */
+void master_mix_track_apply_ramp(float *tracks[], size_t n_tracks,
+				 const float *gains, const unsigned char *muted,
+				 struct master_mix_ramp *ramps, int channels,
+				 size_t frames, float *peaks_out);
 
 #ifdef __cplusplus
 }

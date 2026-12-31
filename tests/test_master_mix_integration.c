@@ -872,17 +872,75 @@ static void test_settings_roundtrip_new_fields(void)
 /* Delivers one full audio cycle the way libobs does (all six mixes, same
  * timestamp) with @p level on track 0 and silence on the other tracks.
  * Returns the timestamp for the next cycle. */
-static uint64_t feed_cycle(float level, uint64_t timestamp)
+static uint64_t feed_cycle_n(float level, uint64_t timestamp, uint32_t frames)
 {
 	float blocks[MASTER_MIX_MAX_TRACKS][FEED_CHANNELS * FEED_FRAMES];
 	for (int m = 0; m < MASTER_MIX_MAX_TRACKS; m++) {
-		for (int i = 0; i < FEED_CHANNELS * FEED_FRAMES; i++)
+		for (uint32_t i = 0; i < FEED_CHANNELS * frames; i++)
 			blocks[m][i] = (m == 0) ? level : 0.0f;
 	}
 	for (size_t m = 0; m < MASTER_MIX_MAX_TRACKS; m++)
-		obs_stub_feed_mix_block(m, blocks[m], FEED_CHANNELS,
-					FEED_FRAMES, timestamp);
+		obs_stub_feed_mix_block(m, blocks[m], FEED_CHANNELS, frames,
+					timestamp);
 	return timestamp + 1000000;
+}
+
+static uint64_t feed_cycle(float level, uint64_t timestamp)
+{
+	return feed_cycle_n(level, timestamp, FEED_FRAMES);
+}
+
+static void test_gain_ramps_are_click_free(void)
+{
+	setup();
+	master_mix_set_gain(1.0f);
+	uint64_t ts = 5000000000ULL;
+	struct master_mix_levels lv;
+
+	/* 256-frame cycles (5.3 ms at 48 kHz): one block is shorter than the
+	 * 10 ms ramp, so a mute is heard fading over more than one block. */
+	ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.5, 1e-6);
+
+	master_mix_set_muted(true);
+	ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	/* One block after the mute: still audible, but already lower. */
+	CHECK(lv.peak > 0.0f);
+	CHECK(lv.peak < 0.5f);
+
+	/* The ramp finishes inside the next block (480 samples total); the
+	 * block after that is silent. */
+	ts = feed_cycle_n(0.5f, ts, 256);
+	ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK(lv.peak == 0.0f);
+	CHECK(lv.rms == 0.0f);
+
+	/* Unmute: fades back to the stored fader value instead of jumping. */
+	master_mix_set_muted(false);
+	ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK(lv.peak > 0.0f);
+	CHECK(lv.peak < 0.5f);
+	ts = feed_cycle_n(0.5f, ts, 256);
+	ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.5, 1e-6);
+
+	/* A restored profile is applied at its target on the first block,
+	 * with no fade-in at startup. */
+	master_mix_set_gain(0.4f);
+	master_mix_save_settings();
+	master_mix_set_gain(1.0f);
+	master_mix_load_settings();
+	CHECK_NEAR(master_mix_get_gain(), 0.4, 1e-5);
+	ts = feed_cycle_n(0.5f, ts, 256);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.2, 1e-5);
+
+	teardown();
 }
 
 static void test_clipping_indicator_follows_bus_output(void)
@@ -1293,6 +1351,7 @@ int main(void)
 	test_old_profile_without_eq_loads_flat();
 	test_eq_affects_master_bus();
 	test_clipping_indicator_follows_bus_output();
+	test_gain_ramps_are_click_free();
 	test_recorder_records_master_bus();
 	test_recorder_missing_folder_keeps_audio_running();
 	test_recorder_shutdown_finalizes_file();

@@ -55,6 +55,56 @@ float master_mix_dsp_monitor_gain_from_percent(int percent);
  *  buffer. */
 float master_mix_dsp_peak(const float *bus, int channels, size_t frames);
 
+/* Gain ramp (de-zippering)
+ *
+ * A per-stage gain moves from its current value to the new target in a short
+ * linear ramp instead of jumping in one sample. Used for the master fader and
+ * mute, the monitor volume and every track fader and mute. The ramp state is
+ * owned by the audio thread, like the limiter envelope.
+ */
+
+/** Ramp length in milliseconds for every gain change. */
+#define MASTER_MIX_RAMP_MS 10.0f
+
+/** Largest gain a ramp accepts (the master and track fader maximum). */
+#define MASTER_MIX_RAMP_GAIN_MAX 1.5f
+
+struct master_mix_ramp {
+	/** Gain currently applied to the bus. */
+	float current;
+	/** Gain the ramp is heading to. */
+	float target;
+	/** Gain change per sample while remaining > 0. */
+	float step;
+	/** Samples left in the current ramp; 0 means idle at target. */
+	unsigned remaining;
+	/** Length of one full ramp in samples, derived from the sample rate. */
+	unsigned ramp_samples;
+};
+
+/** Prepares a ramp that starts at @p initial (no fade-in on the first block).
+ *  A NaN or out-of-range initial value is sanitised like a target. */
+void master_mix_ramp_init(struct master_mix_ramp *ramp, unsigned sample_rate,
+			  float initial);
+
+/** Snaps the ramp to @p gain immediately (start of a block after a profile
+ *  load, so a restored state does not fade in). */
+void master_mix_ramp_reset(struct master_mix_ramp *ramp, float gain);
+
+/** Sets a new target. An unchanged target is ignored; a changed target
+ *  starts a full ramp from the current gain, so a move during a running ramp
+ *  continues without a jump. NaN and negative targets become 0, values above
+ *  MASTER_MIX_RAMP_GAIN_MAX are clamped. */
+void master_mix_ramp_set_target(struct master_mix_ramp *ramp, float target);
+
+/** Returns 1 while the ramp is still moving, 0 when it sits at its target. */
+int master_mix_ramp_active(const struct master_mix_ramp *ramp);
+
+/** Scales a planar bus in place by the ramped gain and returns its peak
+ *  magnitude. When the ramp is idle at unity the bus is left untouched. */
+float master_mix_ramp_apply(struct master_mix_ramp *ramp, float *bus,
+			    int channels, size_t frames);
+
 /** Sums n_mixes planar buffers into the planar bus, applies a linear gain,
  *  clamps the result to [-1, 1] and reports the pre-gain (the "real mix",
  *  unclamped) and post-gain peaks. This is the no-limiter path. */
