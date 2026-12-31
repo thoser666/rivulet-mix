@@ -212,6 +212,7 @@ private:
 	void scheduleSave();
 	void rebuildPresetCombo();
 	void rebuildSendRows();
+	void updateSoloUi();
 
 	MasterMeterWidget *m_masterMeter = nullptr;
 	MasterMeterWidget *m_trackMeters[MASTER_MIX_MAX_TRACKS] = {};
@@ -228,6 +229,10 @@ private:
 	QComboBox *m_deviceCombo = nullptr;
 	QSlider *m_trackFaders[MASTER_MIX_MAX_TRACKS] = {};
 	QPushButton *m_trackMuteButtons[MASTER_MIX_MAX_TRACKS] = {};
+	QPushButton *m_trackSoloButtons[MASTER_MIX_MAX_TRACKS] = {};
+	QComboBox *m_soloModeCombo = nullptr;
+	QPushButton *m_soloClearButton = nullptr;
+	QLabel *m_soloLabel = nullptr;
 	QCheckBox *m_limiterCheck = nullptr;
 	QDoubleSpinBox *m_limiterThreshold = nullptr;
 	QSpinBox *m_limiterRelease = nullptr;
@@ -842,8 +847,42 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		m_trackMuteButtons[i]->setToolTip(
 			obs_module_text("MasterAudioMix.TrackMuteTip"));
 		col->addWidget(m_trackMuteButtons[i], 0, Qt::AlignHCenter);
+		m_trackSoloButtons[i] = new QPushButton(
+			obs_module_text("MasterAudioMix.TrackSolo"), this);
+		m_trackSoloButtons[i]->setCheckable(true);
+		m_trackSoloButtons[i]->setFixedWidth(22);
+		m_trackSoloButtons[i]->setToolTip(
+			obs_module_text("MasterAudioMix.TrackSoloTip"));
+		m_trackSoloButtons[i]->setStyleSheet(
+			"QPushButton:checked { background-color: #f0a020; color: black; }");
+		col->addWidget(m_trackSoloButtons[i], 0, Qt::AlignHCenter);
 		tracksRow->addLayout(col, 1);
 	}
+
+	/* Solo mode row: in-place vs PFL, clear all, and the active indicator. */
+	auto *soloRow = new QHBoxLayout;
+	soloRow->setSpacing(4);
+	soloRow->addWidget(new QLabel(
+		obs_module_text("MasterAudioMix.SoloMode"), this));
+	m_soloModeCombo = new QComboBox(this);
+	m_soloModeCombo->setToolTip(
+		obs_module_text("MasterAudioMix.SoloModeTip"));
+	m_soloModeCombo->addItem(
+		obs_module_text("MasterAudioMix.SoloModeInPlace"),
+		MASTER_MIX_SOLO_IN_PLACE);
+	m_soloModeCombo->addItem(
+		obs_module_text("MasterAudioMix.SoloModePfl"),
+		MASTER_MIX_SOLO_PFL);
+	soloRow->addWidget(m_soloModeCombo);
+	m_soloClearButton = new QPushButton(
+		obs_module_text("MasterAudioMix.SoloClear"), this);
+	m_soloClearButton->setToolTip(
+		obs_module_text("MasterAudioMix.SoloClearTip"));
+	soloRow->addWidget(m_soloClearButton);
+	m_soloLabel = new QLabel(this);
+	m_soloLabel->setStyleSheet("color: #f0a020; font-weight: bold;");
+	m_soloLabel->setVisible(false);
+	soloRow->addWidget(m_soloLabel, 1);
 
 	/* Preset row. */
 	auto *presetRow = new QHBoxLayout;
@@ -987,6 +1026,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 	topRow->addLayout(masterCol);
 	topRow->addLayout(tracksRow, 1);
 	root->addLayout(topRow, 1);
+	root->addLayout(soloRow);
 	root->addLayout(meterRow);
 	root->addWidget(m_loudnessWarning);
 	root->addLayout(deviceRow);
@@ -1061,7 +1101,26 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 				master_mix_set_track_muted(i, checked);
 				scheduleSave();
 			});
+		connect(m_trackSoloButtons[i], &QPushButton::toggled, this,
+			[this, i](bool checked) {
+				master_mix_set_track_solo(i, checked);
+				scheduleSave();
+				updateSoloUi();
+			});
 	}
+	connect(m_soloModeCombo,
+		QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+		[this](int index) {
+			master_mix_set_solo_mode(
+				m_soloModeCombo->itemData(index).toInt());
+			scheduleSave();
+			updateSoloUi();
+		});
+	connect(m_soloClearButton, &QPushButton::clicked, this, [this]() {
+		master_mix_clear_track_solos();
+		scheduleSave();
+		updateSoloUi();
+	});
 	auto limiterParamsChanged = [this]() {
 		master_mix_set_limiter_params((float)m_limiterThreshold->value(),
 					      (float)m_limiterRelease->value());
@@ -1316,6 +1375,7 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 			m_trackMuteButtons[i]->setChecked(
 				master_mix_get_track_muted(i));
 		}
+		updateSoloUi();
 		m_compressorCheck->setChecked(master_mix_get_compressor());
 		float c_thresh = -12.0f, c_ratio = 4.0f, c_attack = 10.0f,
 		      c_release = 200.0f;
@@ -1801,6 +1861,41 @@ void MasterMixDock::refreshMonitorLoopWarning()
 	m_monitorLoopActions->setVisible(showDisable || showChange);
 }
 
+/* Shows the core's solo state: track buttons, mode combo, clear button and
+ * the active indicator. Signals stay blocked, so reading the state back
+ * never queues a save. */
+void MasterMixDock::updateSoloUi()
+{
+	const unsigned mask = master_mix_get_track_solo_mask();
+	const int mode = master_mix_get_solo_mode();
+	{
+		const QSignalBlocker blockMode(m_soloModeCombo);
+		const int index = m_soloModeCombo->findData(mode);
+		m_soloModeCombo->setCurrentIndex(index >= 0 ? index : 0);
+	}
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		const QSignalBlocker blockSolo(m_trackSoloButtons[i]);
+		m_trackSoloButtons[i]->setChecked((mask & (1u << i)) != 0);
+	}
+	m_soloClearButton->setEnabled(mask != 0);
+	if (mask == 0) {
+		m_soloLabel->setVisible(false);
+		return;
+	}
+	QStringList tracks;
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
+		if (mask & (1u << i))
+			tracks.append(QString::number(i + 1));
+	const char *modeKey = mode == MASTER_MIX_SOLO_PFL
+				      ? "MasterAudioMix.SoloModePfl"
+				      : "MasterAudioMix.SoloModeInPlace";
+	m_soloLabel->setText(
+		QString::fromUtf8(obs_module_text("MasterAudioMix.SoloActive"))
+			.arg(QString::fromUtf8(obs_module_text(modeKey)))
+			.arg(tracks.join(QStringLiteral(", "))));
+	m_soloLabel->setVisible(true);
+}
+
 /* Re-reads the controls from the core after a profile switch. The core
  * already holds the new values, so the widgets only have to catch up.
  * Signals stay blocked: the handlers would call the same setters with the
@@ -1848,6 +1943,7 @@ void MasterMixDock::refreshControls()
 		m_trackMuteButtons[i]->setChecked(
 			master_mix_get_track_muted(i));
 	}
+	updateSoloUi();
 	m_compressorCheck->setChecked(master_mix_get_compressor());
 	float c_thresh = -12.0f, c_ratio = 4.0f, c_attack = 10.0f,
 	      c_release = 200.0f;

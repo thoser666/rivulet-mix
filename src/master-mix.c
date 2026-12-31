@@ -135,6 +135,17 @@ struct master_mix {
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
 
+	/* Solo buttons (bit per track) and solo mode, protected by
+	 * ctrl_mutex. Solo mask is runtime-only and reset at startup and
+	 * profile load; the mode is saved per profile. */
+	unsigned solo_mask;
+	int solo_mode;
+
+	/* PFL listen buffers: pre-fader sum of soloed tracks and per-track
+	 * pre-fader copies for the monitor outputs. Audio thread only. */
+	float *pfl_bus;
+	float *pfl_buffers[MASTER_MIX_MAX_TRACKS];
+
 	/* Audio-thread gain ramps (de-zippering): master gain/mute, monitor
 	 * volume and the six track faders/mutes. */
 	struct master_mix_ramp master_ramp;
@@ -397,6 +408,8 @@ static void finalise_master(struct master_mix *mix)
 	float eq_band_q[MASTER_MIX_EQ_BANDS];
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
+	unsigned solo_mask;
+	bool solo_pfl;
 	bool ramp_snap;
 	struct master_mix_output *output;
 	struct master_mix_recorder *recorder;
@@ -430,6 +443,9 @@ static void finalise_master(struct master_mix *mix)
 		track_gain[i] = mix->track_gain[i];
 		track_muted[i] = mix->track_muted[i];
 	}
+	solo_mask = master_mix_track_solo_mask(mix->solo_mask,
+					       MASTER_MIX_MAX_TRACKS);
+	solo_pfl = mix->solo_mode == MASTER_MIX_SOLO_PFL;
 	ramp_snap = mix->ramp_snap;
 	mix->ramp_snap = false;
 	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
@@ -443,10 +459,50 @@ static void finalise_master(struct master_mix *mix)
 
 	/* Per-track faders and mute act on the captured copies, so the master
 	 * bus and the per-track monitor outputs follow them while OBS' own
-	 * stream/record mix stays untouched. */
+	 * stream/record mix stays untouched.
+	 *
+	 * Solo: in-place solo applies an effective mute mask to the plugin bus
+	 * (non-soloed tracks muted, soloed tracks ignore their stored mute,
+	 * which stays intact for un-solo). PFL leaves the plugin bus normal and
+	 * prepares a pre-fader listen bus from the raw captured tracks below. */
+	const bool any_solo = solo_mask != 0;
+	const bool pfl_active = any_solo && solo_pfl;
+	const bool inplace_solo = any_solo && !solo_pfl;
+	unsigned stored_mutes = 0;
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
+		if (track_muted[i])
+			stored_mutes |= 1u << i;
+	const unsigned effective_mutes = master_mix_track_effective_mutes(
+		inplace_solo ? solo_mask : 0u, stored_mutes,
+		MASTER_MIX_MAX_TRACKS);
 	unsigned char muted_bytes[MASTER_MIX_MAX_TRACKS];
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
-		muted_bytes[i] = track_muted[i] ? 1 : 0;
+		muted_bytes[i] =
+			(effective_mutes & (1u << i)) ? 1 : 0;
+
+	/* PFL listens before every track stage: copy the raw soloed tracks
+	 * (for the monitor outputs) and sum them into the PFL bus. The sum is
+	 * clamped as a safety net; no fader, mute, ducking, master gain or
+	 * master effect touches it. */
+	if (pfl_active) {
+		const size_t samples = (size_t)channels * frames;
+		const float *selected[MASTER_MIX_MAX_TRACKS];
+		size_t selected_count = 0;
+		for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+			if (!(solo_mask & (1u << i)))
+				continue;
+			const float *raw = mix->mix_buffers[i];
+			if (!raw || !mix->pfl_buffers[i] || !mix->pfl_bus)
+				continue;
+			memcpy(mix->pfl_buffers[i], raw,
+			       samples * sizeof(float));
+			selected[selected_count++] = raw;
+		}
+		float pfl_pre = 0.0f, pfl_post = 0.0f;
+		master_mix_dsp_sum(mix->pfl_bus, selected, selected_count,
+					channels, frames, 1.0f, &pfl_pre, &pfl_post);
+		master_mix_dsp_clamp(mix->pfl_bus, channels, frames);
+	}
 
 	/* First block after init or profile load: start at the restored gains
 	 * so nothing fades in at startup. Every other change ramps. */
@@ -454,7 +510,7 @@ static void finalise_master(struct master_mix *mix)
 		master_mix_ramp_reset(&mix->master_ramp, gain);
 		master_mix_ramp_reset(&mix->monitor_ramp, monitor_gain);
 		for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
-			const float tg = track_muted[i]
+			const float tg = muted_bytes[i]
 				? 0.0f
 				: master_mix_track_gain_clamp(track_gain[i]);
 			master_mix_ramp_reset(&mix->track_ramps[i], tg);
@@ -661,6 +717,11 @@ static void finalise_master(struct master_mix *mix)
 	lv->peak_hold = master_mix_dsp_peak_hold(post_peak, lv->peak_hold);
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		lv->track_peaks[i] = track_peaks[i];
+	lv->pfl_active = pfl_active;
+	lv->pfl_peak = pfl_active
+			       ? master_mix_dsp_peak(mix->pfl_bus, channels,
+						     frames)
+			       : 0.0f;
 	pthread_mutex_unlock(&mix->levels_mutex);
 
 	/* Per-track monitor outputs: each plays one post-track-fader track on
@@ -671,11 +732,23 @@ static void finalise_master(struct master_mix *mix)
 		    send_track[s] >= MASTER_MIX_MAX_TRACKS ||
 		    !mix->send_buffers[s])
 			continue;
-		const float *src = mix->mix_buffers[send_track[s]];
-		if (!src)
-			continue;
+		const int track = send_track[s];
+		const float *src = NULL;
+		if (pfl_active) {
+			/* PFL: only soloed sends play, from their raw
+			 * pre-fader copy; the others get silence. */
+			if (solo_mask & (1u << track))
+				src = mix->pfl_buffers[track];
+		} else {
+			src = mix->mix_buffers[track];
+		}
 		const size_t samples = (size_t)channels * frames;
-		memcpy(mix->send_buffers[s], src, samples * sizeof(float));
+		if (src)
+			memcpy(mix->send_buffers[s], src,
+			       samples * sizeof(float));
+		else
+			memset(mix->send_buffers[s], 0,
+			       samples * sizeof(float));
 		master_mix_dsp_apply_gain(mix->send_buffers[s], channels, frames,
 					  send_gain[s]);
 		struct obs_audio_data ad;
@@ -694,22 +767,25 @@ static void finalise_master(struct master_mix *mix)
 	 * cannot undo its protection) and before both playback paths. The top
 	 * of its range is 1.0, so it can never push the bus past full scale,
 	 * and the next sum overwrites the bus anyway - scaling it in place
-	 * costs no buffer and no copy in the audio thread. */
+	 * costs no buffer and no copy in the audio thread. In PFL mode the
+	 * playback paths use the pre-fader PFL bus instead of the mastered
+	 * bus, so the volume ramp is applied to that bus in this block. */
+	float *play_bus = pfl_active ? mix->pfl_bus : mix->bus;
 	if (master_mix_ramp_active(&mix->monitor_ramp) ||
 	    mix->monitor_ramp.current != 1.0f)
-		(void)master_mix_ramp_apply(&mix->monitor_ramp, mix->bus,
+		(void)master_mix_ramp_apply(&mix->monitor_ramp, play_bus,
 					    channels, frames);
 
-	/* Play the mastered bus back on the selected device (if any). The
-	 * resampling happens inside the output; the gain above is already
-	 * applied. This runs on the OBS audio thread, like the reference
-	 * implementation. */
+	/* Play the mastered bus (or the PFL listen bus) back on the selected
+	 * device (if any). The resampling happens inside the output; the gain
+	 * above is already applied. This runs on the OBS audio thread, like
+	 * the reference implementation. */
 	if (output) {
 		struct obs_audio_data ad;
 		memset(&ad, 0, sizeof(ad));
 		for (int c = 0; c < channels; c++)
 			ad.data[c] =
-				(uint8_t *)(mix->bus + (size_t)c * frames);
+				(uint8_t *)(play_bus + (size_t)c * frames);
 		ad.frames = (uint32_t)frames;
 		ad.timestamp = mix->cycles.last_timestamp;
 		master_mix_output_audio(output, &ad);
@@ -720,16 +796,17 @@ static void finalise_master(struct master_mix *mix)
 	 * the private source below. */
 	pthread_mutex_unlock(&mix->outputs_mutex);
 
-	/* Feed the mastered bus into OBS as an internal (private) source.
-	 * OBS resamples and remixes it, so it can be monitored (Settings >
-	 * Audio). The private source has zero track routing, so it can never
-	 * re-enter the sum it is made of (no feedback loop). */
+	/* Feed the mastered bus (or the PFL listen bus) into OBS as an internal
+	 * (private) source. OBS resamples and remixes it, so it can be
+	 * monitored (Settings > Audio). The private source has zero track
+	 * routing, so it can never re-enter the sum it is made of (no feedback
+	 * loop). */
 	if (mix->source) {
 		struct obs_source_audio oa;
 		memset(&oa, 0, sizeof(oa));
 		for (int c = 0; c < channels; c++)
 			oa.data[c] =
-				(const uint8_t *)(mix->bus + (size_t)c * frames);
+				(const uint8_t *)(play_bus + (size_t)c * frames);
 		oa.frames = (uint32_t)frames;
 		oa.speakers = mix->speakers;
 		oa.format = mix->format;
@@ -1490,6 +1567,8 @@ bool master_mix_init(void)
 		mix->track_gain[i] = MASTER_MIX_TRACK_GAIN_DEFAULT;
 		mix->track_muted[i] = false;
 	}
+	mix->solo_mask = 0;
+	mix->solo_mode = MASTER_MIX_SOLO_IN_PLACE;
 	master_mix_ramp_init(&mix->master_ramp, mix->sample_rate, 1.0f);
 	master_mix_ramp_init(&mix->monitor_ramp, mix->sample_rate, 1.0f);
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
@@ -1524,6 +1603,10 @@ bool master_mix_init(void)
 		mix->mix_buffers[i] =
 			bzalloc((size_t)mix->channels * frames * sizeof(float));
 	mix->bus = bzalloc((size_t)mix->channels * frames * sizeof(float));
+	mix->pfl_bus = bzalloc((size_t)mix->channels * frames * sizeof(float));
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
+		mix->pfl_buffers[i] =
+			bzalloc((size_t)mix->channels * frames * sizeof(float));
 	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++)
 		mix->send_buffers[i] =
 			bzalloc((size_t)mix->channels * frames * sizeof(float));
@@ -1642,6 +1725,14 @@ void master_mix_shutdown(void)
 	}
 	bfree(mix->bus);
 	mix->bus = NULL;
+	bfree(mix->pfl_bus);
+	mix->pfl_bus = NULL;
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+		bfree(mix->pfl_buffers[i]);
+		mix->pfl_buffers[i] = NULL;
+	}
+	mix->solo_mask = 0;
+	mix->solo_mode = MASTER_MIX_SOLO_IN_PLACE;
 	bfree(mix->record_dir);
 	mix->record_dir = NULL;
 	mix->record_format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
@@ -1834,6 +1925,86 @@ bool master_mix_get_track_muted(int track)
 	muted = mix->track_muted[track];
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 	return muted;
+}
+
+void master_mix_set_track_solo(int track, bool solo)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active || track < 0 || track >= MASTER_MIX_MAX_TRACKS)
+		return;
+	const unsigned bit = 1u << track;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const unsigned before = mix->solo_mask;
+	if (solo)
+		mix->solo_mask |= bit;
+	else
+		mix->solo_mask &= ~bit;
+	if (mix->solo_mask != before)
+		mix->revision++;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+bool master_mix_get_track_solo(int track)
+{
+	struct master_mix *mix = &g_mix;
+	if (track < 0 || track >= MASTER_MIX_MAX_TRACKS)
+		return false;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const bool solo = (mix->solo_mask & (1u << track)) != 0;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return solo;
+}
+
+unsigned master_mix_get_track_solo_mask(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const unsigned mask = master_mix_track_solo_mask(
+		mix->solo_mask, MASTER_MIX_MAX_TRACKS);
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return mask;
+}
+
+void master_mix_clear_track_solos(void)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (mix->solo_mask != 0) {
+		mix->solo_mask = 0;
+		mix->revision++;
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+void master_mix_set_solo_mode(int mode)
+{
+	struct master_mix *mix = &g_mix;
+	if (!mix->active)
+		return;
+	if (mode != MASTER_MIX_SOLO_PFL)
+		mode = MASTER_MIX_SOLO_IN_PLACE;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	if (mix->solo_mode != mode) {
+		mix->solo_mode = mode;
+		mix->revision++;
+	}
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+}
+
+int master_mix_get_solo_mode(void)
+{
+	struct master_mix *mix = &g_mix;
+	pthread_mutex_lock(&mix->ctrl_mutex);
+	const int mode = mix->solo_mode;
+	pthread_mutex_unlock(&mix->ctrl_mutex);
+	return mode;
+}
+
+void master_mix_hotkey_clear_track_solos(void)
+{
+	master_mix_clear_track_solos();
 }
 
 void master_mix_set_compressor(bool enabled)
@@ -3480,11 +3651,13 @@ void master_mix_save_settings(void)
 	state_from_mix_locked(mix, &state);
 	const int meter_mode = mix->meter_mode;
 	const int preset_index = mix->preset_cursor;
+	const int solo_mode = mix->solo_mode;
 	struct master_mix_presets presets = mix->presets;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	state_write_to_obs_data(data, &state);
 	obs_data_set_int(data, "meter_mode", meter_mode);
+	obs_data_set_int(data, "solo_mode", solo_mode);
 	obs_data_set_bool(data, "monitoring", mix->monitoring);
 	obs_data_set_string(data, "output_device",
 			    mix->output_device_id ? mix->output_device_id : "");
@@ -3575,6 +3748,7 @@ void master_mix_load_settings(void)
 	obs_data_set_string(data, "record_dir", "");
 	obs_data_set_int(data, "record_format", 0);
 	obs_data_set_int(data, "preset_index", 0);
+	obs_data_set_int(data, "solo_mode", MASTER_MIX_SOLO_IN_PLACE);
 
 	obs_data_t *saved = obs_data_create_from_json_file_safe(file, "bak");
 	if (saved) {
@@ -3602,6 +3776,9 @@ void master_mix_load_settings(void)
 		meter_mode = 0;
 	if (meter_mode > 2)
 		meter_mode = 2;
+	int solo_mode = (int)obs_data_get_int(data, "solo_mode");
+	if (solo_mode != MASTER_MIX_SOLO_PFL)
+		solo_mode = MASTER_MIX_SOLO_IN_PLACE;
 	const int saved_preset_index =
 		(int)obs_data_get_int(data, "preset_index");
 
@@ -3645,6 +3822,10 @@ void master_mix_load_settings(void)
 	pthread_mutex_lock(&mix->ctrl_mutex);
 	state_to_mix_locked(mix, &state, true);
 	mix->meter_mode = meter_mode;
+	mix->solo_mode = solo_mode;
+	/* Solo buttons are runtime-only: explicitly reset on startup and
+	 * profile load, never restored or saved. */
+	mix->solo_mask = 0;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 
 	/* Presets of this profile. Parsing OBS data can allocate and takes time,

@@ -80,6 +80,12 @@ struct master_mix_levels {
 	/** Peak level of each of the 6 output track mixes (post track
 	 *  fader/mute, so a muted track reads zero). */
 	float track_peaks[MASTER_MIX_MAX_TRACKS];
+
+	/** True while PFL mode listens to one or more soloed tracks. */
+	bool pfl_active;
+	/** Peak of the PFL listen bus (pre-fader, clamped, before monitor
+	 *  volume); 0 while PFL is inactive. */
+	float pfl_peak;
 };
 
 /** One configured per-track monitor output (extra device, own level). */
@@ -254,6 +260,38 @@ float master_mix_get_track_gain(int track);
 void master_mix_set_track_muted(int track, bool muted);
 bool master_mix_get_track_muted(int track);
 
+/** Solo mode for the per-track Solo buttons. */
+enum master_mix_solo_mode {
+	/** In-place: non-soloed tracks mute on the plugin bus; soloed tracks
+	 *  ignore their stored mute and go through the master chain (including
+	 *  the limiter). */
+	MASTER_MIX_SOLO_IN_PLACE = 0,
+	/** PFL: the plugin bus stays normal; the playback paths (direct
+	 *  output, OBS monitoring, monitor outputs) hear the soloed tracks
+	 *  pre-fader, independent of the master fader, and bypass the master
+	 *  EQ, compressor and limiter. */
+	MASTER_MIX_SOLO_PFL = 1,
+};
+
+/** Solo per track 0..5. A soloed track is still limited by the master
+ *  limiter in in-place mode; PFL mode bypasses the master chain on the
+ *  playback paths. Solo overrides the stored mute of the soloed track and
+ *  never changes the stored mute states. Does not touch OBS' stream/record
+ *  mix or source volumes. */
+void master_mix_set_track_solo(int track, bool solo);
+bool master_mix_get_track_solo(int track);
+/** Bit mask of the soloed tracks (bit 0 = track 1, 0..0x3f). */
+unsigned master_mix_get_track_solo_mask(void);
+/** Clears every solo in one step. */
+void master_mix_clear_track_solos(void);
+
+/** Selects the solo mode (MASTER_MIX_SOLO_IN_PLACE or MASTER_MIX_SOLO_PFL);
+ *  out-of-range values fall back to in-place. Persisted per profile. */
+void master_mix_set_solo_mode(int mode);
+int master_mix_get_solo_mode(void);
+/** Hotkey action: clears every solo (thread-safe). */
+void master_mix_hotkey_clear_track_solos(void);
+
 /** Master limiter parameters: threshold in dBFS (-20..0, default -1) and
  *  release in ms (10..1000, default 100). */
 void master_mix_set_limiter_params(float threshold_db, float release_ms);
@@ -308,7 +346,8 @@ bool master_mix_remove_monitor_output(size_t index);
  *  gain, mute, limiter, compressor, equalizer, ducking, track faders/mute)
  *  under a name,
  *  apply it again, or step through the saved presets (hotkeys). Presets do
- *  not store monitor outputs, meter mode, monitoring or the output device. */
+ *  not store monitor outputs, meter mode, solo mode, solo buttons,
+ *  monitoring or the output device. */
 size_t master_mix_get_preset_count(void);
 const char *master_mix_get_preset_name(size_t index);
 /** Index of the preset that was applied or saved last (0 when none). Saved

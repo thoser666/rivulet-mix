@@ -48,6 +48,7 @@ extern void master_mix_dock_refresh(void);
 static obs_hotkey_id g_hotkey_toggle_mute = OBS_INVALID_HOTKEY_ID;
 static obs_hotkey_id g_hotkey_preset_next = OBS_INVALID_HOTKEY_ID;
 static obs_hotkey_id g_hotkey_preset_previous = OBS_INVALID_HOTKEY_ID;
+static obs_hotkey_id g_hotkey_clear_solo = OBS_INVALID_HOTKEY_ID;
 
 static void hotkey_ui_sync(void *data)
 {
@@ -92,6 +93,18 @@ static void hotkey_preset_previous(void *data, obs_hotkey_id id,
 	obs_queue_task(OBS_TASK_UI, hotkey_ui_sync, NULL, false);
 }
 
+static void hotkey_clear_solo(void *data, obs_hotkey_id id,
+			      obs_hotkey_t *key, bool pressed)
+{
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(key);
+	if (!pressed)
+		return;
+	master_mix_hotkey_clear_track_solos();
+	obs_queue_task(OBS_TASK_UI, hotkey_ui_sync, NULL, false);
+}
+
 static void register_hotkeys(void)
 {
 	g_hotkey_toggle_mute = obs_hotkey_register_frontend(
@@ -106,6 +119,10 @@ static void register_hotkeys(void)
 		"master-audio-mix.preset-previous",
 		obs_module_text("MasterAudioMix.HotkeyPresetPrevious"),
 		hotkey_preset_previous, NULL);
+	g_hotkey_clear_solo = obs_hotkey_register_frontend(
+		"master-audio-mix.clear-solos",
+		obs_module_text("MasterAudioMix.HotkeyClearSolo"),
+		hotkey_clear_solo, NULL);
 }
 
 static void unregister_hotkeys(void)
@@ -116,9 +133,12 @@ static void unregister_hotkeys(void)
 		obs_hotkey_unregister(g_hotkey_preset_next);
 	if (g_hotkey_preset_previous != OBS_INVALID_HOTKEY_ID)
 		obs_hotkey_unregister(g_hotkey_preset_previous);
+	if (g_hotkey_clear_solo != OBS_INVALID_HOTKEY_ID)
+		obs_hotkey_unregister(g_hotkey_clear_solo);
 	g_hotkey_toggle_mute = OBS_INVALID_HOTKEY_ID;
 	g_hotkey_preset_next = OBS_INVALID_HOTKEY_ID;
 	g_hotkey_preset_previous = OBS_INVALID_HOTKEY_ID;
+	g_hotkey_clear_solo = OBS_INVALID_HOTKEY_ID;
 }
 
 static void frontend_event(enum obs_frontend_event event, void *private_data)

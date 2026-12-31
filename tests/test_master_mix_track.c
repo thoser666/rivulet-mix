@@ -272,6 +272,90 @@ static void test_ramp_null_falls_back_to_instant(void)
 	CHECK(peaks[0] == 0.0f);
 }
 
+static void test_solo_masks_and_effective_mutes(void)
+{
+	/* No solo: the stored mutes pass through unchanged. */
+	CHECK(master_mix_track_solo_mask(0u, 6) == 0u);
+	CHECK(master_mix_track_solo_mask(0xffu, 6) == 0x3fu);
+	CHECK(master_mix_track_solo_mask(0xffu, 0) == 0u);
+	CHECK(master_mix_track_solo_mask(0x1u, 32) == 0x1u);
+	CHECK(!master_mix_track_solo_active(0u, 6));
+	CHECK(!master_mix_track_solo_active(0x40u, 6));
+	CHECK(master_mix_track_solo_active(0x4u, 6));
+	CHECK(master_mix_track_effective_mutes(0u, 0x11u, 6) == 0x11u);
+	CHECK(master_mix_track_effective_mutes(0x40u, 0x11u, 6) == 0x11u);
+
+	/* One solo mutes every other track, independent of stored mutes. */
+	CHECK(master_mix_track_effective_mutes(0x01u, 0u, 6) == 0x3eu);
+	CHECK(master_mix_track_effective_mutes(0x01u, 0x3fu, 6) == 0x3eu);
+
+	/* Multiple solos: every soloed track stays audible and sums. */
+	CHECK(master_mix_track_effective_mutes(0x05u, 0x05u, 6) == 0x3au);
+	CHECK(master_mix_track_effective_mutes(0x2du, 0u, 6) == 0x12u);
+
+	/* Clearing the solo restores the stored mutes exactly. */
+	const unsigned stored = 0x11u;
+	const unsigned while_solo = master_mix_track_effective_mutes(0x01u, stored, 6);
+	CHECK(while_solo == 0x3eu);
+	CHECK(master_mix_track_effective_mutes(0u, stored, 6) == stored);
+}
+
+static void test_solo_overrides_mute_and_sums_tracks(void)
+{
+	/* Track 2 is muted but soloed; tracks 1 and 3 are not soloed.
+	 * The soloed track must be audible, the others zero. */
+	float t0[2] = {0.2f, -0.2f};
+	float t1[2] = {0.4f, -0.4f};
+	float t2[2] = {0.1f, -0.1f};
+	float *tracks[3] = {t0, t1, t2};
+	const float gains[3] = {1.0f, 1.0f, 1.0f};
+	const unsigned effective =
+		master_mix_track_effective_mutes(0x04u, 0x04u, 3);
+	unsigned char muted[3];
+	for (int i = 0; i < 3; i++)
+		muted[i] = (unsigned char)((effective >> i) & 1u);
+	float peaks[3] = {9.0f, 9.0f, 9.0f};
+
+	master_mix_track_apply(tracks, 3, gains, muted, 1, 2, peaks);
+
+	CHECK(t0[0] == 0.0f && t0[1] == 0.0f);
+	CHECK(t1[0] == 0.0f && t1[1] == 0.0f);
+	CHECK_NEAR(t2[0], 0.1f, 1e-6);
+	CHECK_NEAR(t2[1], -0.1f, 1e-6);
+	CHECK(peaks[0] == 0.0f && peaks[1] == 0.0f);
+	CHECK_NEAR(peaks[2], 0.1f, 1e-6);
+
+	/* Multiple solos: tracks 1 and 3 are soloed, track 1 is stored muted,
+	 * and tracks 2, 4 and 5 are not soloed. Effective mutes = 0x1a; the
+	 * two soloed tracks pass. */
+	t0[0] = 0.2f;
+	t0[1] = -0.2f;
+	t1[0] = 0.4f;
+	t1[1] = -0.4f;
+	t2[0] = 0.1f;
+	t2[1] = -0.1f;
+	float t3[2] = {0.5f, 0.5f};
+	float t4[2] = {0.8f, -0.8f};
+	float *tracks5[5] = {t0, t1, t2, t3, t4};
+	const float gains5[5] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+	const unsigned multi =
+		master_mix_track_effective_mutes(0x05u, 0x01u, 5);
+	CHECK(multi == 0x1au);
+	unsigned char muted5[5];
+	for (int i = 0; i < 5; i++)
+		muted5[i] = (unsigned char)((multi >> i) & 1u);
+	float peaks5[5] = {0};
+	master_mix_track_apply(tracks5, 5, gains5, muted5, 1, 2, peaks5);
+	CHECK(t0[0] == 0.2f && t0[1] == -0.2f);
+	CHECK(t1[0] == 0.0f && t1[1] == 0.0f);
+	CHECK(t2[0] == 0.1f && t2[1] == -0.1f);
+	CHECK(t3[0] == 0.0f && t3[1] == 0.0f);
+	CHECK(t4[0] == 0.0f && t4[1] == 0.0f);
+	CHECK_NEAR(peaks5[0], 0.2f, 1e-6);
+	CHECK(peaks5[1] == 0.0f);
+	CHECK_NEAR(peaks5[2], 0.1f, 1e-6);
+}
+
 int main(void)
 {
 	test_gain_clamp();
@@ -284,6 +368,8 @@ int main(void)
 	test_ramp_mute_and_unmute();
 	test_ramp_retarget_mid_fade();
 	test_ramp_null_falls_back_to_instant();
+	test_solo_masks_and_effective_mutes();
+	test_solo_overrides_mute_and_sums_tracks();
 
 	if (g_failures) {
 		fprintf(stderr, "%d of %d checks failed\n", g_failures,

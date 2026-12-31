@@ -890,6 +890,213 @@ static uint64_t feed_cycle(float level, uint64_t timestamp)
 	return feed_cycle_n(level, timestamp, FEED_FRAMES);
 }
 
+/* Delivers one full audio cycle with one level per track. */
+static uint64_t feed_cycle_tracks(const float levels[MASTER_MIX_MAX_TRACKS],
+				  uint64_t timestamp)
+{
+	float blocks[MASTER_MIX_MAX_TRACKS][FEED_CHANNELS * FEED_FRAMES];
+	for (int m = 0; m < MASTER_MIX_MAX_TRACKS; m++)
+		for (uint32_t i = 0; i < FEED_CHANNELS * FEED_FRAMES; i++)
+			blocks[m][i] = levels[m];
+	for (size_t m = 0; m < MASTER_MIX_MAX_TRACKS; m++)
+		obs_stub_feed_mix_block(m, blocks[m], FEED_CHANNELS,
+					 FEED_FRAMES, timestamp);
+	return timestamp + 1000000;
+}
+
+static void test_solo_in_place_mixes_and_restores_mutes(void)
+{
+	setup();
+	uint64_t ts = 5000000000ULL;
+	const float levels[MASTER_MIX_MAX_TRACKS] = {0.2f, 0.3f, 0.0f,
+						     0.0f, 0.0f, 0.0f};
+	struct master_mix_levels lv;
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.5, 1e-4);
+	CHECK(!lv.pfl_active);
+	CHECK_NEAR(lv.pfl_peak, 0.0, 1e-6);
+
+	/* Track 1 (index 0) soloed: only that track reaches the plugin bus. */
+	master_mix_set_track_solo(0, true);
+	CHECK(master_mix_get_track_solo(0));
+	CHECK(master_mix_get_track_solo_mask() == 0x01u);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.2, 1e-4);
+	CHECK_NEAR(lv.track_peaks[0], 0.2, 1e-4);
+	CHECK_NEAR(lv.track_peaks[1], 0.0, 1e-4);
+
+	/* Two soloed tracks sum correctly. */
+	master_mix_set_track_solo(1, true);
+	CHECK(master_mix_get_track_solo_mask() == 0x03u);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.5, 1e-4);
+
+	/* Soloing a stored-muted track makes it audible; clearing the solo
+	 * restores the stored mute states exactly. */
+	master_mix_set_track_muted(1, true);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.5, 1e-4);
+	master_mix_clear_track_solos();
+	CHECK(master_mix_get_track_solo_mask() == 0u);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.2, 1e-4);
+	CHECK(master_mix_get_track_muted(1));
+	CHECK(!master_mix_get_track_muted(0));
+
+	/* Track 1 is muted and soloed: solo overrides its stored mute. */
+	master_mix_set_track_muted(0, true);
+	master_mix_set_track_solo(0, true);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.2, 1e-4);
+	master_mix_hotkey_clear_track_solos();
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.0, 1e-4);
+	CHECK(master_mix_get_track_muted(0));
+	CHECK(master_mix_get_track_muted(1));
+	teardown();
+}
+
+static void test_solo_pfl_prefader_playback_bus(void)
+{
+	setup();
+	uint64_t ts = 5000000000ULL;
+	const float levels[MASTER_MIX_MAX_TRACKS] = {0.3f, 0.2f, 0.0f,
+						     0.0f, 0.0f, 0.0f};
+	struct master_mix_levels lv;
+
+	master_mix_set_solo_mode(MASTER_MIX_SOLO_PFL);
+	CHECK(master_mix_get_solo_mode() == MASTER_MIX_SOLO_PFL);
+	master_mix_set_track_solo(0, true);
+
+	/* PFL leaves the plugin bus normal (track fader/mute still apply to
+	 * it) but the playback bus hears the raw track, pre-fader, even with
+	 * the master fader low and the master muted. */
+	master_mix_set_track_gain(0, 0.25f);
+	master_mix_set_track_muted(0, true);
+	master_mix_set_gain(0.1f);
+	master_mix_set_muted(true);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.0, 1e-5);
+	CHECK(lv.pfl_active);
+	CHECK_NEAR(lv.pfl_peak, 0.3, 1e-4);
+
+	/* PFL bypasses the master limiter and uses only the safety clamp
+	 * (raw 1.2 -> 1.0), while the limiter would hold it at -6 dBFS. */
+	master_mix_set_muted(false);
+	master_mix_set_gain(1.0f);
+	master_mix_set_limiter(true);
+	master_mix_set_limiter_params(-6.0f, 100.0f);
+	const float hot[MASTER_MIX_MAX_TRACKS] = {1.2f, 0.0f, 0.0f,
+						 0.0f, 0.0f, 0.0f};
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(hot, ts);
+	master_mix_get_levels(&lv);
+	CHECK(lv.pfl_active);
+	CHECK_NEAR(lv.pfl_peak, 1.0, 1e-4);
+
+	/* In-place solo runs through the master limiter, so the same soloed
+	 * hot track stays at the limiter threshold. */
+	master_mix_set_solo_mode(MASTER_MIX_SOLO_IN_PLACE);
+	master_mix_set_track_gain(0, 1.0f);
+	master_mix_set_track_muted(0, false);
+	master_mix_set_track_solo(0, true);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(hot, ts);
+	master_mix_get_levels(&lv);
+	CHECK(!lv.pfl_active);
+	CHECK_NEAR(lv.pfl_peak, 0.0, 1e-6);
+	CHECK_NEAR(lv.peak, 0.501187, 1e-3);
+	CHECK(lv.limiter_reduction > 0.0f);
+
+	/* An invalid solo mode falls back to in-place. */
+	master_mix_set_solo_mode(99);
+	CHECK(master_mix_get_solo_mode() == MASTER_MIX_SOLO_IN_PLACE);
+	teardown();
+}
+
+static void test_solo_ducking_presets_outputs_and_settings(void)
+{
+	setup();
+	uint64_t ts = 5000000000ULL;
+	const float levels[MASTER_MIX_MAX_TRACKS] = {0.5f, 0.5f, 0.0f,
+						     0.0f, 0.0f, 0.0f};
+	struct master_mix_levels lv;
+
+	/* Auto-ducking still works with multiple tracks soloed: speech (track
+	 * 1) ducks music (track 2) by 20 dB -> 0.5 + 0.05 = 0.55. */
+	master_mix_set_ducking(true);
+	master_mix_set_ducking_params(0, 1, 20.0f);
+	master_mix_set_track_solo(0, true);
+	master_mix_set_track_solo(1, true);
+	for (int i = 0; i < 60; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.55, 0.01);
+
+	/* A monitor output keeps its configuration through solo changes. */
+	CHECK(master_mix_add_monitor_output("devA", 0, 0.5f));
+	struct master_mix_monitor_output before[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	const size_t before_count = master_mix_get_monitor_outputs(
+		before, MASTER_MIX_MAX_MONITOR_OUTPUTS);
+	CHECK(before_count == 1);
+	master_mix_set_track_solo(2, true);
+	for (int i = 0; i < 20; i++)
+		ts = feed_cycle_tracks(levels, ts);
+	struct master_mix_monitor_output after[MASTER_MIX_MAX_MONITOR_OUTPUTS];
+	const size_t after_count = master_mix_get_monitor_outputs(
+		after, MASTER_MIX_MAX_MONITOR_OUTPUTS);
+	CHECK(after_count == before_count);
+	CHECK(strcmp(before[0].device, after[0].device) == 0);
+	CHECK(before[0].track == after[0].track);
+	CHECK_NEAR(before[0].gain, after[0].gain, 1e-6);
+
+	/* Presets store neither the solo buttons nor the solo mode: applying
+	 * a preset while solos are active leaves both untouched. */
+	master_mix_set_gain(0.8f);
+	CHECK(master_mix_save_preset("Solo preset"));
+	master_mix_set_gain(0.4f);
+	master_mix_set_solo_mode(MASTER_MIX_SOLO_PFL);
+	CHECK(master_mix_apply_preset(0));
+	CHECK_NEAR(master_mix_get_gain(), 0.8, 1e-5);
+	CHECK(master_mix_get_track_solo_mask() == 0x07u);
+	CHECK(master_mix_get_solo_mode() == MASTER_MIX_SOLO_PFL);
+	master_mix_hotkey_clear_track_solos();
+	CHECK(master_mix_get_track_solo_mask() == 0u);
+
+	/* Solo mode persists per profile; the live solo buttons reset at
+	 * startup and on a profile load (never saved or restored). */
+	master_mix_set_track_solo(0, true);
+	master_mix_save_settings();
+	master_mix_shutdown();
+	master_mix_free_settings();
+	CHECK(master_mix_init());
+	master_mix_load_settings();
+	CHECK(master_mix_get_solo_mode() == MASTER_MIX_SOLO_PFL);
+	CHECK(master_mix_get_track_solo_mask() == 0u);
+	CHECK(!master_mix_get_track_solo(0));
+	master_mix_set_track_solo(2, true);
+	CHECK(master_mix_get_track_solo_mask() == 0x04u);
+	master_mix_load_settings();
+	CHECK(master_mix_get_track_solo_mask() == 0u);
+	teardown();
+}
+
 static void test_gain_ramps_are_click_free(void)
 {
 	setup();
@@ -1352,6 +1559,9 @@ int main(void)
 	test_eq_affects_master_bus();
 	test_clipping_indicator_follows_bus_output();
 	test_gain_ramps_are_click_free();
+	test_solo_in_place_mixes_and_restores_mutes();
+	test_solo_pfl_prefader_playback_bus();
+	test_solo_ducking_presets_outputs_and_settings();
 	test_recorder_records_master_bus();
 	test_recorder_missing_folder_keeps_audio_running();
 	test_recorder_shutdown_finalizes_file();

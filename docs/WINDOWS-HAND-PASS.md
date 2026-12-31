@@ -74,7 +74,22 @@ act on the plugin's master bus, not on OBS' stream/record mix:
 7. **Presets and hotkeys:** save a preset, change a few controls, recall it.
    Bind *Next mixer preset* and *Toggle master mute* under Settings -> Hotkeys
    and check the dock follows.
-8. Restart OBS and check that the new settings and presets are still there.
+8. **Solo and PFL:** route two sources to different tracks. Click **S** on
+   track 1 (in-place): only track 1 is heard on the plugin bus and playback,
+   the other track's meter reads zero, and the other track's **M** button does
+   not change. Click **S** on track 2 too: both tracks sum. Click **Clear
+   solos** (also bind *Clear all track solos* under Settings -> Hotkeys and
+   check that it clears the buttons): both tracks are back with their previous
+   **M** states. Switch the mode to **PFL**, solo track 1, mute it and set its
+   fader to 0 %, then lower or mute the master fader: the playback paths still
+   play track 1 raw, while the master meter and bus recorder keep the normal
+   mix. A hot pre-fader track is only clamped, not held at the limiter
+   threshold. Switch back to in-place: the limiter holds the soloed track
+   again. With auto-ducking on and both speech and ducked track soloed, the
+   ducked track must still drop. Save a preset, change the solo buttons and
+   mode, then recall it: the solo buttons and mode must not change.
+9. Restart OBS and check that the new settings and presets are still there,
+   the solo mode is kept, and every solo button is off.
 
 ## When a step fails
 
