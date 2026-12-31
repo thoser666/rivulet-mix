@@ -65,9 +65,6 @@ void master_mix_dip_set_held(struct master_mix_dip *dip, bool held);
 /** Sets the latching privacy flag. */
 void master_mix_dip_set_privacy(struct master_mix_dip *dip, bool latched);
 
-/** Toggles the latching privacy flag. */
-void master_mix_dip_toggle_privacy(struct master_mix_dip *dip);
-
 /** True while either mode asks for the dip (held or latched). */
 bool master_mix_dip_down(const struct master_mix_dip *dip);
 

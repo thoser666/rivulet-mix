@@ -41,6 +41,7 @@ extern struct obs_source_info master_audio_mix_source_info;
 extern void master_mix_create_dock(void);
 extern void master_mix_destroy_dock(void);
 extern void master_mix_dock_refresh(void);
+extern void master_mix_dock_refresh_dip(void);
 
 /* Hotkeys (registered on the frontend so they work with the dock closed).
  * The core update is thread-safe; the save and the dock refresh run on the
@@ -76,15 +77,22 @@ static void hotkey_ui_refresh(void *data)
 	master_mix_dock_refresh();
 }
 
-/* Cough is a hold hotkey: OBS reports the press and the release. */
+static void hotkey_ui_refresh_dip(void *data)
+{
+	UNUSED_PARAMETER(data);
+	master_mix_dock_refresh_dip();
+}
+
+/* Cough is a hold hotkey: OBS reports the press and the release. Only the
+ * dip controls are refreshed, so holding the key does not rebuild the dock. */
 static void hotkey_cough(void *data, obs_hotkey_id id, obs_hotkey_t *key,
 			 bool pressed)
 {
 	UNUSED_PARAMETER(data);
 	UNUSED_PARAMETER(id);
 	UNUSED_PARAMETER(key);
-	master_mix_hotkey_set_cough(pressed);
-	obs_queue_task(OBS_TASK_UI, hotkey_ui_refresh, NULL, false);
+	master_mix_set_cough_held(pressed);
+	obs_queue_task(OBS_TASK_UI, hotkey_ui_refresh_dip, NULL, false);
 }
 
 static void hotkey_toggle_privacy(void *data, obs_hotkey_id id,

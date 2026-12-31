@@ -325,15 +325,16 @@ bool master_mix_save_preset(const char *name);
 bool master_mix_delete_preset(size_t index);
 bool master_mix_apply_preset(size_t index);
 
-/** Monotonic counter bumped by every control change, so the dock can catch
- *  up after a hotkey or preset without polling every widget. */
+/** Monotonic counter bumped by every persistent control change, so the dock
+ *  can catch up after a hotkey or preset without polling every widget. The
+ *  transient cough hold refreshes the dock's dip controls directly instead. */
 unsigned master_mix_get_revision(void);
 
 /** Hotkey actions (thread-safe, called from OBS' hotkey callbacks): toggle
- *  master mute, hold/release the cough dip (@p held), toggle the latching
- *  privacy mute, and apply the next/previous preset (@p direction +1/-1). */
+ *  master mute, toggle the latching privacy mute, and apply the next/previous
+ *  preset (@p direction +1/-1). The cough hold hotkey calls
+ *  master_mix_set_cough_held() directly. */
 void master_mix_hotkey_toggle_mute(void);
-void master_mix_hotkey_set_cough(bool held);
 void master_mix_hotkey_toggle_privacy(void);
 void master_mix_hotkey_step_preset(int direction);
 

@@ -1833,10 +1833,10 @@ void master_mix_set_cough_held(bool held)
 	if (!mix->active)
 		return;
 	pthread_mutex_lock(&mix->ctrl_mutex);
-	if (mix->cough_held != held) {
-		mix->cough_held = held;
-		mix->revision++;
-	}
+	/* Transient hold state only: the dock refreshes just its dip controls
+	 * on press/release, so holding the button does not rebuild unrelated
+	 * widgets through the revision counter. */
+	mix->cough_held = held;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 }
 
@@ -2352,11 +2352,6 @@ void master_mix_hotkey_toggle_mute(void)
 	mix->muted = !mix->muted;
 	mix->revision++;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
-}
-
-void master_mix_hotkey_set_cough(bool held)
-{
-	master_mix_set_cough_held(held);
 }
 
 void master_mix_hotkey_toggle_privacy(void)

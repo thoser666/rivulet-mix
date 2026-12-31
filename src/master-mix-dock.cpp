@@ -24,11 +24,11 @@
 
 #include <QAbstractItemView>
 #include <QAction>
+#include <QApplication>
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
-#include <QEvent>
 #include <QFileDialog>
 #include <QHideEvent>
 #include <QFontMetrics>
@@ -50,6 +50,7 @@
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -205,9 +206,10 @@ public:
 
 	/* Re-applies the core state to the controls (profile switch). */
 	void refreshControls();
+	/* Syncs only the cough/privacy buttons and active-dip label. */
+	void refreshDipControls();
 
 protected:
-	void changeEvent(QEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
 
 private:
@@ -215,7 +217,7 @@ private:
 	void refreshDeviceList();
 	void refreshTrackLabels();
 	void refreshMonitorLoopWarning();
-	void refreshDipControls();
+	void releaseCough();
 	void updateRecorderControls();
 	void scheduleSave();
 	void rebuildPresetCombo();
@@ -1225,6 +1227,21 @@ MasterMixDock::MasterMixDock(QWidget *parent) : QWidget(parent)
 		[dipSettingsChanged](bool) { dipSettingsChanged(); });
 	connect(m_dipFadeSpin, QOverload<int>::of(&QSpinBox::valueChanged),
 		this, [dipSettingsChanged](int) { dipSettingsChanged(); });
+	/* A held cough must not stay down when OBS loses focus (Alt-Tab) or
+	 * another window (an OBS dialog, a floating dock) takes the focus:
+	 * the key or mouse release may never reach us. */
+	connect(qApp, &QGuiApplication::applicationStateChanged, this,
+		[this](Qt::ApplicationState state) {
+			if (state != Qt::ApplicationActive)
+				releaseCough();
+		});
+	connect(qApp, &QGuiApplication::focusWindowChanged, this,
+		[this](QWindow *focus) {
+			const QWindow *own =
+				window() ? window()->windowHandle() : nullptr;
+			if (!focus || (own && focus != own))
+				releaseCough();
+		});
 
 	connect(m_eqCheck, &QCheckBox::toggled, this,
 		[this](bool checked) {
@@ -2095,23 +2112,17 @@ void MasterMixDock::refreshDipControls()
 	m_dipLabel->setVisible(m_dipShownDown);
 }
 
-void MasterMixDock::changeEvent(QEvent *event)
+void MasterMixDock::releaseCough()
 {
-	if (event && (event->type() == QEvent::ActivationChange ||
-		      event->type() == QEvent::WindowDeactivate) &&
-	    !isActiveWindow() && master_mix_get_cough_held()) {
-		master_mix_set_cough_held(false);
-		refreshDipControls();
-	}
-	QWidget::changeEvent(event);
+	if (!master_mix_get_cough_held())
+		return;
+	master_mix_set_cough_held(false);
+	refreshDipControls();
 }
 
 void MasterMixDock::hideEvent(QHideEvent *event)
 {
-	if (master_mix_get_cough_held()) {
-		master_mix_set_cough_held(false);
-		refreshDipControls();
-	}
+	releaseCough();
 	QWidget::hideEvent(event);
 }
 
@@ -2182,4 +2193,10 @@ extern "C" void master_mix_dock_refresh(void)
 {
 	if (s_dock)
 		s_dock->refreshControls();
+}
+
+extern "C" void master_mix_dock_refresh_dip(void)
+{
+	if (s_dock)
+		s_dock->refreshDipControls();
 }

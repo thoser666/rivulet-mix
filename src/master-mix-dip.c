@@ -52,14 +52,9 @@ static void dip_update_ramp_length(struct master_mix_dip *dip)
 		samples = 1;
 	dip->ramp.ramp_samples = samples;
 	if (dip->ramp.remaining > 0) {
-		const float delta = dip->ramp.target - dip->ramp.current;
-		if (delta == 0.0f) {
-			dip->ramp.remaining = 0;
-			dip->ramp.step = 0.0f;
-		} else {
-			dip->ramp.remaining = samples;
-			dip->ramp.step = delta / (float)samples;
-		}
+		dip->ramp.remaining = samples;
+		dip->ramp.step =
+			(dip->ramp.target - dip->ramp.current) / (float)samples;
 	}
 }
 
@@ -98,14 +93,6 @@ void master_mix_dip_set_privacy(struct master_mix_dip *dip, bool latched)
 	if (!dip || dip->privacy_latched == latched)
 		return;
 	dip->privacy_latched = latched;
-	dip_refresh_target(dip);
-}
-
-void master_mix_dip_toggle_privacy(struct master_mix_dip *dip)
-{
-	if (!dip)
-		return;
-	dip->privacy_latched = !dip->privacy_latched;
 	dip_refresh_target(dip);
 }
 

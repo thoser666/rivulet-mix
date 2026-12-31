@@ -81,9 +81,11 @@ act on the plugin's master bus, not on OBS' stream/record mix:
    and after moving the mouse off the button) and the level returns smoothly
    to where it was. Click **Privacy mute** and check that it stays down until
    clicked again; repeat with the *Cough (hold)* and *Toggle privacy mute*
-   hotkeys. Bind both hotkeys under Settings -> Hotkeys. Check that OBS'
-   stream/recording is unaffected unless Trim All Sources is on, and that the
-   dip ends after a restart.
+   hotkeys. Bind both hotkeys under Settings -> Hotkeys. Hold the cough
+   hotkey and switch to another window (Alt-Tab): the dip must release even
+   though the key release went elsewhere. Check that OBS' stream/recording is
+   unaffected unless Trim All Sources is on, and that the dip ends after a
+   restart.
 9. Restart OBS and check that the new settings and presets are still there.
 
 ## When a step fails

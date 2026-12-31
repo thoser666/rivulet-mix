@@ -43,6 +43,11 @@ static int g_checks = 0;
 
 /* Fills a mono bus with @p value and processes @p frames in small blocks,
  * returning the largest sample-to-sample jump of the output. */
+static void toggle_privacy(struct master_mix_dip *dip)
+{
+	master_mix_dip_set_privacy(dip, !master_mix_dip_is_privacy(dip));
+}
+
 static float run_blocks(struct master_mix_dip *dip, float value,
 			unsigned blocks, unsigned frames, float *last_out)
 {
@@ -111,7 +116,7 @@ static void test_privacy_latch_and_repeated_toggles(void)
 	struct master_mix_dip dip;
 	master_mix_dip_init(&dip, 48000, 80.0f);
 
-	master_mix_dip_toggle_privacy(&dip);
+	toggle_privacy(&dip);
 	CHECK(master_mix_dip_down(&dip));
 	CHECK(master_mix_dip_is_privacy(&dip));
 	CHECK_NEAR(master_mix_dip_target(&dip), 0.1, 1e-6);
@@ -136,18 +141,18 @@ static void test_privacy_latch_and_repeated_toggles(void)
 
 	/* Repeated toggles during a fade continue from the current gain: no
 	 * jump, monotonically moving toward the new target. */
-	master_mix_dip_toggle_privacy(&dip); /* release */
+	toggle_privacy(&dip); /* release */
 	CHECK(!master_mix_dip_down(&dip));
 	run_blocks(&dip, 1.0f, 20, 64, &out); /* 1280 of 3840 samples */
 	const float mid = master_mix_dip_current(&dip);
 	CHECK(mid > 0.1f && mid < 1.0f);
-	master_mix_dip_toggle_privacy(&dip); /* down again mid fade-out */
+	toggle_privacy(&dip); /* down again mid fade-out */
 	CHECK(master_mix_dip_down(&dip));
 	CHECK(master_mix_dip_current(&dip) == mid);
 	run_blocks(&dip, 1.0f, 80, 64, &out);
 	CHECK(master_mix_dip_current(&dip) == 0.1f);
 	CHECK(out == 0.1f);
-	master_mix_dip_toggle_privacy(&dip); /* off again mid... at end */
+	toggle_privacy(&dip); /* off again mid... at end */
 	CHECK(master_mix_dip_current(&dip) == 0.1f);
 	run_blocks(&dip, 1.0f, 80, 64, &out);
 	CHECK(master_mix_dip_current(&dip) == 1.0f);
@@ -274,7 +279,6 @@ static void test_stereo_linked_and_bad_arguments(void)
 	master_mix_dip_init(NULL, 48000, 80.0f);
 	master_mix_dip_set_held(NULL, true);
 	master_mix_dip_set_privacy(NULL, true);
-	master_mix_dip_toggle_privacy(NULL);
 	master_mix_dip_set_level(NULL, -20.0f, false);
 	master_mix_dip_set_fade_ms(NULL, 80.0f);
 	CHECK(!master_mix_dip_down(NULL));

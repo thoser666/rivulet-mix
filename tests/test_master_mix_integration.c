@@ -968,9 +968,12 @@ static void test_cough_dip_ramps_and_release_returns_exactly(void)
 
 	/* Hold the cough button: the first short block is lower but still
 	 * audible; the 10 ms master ramp was already idle, so this is the dip
-	 * fade (80 ms = 3840 samples, far longer than one 256-frame block). */
+	 * fade (80 ms = 3840 samples, far longer than one 256-frame block).
+	 * The transient hold does not bump the revision counter. */
+	const unsigned hold_rev = master_mix_get_revision();
 	master_mix_set_cough_held(true);
 	CHECK(master_mix_get_cough_held());
+	CHECK(master_mix_get_revision() == hold_rev);
 	ts = feed_cycle_n(0.5f, ts, 256);
 	master_mix_get_levels(&lv);
 	CHECK(lv.dip_down);
@@ -1072,10 +1075,10 @@ static void test_privacy_dip_latch_hotkeys_and_limiter(void)
 	/* Cough is hold-only: releasing the hotkey ends the dip; a quick
 	 * press/release during the fade settles back on unity. */
 	master_mix_set_limiter(false);
-	master_mix_hotkey_set_cough(true);
+	master_mix_set_cough_held(true);
 	CHECK(master_mix_get_cough_held());
 	ts = feed_cycle(0.3f, ts);
-	master_mix_hotkey_set_cough(false);
+	master_mix_set_cough_held(false);
 	CHECK(!master_mix_get_cough_held());
 	for (int i = 0; i < 20; i++)
 		ts = feed_cycle(0.3f, ts);
