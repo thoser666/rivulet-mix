@@ -62,6 +62,15 @@ static void test_defaults(void)
 	CHECK(s.duck_trigger_track == 0);
 	CHECK(s.duck_target_track == 1);
 	CHECK_NEAR(s.duck_amount_db, 12.0, 1e-6);
+	CHECK(!s.eq_enabled);
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		const struct master_mix_eq_band_params band =
+			master_mix_eq_band_default(i);
+		CHECK(s.eq_band_enabled[i] == band.enabled);
+		CHECK_NEAR(s.eq_band_frequency_hz[i], band.frequency_hz, 1e-4);
+		CHECK_NEAR(s.eq_band_gain_db[i], band.gain_db, 1e-6);
+		CHECK_NEAR(s.eq_band_q[i], band.q, 1e-5);
+	}
 	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS; i++) {
 		CHECK_NEAR(s.track_gain[i], 1.0, 1e-6);
 		CHECK(!s.track_muted[i]);
@@ -89,6 +98,13 @@ static void test_sanitize_clamps(void)
 	s.track_gain[0] = -1.0f;
 	s.track_gain[5] = 2.0f;
 	s.track_muted[2] = true;
+	s.eq_enabled = true;
+	s.eq_band_enabled[2] = false;
+	s.eq_band_frequency_hz[0] = 1.0f;
+	s.eq_band_frequency_hz[2] = 99999.0f;
+	s.eq_band_gain_db[2] = 99.0f;
+	s.eq_band_q[2] = 50.0f;
+	s.eq_band_q[0] = 5.0f;
 
 	master_mix_state_sanitize(&s);
 
@@ -107,6 +123,13 @@ static void test_sanitize_clamps(void)
 	CHECK(s.duck_trigger_track == 0);
 	CHECK(s.duck_target_track == 5);
 	CHECK_NEAR(s.duck_amount_db, 30.0, 1e-6);
+	CHECK(s.eq_enabled);
+	CHECK(!s.eq_band_enabled[2]);
+	CHECK_NEAR(s.eq_band_frequency_hz[0], 20.0, 1e-4);
+	CHECK_NEAR(s.eq_band_frequency_hz[2], 20000.0, 1e-3);
+	CHECK_NEAR(s.eq_band_gain_db[2], 12.0, 1e-5);
+	CHECK_NEAR(s.eq_band_q[2], 10.0, 1e-5);
+	CHECK_NEAR(s.eq_band_q[0], 1.0, 1e-5);
 	CHECK_NEAR(s.track_gain[0], 0.0, 1e-6);
 	CHECK_NEAR(s.track_gain[5], 1.5, 1e-6);
 	CHECK(s.track_muted[2]);
@@ -124,6 +147,10 @@ static void test_sanitize_nan_falls_back(void)
 	s.compressor_attack_ms = NAN;
 	s.compressor_release_ms = NAN;
 	s.duck_amount_db = NAN;
+	s.eq_band_frequency_hz[1] = NAN;
+	s.eq_band_gain_db[1] = NAN;
+	s.eq_band_q[1] = NAN;
+	s.eq_band_q[4] = NAN;
 	s.track_gain[3] = NAN;
 
 	master_mix_state_sanitize(&s);
@@ -137,6 +164,10 @@ static void test_sanitize_nan_falls_back(void)
 	CHECK_NEAR(s.compressor_attack_ms, 10.0, 1e-6);
 	CHECK_NEAR(s.compressor_release_ms, 200.0, 1e-6);
 	CHECK_NEAR(s.duck_amount_db, 12.0, 1e-6);
+	CHECK_NEAR(s.eq_band_frequency_hz[1], 250.0, 1e-4);
+	CHECK_NEAR(s.eq_band_gain_db[1], 0.0, 1e-6);
+	CHECK_NEAR(s.eq_band_q[1], 1.0, 1e-6);
+	CHECK_NEAR(s.eq_band_q[4], MASTER_MIX_EQ_DEFAULT_SLOPE, 1e-5);
 	CHECK_NEAR(s.track_gain[3], 1.0, 1e-6);
 
 	master_mix_state_sanitize(NULL); /* must not crash */
@@ -184,8 +215,12 @@ static void test_add_find_replace(void)
 	/* Added state is sanitized. */
 	struct master_mix_state wild = master_mix_state_default();
 	wild.gain = 10.0f;
+	wild.eq_band_gain_db[2] = 99.0f;
+	wild.eq_band_q[2] = 50.0f;
 	master_mix_presets_add(&presets, "Wild", &wild);
 	CHECK_NEAR(presets.items[2].state.gain, 1.5, 1e-6);
+	CHECK_NEAR(presets.items[2].state.eq_band_gain_db[2], 12.0, 1e-5);
+	CHECK_NEAR(presets.items[2].state.eq_band_q[2], 10.0, 1e-5);
 }
 
 static void test_names_and_limits(void)

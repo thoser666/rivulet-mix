@@ -97,6 +97,10 @@ static void set_preset_a_state(void)
 	master_mix_set_compressor_params(-20.0f, 5.0f, 15.0f, 300.0f);
 	master_mix_set_ducking(true);
 	master_mix_set_ducking_params(2, 4, 9.0f);
+	master_mix_set_eq(true);
+	master_mix_set_eq_band(0, true, 120.0f, 3.0f, 0.8f);
+	master_mix_set_eq_band(2, true, 2500.0f, -6.0f, 2.5f);
+	master_mix_set_eq_band(3, false, 4000.0f, 8.0f, 1.5f);
 	master_mix_set_track_gain(2, 0.55f);
 	master_mix_set_track_muted(4, true);
 	master_mix_set_track_gain(0, 1.0f);
@@ -121,6 +125,9 @@ static void set_preset_b_state(void)
 	master_mix_set_compressor_params(-10.0f, 2.0f, 5.0f, 100.0f);
 	master_mix_set_ducking(false);
 	master_mix_set_ducking_params(0, 1, 3.0f);
+	master_mix_set_eq(false);
+	master_mix_set_eq_band(2, true, 800.0f, 4.5f, 1.2f);
+	master_mix_set_eq_band(3, true, 4000.0f, 0.0f, 1.0f);
 	master_mix_set_track_gain(2, 1.0f);
 	master_mix_set_track_muted(4, false);
 	master_mix_set_track_gain(0, 0.25f);
@@ -153,6 +160,24 @@ static void check_preset_a_controls(void)
 	CHECK(d_trigger == 2);
 	CHECK(d_target == 4);
 	CHECK_NEAR(d_amount, 9.0, 1e-5);
+	CHECK(master_mix_get_eq());
+	{
+		bool eq_on = false;
+		float eq_freq = 0.0f, eq_gain = 0.0f, eq_q = 0.0f;
+		master_mix_get_eq_band(0, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(eq_on);
+		CHECK_NEAR(eq_freq, 120.0, 1e-4);
+		CHECK_NEAR(eq_gain, 3.0, 1e-5);
+		CHECK_NEAR(eq_q, 0.8, 1e-5);
+		master_mix_get_eq_band(2, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(eq_on);
+		CHECK_NEAR(eq_freq, 2500.0, 1e-2);
+		CHECK_NEAR(eq_gain, -6.0, 1e-5);
+		CHECK_NEAR(eq_q, 2.5, 1e-5);
+		master_mix_get_eq_band(3, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(!eq_on);
+		CHECK_NEAR(eq_gain, 8.0, 1e-5);
+	}
 	CHECK_NEAR(master_mix_get_track_gain(2), 0.55, 1e-5);
 	CHECK(master_mix_get_track_muted(4));
 	CHECK(!master_mix_get_track_muted(0));
@@ -170,6 +195,19 @@ static void check_preset_b_controls(void)
 	CHECK_NEAR(limiter_release, 50.0, 1e-5);
 	CHECK(!master_mix_get_compressor());
 	CHECK(!master_mix_get_ducking());
+	CHECK(!master_mix_get_eq());
+	{
+		bool eq_on = true;
+		float eq_freq = 0.0f, eq_gain = 0.0f, eq_q = 0.0f;
+		master_mix_get_eq_band(2, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(eq_on);
+		CHECK_NEAR(eq_freq, 800.0, 1e-3);
+		CHECK_NEAR(eq_gain, 4.5, 1e-5);
+		CHECK_NEAR(eq_q, 1.2, 1e-5);
+		master_mix_get_eq_band(3, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(eq_on);
+		CHECK_NEAR(eq_gain, 0.0, 1e-6);
+	}
 	CHECK_NEAR(master_mix_get_track_gain(2), 1.0, 1e-5);
 	CHECK(!master_mix_get_track_muted(4));
 	CHECK_NEAR(master_mix_get_track_gain(0), 0.25, 1e-5);
@@ -518,6 +556,12 @@ static void set_roundtrip_top_level(void)
 	master_mix_set_compressor_params(-15.0f, 3.5f, 12.0f, 450.0f);
 	master_mix_set_ducking(true);
 	master_mix_set_ducking_params(1, 3, 7.5f);
+	master_mix_set_eq(true);
+	master_mix_set_eq_band(0, true, 90.0f, 4.0f, 0.6f);
+	master_mix_set_eq_band(1, false, 300.0f, -2.0f, 1.5f);
+	master_mix_set_eq_band(2, true, 2000.0f, -5.5f, 3.0f);
+	master_mix_set_eq_band(3, true, 5000.0f, 2.0f, 0.8f);
+	master_mix_set_eq_band(4, true, 10000.0f, -1.5f, 0.7f);
 	const float gains[MASTER_MIX_MAX_TRACKS] = {0.11f, 0.22f, 0.33f,
 						    0.44f, 0.55f, 0.66f};
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
@@ -574,6 +618,45 @@ static void test_settings_roundtrip_new_fields(void)
 		CHECK(obs_data_get_int(saved, "duck_target_track") == 3);
 		CHECK_NEAR(obs_data_get_double(saved, "duck_amount_db"), 7.5,
 			   1e-4);
+		CHECK(obs_data_get_bool(saved, "eq_enabled"));
+		obs_data_array_t *eq_on = obs_data_get_array(
+			saved, "eq_band_enabled");
+		CHECK(obs_data_array_count(eq_on) == MASTER_MIX_EQ_BANDS);
+		if (eq_on) {
+			obs_data_t *item = obs_data_array_item(eq_on, 1);
+			CHECK(!obs_data_get_bool(item, "v"));
+			obs_data_release(item);
+			obs_data_array_release(eq_on);
+		}
+		obs_data_array_t *eq_freq = obs_data_get_array(
+			saved, "eq_band_frequency_hz");
+		CHECK(obs_data_array_count(eq_freq) == MASTER_MIX_EQ_BANDS);
+		if (eq_freq) {
+			obs_data_t *item = obs_data_array_item(eq_freq, 2);
+			CHECK_NEAR(obs_data_get_double(item, "v"), 2000.0,
+				   1e-3);
+			obs_data_release(item);
+			obs_data_array_release(eq_freq);
+		}
+		obs_data_array_t *eq_gain = obs_data_get_array(
+			saved, "eq_band_gain_db");
+		CHECK(obs_data_array_count(eq_gain) == MASTER_MIX_EQ_BANDS);
+		if (eq_gain) {
+			obs_data_t *item = obs_data_array_item(eq_gain, 2);
+			CHECK_NEAR(obs_data_get_double(item, "v"), -5.5,
+				   1e-4);
+			obs_data_release(item);
+			obs_data_array_release(eq_gain);
+		}
+		obs_data_array_t *eq_q = obs_data_get_array(
+			saved, "eq_band_q");
+		CHECK(obs_data_array_count(eq_q) == MASTER_MIX_EQ_BANDS);
+		if (eq_q) {
+			obs_data_t *item = obs_data_array_item(eq_q, 4);
+			CHECK_NEAR(obs_data_get_double(item, "v"), 0.7, 1e-4);
+			obs_data_release(item);
+			obs_data_array_release(eq_q);
+		}
 		CHECK(obs_data_get_int(saved, "meter_mode") == 1);
 		CHECK(obs_data_get_bool(saved, "monitoring"));
 		CHECK(strcmp(obs_data_get_string(saved, "output_device"),
@@ -612,6 +695,7 @@ static void test_settings_roundtrip_new_fields(void)
 			CHECK(strcmp(obs_data_get_string(item, "name"),
 				     "B") == 0);
 			CHECK(obs_data_get_bool(item, "ducking") == false);
+			CHECK(obs_data_get_bool(item, "eq_enabled") == false);
 			obs_data_release(item);
 			obs_data_array_release(presets);
 		}
@@ -661,6 +745,31 @@ static void test_settings_roundtrip_new_fields(void)
 	CHECK(d_trigger == 1);
 	CHECK(d_target == 3);
 	CHECK_NEAR(d_amount, 7.5, 1e-4);
+	CHECK(master_mix_get_eq());
+	{
+		bool eq_on = false;
+		float eq_freq = 0.0f, eq_gain = 0.0f, eq_q = 0.0f;
+		master_mix_get_eq_band(0, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(eq_on);
+		CHECK_NEAR(eq_freq, 90.0, 1e-3);
+		CHECK_NEAR(eq_gain, 4.0, 1e-5);
+		CHECK_NEAR(eq_q, 0.6, 1e-5);
+		master_mix_get_eq_band(1, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(!eq_on);
+		CHECK_NEAR(eq_freq, 300.0, 1e-3);
+		CHECK_NEAR(eq_gain, -2.0, 1e-5);
+		CHECK_NEAR(eq_q, 1.5, 1e-5);
+		master_mix_get_eq_band(2, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(eq_on);
+		CHECK_NEAR(eq_freq, 2000.0, 1e-2);
+		CHECK_NEAR(eq_gain, -5.5, 1e-5);
+		CHECK_NEAR(eq_q, 3.0, 1e-5);
+		master_mix_get_eq_band(4, &eq_on, &eq_freq, &eq_gain, &eq_q);
+		CHECK(eq_on);
+		CHECK_NEAR(eq_freq, 10000.0, 1e-2);
+		CHECK_NEAR(eq_gain, -1.5, 1e-5);
+		CHECK_NEAR(eq_q, 0.7, 1e-5);
+	}
 	const float expected_gains[MASTER_MIX_MAX_TRACKS] = {
 		0.11f, 0.22f, 0.33f, 0.44f, 0.55f, 0.66f};
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
@@ -1109,6 +1218,71 @@ static void test_recorder_settings_defaults_and_clamp(void)
 	teardown();
 }
 
+static void test_old_profile_without_eq_loads_flat(void)
+{
+	setup();
+	master_mix_set_eq(true);
+	master_mix_set_eq_band(0, true, 150.0f, 6.0f, 0.5f);
+	master_mix_set_eq_band(2, true, 2000.0f, -6.0f, 3.0f);
+
+	/* A profile written before the EQ existed: none of the eq_* keys. */
+	obs_data_t *old = obs_data_create();
+	obs_data_set_double(old, "gain", 0.7);
+	obs_data_set_double(old, "monitor_gain", 0.9);
+	obs_data_set_bool(old, "muted", false);
+	CHECK(obs_data_save_json_safe(old,
+				      "/stub-profile/master-audio-mix.json",
+				      "tmp", "bak"));
+	obs_data_release(old);
+
+	master_mix_load_settings();
+	CHECK(!master_mix_get_eq());
+	CHECK_NEAR(master_mix_get_gain(), 0.7, 1e-4);
+	CHECK_NEAR(master_mix_get_monitor_gain(), 0.9, 1e-4);
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		const struct master_mix_eq_band_params def =
+			master_mix_eq_band_default(i);
+		bool band_on = false;
+		float freq = 0.0f, gain = 0.0f, q = 0.0f;
+		master_mix_get_eq_band(i, &band_on, &freq, &gain, &q);
+		CHECK(band_on == def.enabled);
+		CHECK_NEAR(freq, def.frequency_hz, 1e-4);
+		CHECK_NEAR(gain, def.gain_db, 1e-6);
+		CHECK_NEAR(q, def.q, 1e-5);
+	}
+	teardown();
+}
+
+static void test_eq_affects_master_bus(void)
+{
+	setup();
+	uint64_t ts = 6000000000ULL;
+	struct master_mix_levels lv;
+
+	master_mix_set_gain(1.0f);
+	/* EQ on, all bands flat: the bus is unchanged. */
+	master_mix_set_eq(true);
+	ts = feed_cycle(0.1f, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.1, 1e-6);
+
+	/* Low shelf +6 dB at 200 Hz boosts DC by the full +6 dB. */
+	master_mix_set_eq_band(0, true, 200.0f, 6.0f,
+			       MASTER_MIX_EQ_DEFAULT_SLOPE);
+	for (int i = 0; i < 8; i++)
+		ts = feed_cycle(0.1f, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.1 * pow(10.0, 6.0 / 20.0), 0.01);
+
+	/* EQ off: back at the input level. */
+	master_mix_set_eq(false);
+	for (int i = 0; i < 4; i++)
+		ts = feed_cycle(0.1f, ts);
+	master_mix_get_levels(&lv);
+	CHECK_NEAR(lv.peak, 0.1, 1e-4);
+	teardown();
+}
+
 int main(void)
 {
 	test_preset_apply_and_cursor();
@@ -1116,6 +1290,8 @@ int main(void)
 	test_monitor_send_lifecycle_and_retry();
 	test_loop_detection_with_monitor_outputs();
 	test_settings_roundtrip_new_fields();
+	test_old_profile_without_eq_loads_flat();
+	test_eq_affects_master_bus();
 	test_clipping_indicator_follows_bus_output();
 	test_recorder_records_master_bus();
 	test_recorder_missing_folder_keeps_audio_running();

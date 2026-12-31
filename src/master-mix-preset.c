@@ -63,6 +63,15 @@ struct master_mix_state master_mix_state_default(void)
 	state.duck_trigger_track = 0;
 	state.duck_target_track = 1;
 	state.duck_amount_db = 12.0f;
+	state.eq_enabled = false;
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		const struct master_mix_eq_band_params band =
+			master_mix_eq_band_default(i);
+		state.eq_band_enabled[i] = band.enabled;
+		state.eq_band_frequency_hz[i] = band.frequency_hz;
+		state.eq_band_gain_db[i] = band.gain_db;
+		state.eq_band_q[i] = band.q;
+	}
 	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS; i++) {
 		state.track_gain[i] = 1.0f;
 		state.track_muted[i] = false;
@@ -106,6 +115,18 @@ void master_mix_state_sanitize(struct master_mix_state *state)
 	state->duck_amount_db = sanitize_float(state->duck_amount_db,
 					       defaults.duck_amount_db, 0.0f,
 					       30.0f);
+	for (int i = 0; i < MASTER_MIX_EQ_BANDS; i++) {
+		struct master_mix_eq_band_params band;
+		band.enabled = state->eq_band_enabled[i];
+		band.frequency_hz = state->eq_band_frequency_hz[i];
+		band.gain_db = state->eq_band_gain_db[i];
+		band.q = state->eq_band_q[i];
+		master_mix_eq_band_sanitize(i, &band);
+		state->eq_band_enabled[i] = band.enabled;
+		state->eq_band_frequency_hz[i] = band.frequency_hz;
+		state->eq_band_gain_db[i] = band.gain_db;
+		state->eq_band_q[i] = band.q;
+	}
 	for (int i = 0; i < MASTER_MIX_PRESET_TRACKS; i++) {
 		state->track_gain[i] = sanitize_float(
 			state->track_gain[i], defaults.track_gain[i], 0.0f,
