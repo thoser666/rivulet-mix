@@ -26,10 +26,10 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | File | Job |
 | --- | --- |
 | `src/plugin-main.c` | module load: registers the source, initialises the bus, hooks the frontend events, starts the device timer, registers the hotkeys |
-| `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, limiter, meters, monitoring source, recorder glue (start/stop/status/error polling), per-profile settings, trim journal, status line, device retry, monitoring loop check |
+| `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, solo/PFL listen bus, limiter, meters, monitoring source, recorder glue (start/stop/status/error polling), per-profile settings, trim journal, status line, device retry, monitoring loop check |
 | `src/master-mix-source.c` | the private `master_audio_mix_source` that carries the bus into OBS' monitoring |
 | `src/master-mix-dsp.c` | mixdown, gain and clamp, gain ramps (10 ms de-zippering for master, monitor and track gains), peak hold, the limiter - no OBS types |
-| `src/master-mix-track.c` | per-track fader and mute on the captured track buffers, post-gain peaks |
+| `src/master-mix-track.c` | per-track fader and mute on the captured track buffers, solo masks and effective mutes (solo overrides stored mutes without changing them), post-gain peaks |
 | `src/master-mix-compress.c` | stereo-linked feed-forward master compressor (threshold, ratio, attack, release) |
 | `src/master-mix-eq.c` | stereo-linked five-band parametric EQ (low shelf, three bells, high shelf) before the compressor: RBJ biquads, per-band bypass; flat or disabled bands are skipped so 0 dB is bit-transparent; no OBS types |
 | `src/master-mix-duck.c` | auto-ducking envelope: trigger track peak lowers the target track |
@@ -54,6 +54,8 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 6 raw mix callbacks (tracks 1-6, 48 kHz float)
   -> per-track capture buffers
   -> track faders/mute (10 ms ramp)     -> track meters (post fader, target post duck)
+       in-place solo overlays the mutes; stored mutes stay intact
+       PFL branch: raw soloed tracks -> PFL bus -> playback paths only
   -> auto-ducking (trigger track -> target track)
   -> sum                                -> pre-fader peak (reference)
   -> master gain / mute (10 ms ramp)
@@ -69,6 +71,8 @@ Each file has one job, and the ones without OBS in them are unit-tested.
        -> device output (resample, backend write)
        -> private source -> OBS monitoring
 ```
+
+**Solo and PFL** act on the plugin's own paths only. In-place solo replaces the mute mask of the track stage for that block (non-soloed tracks muted, soloed tracks audible regardless of their stored mute) while the stored mute array stays untouched, so clearing the solo restores the previous state. The soloed tracks still pass through the master gain, EQ, compressor, limiter and auto-ducking. PFL leaves the plugin bus, meter and recorder normal and builds a separate listen bus from the raw captured tracks before any track stage; that bus feeds only the playback paths (device output, bus source and monitor outputs) through the monitor volume, with a safety clamp but no fader, mute, ducking or master effect. Solo buttons are runtime-only and reset at startup and profile load; the solo mode is saved per profile and neither is stored in presets.
 
 ## Invariants that cost a bug when broken
 

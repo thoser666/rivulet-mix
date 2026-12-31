@@ -85,6 +85,35 @@ void master_mix_track_apply(float *tracks[], size_t n_tracks,
 	}
 }
 
+static unsigned track_low_bits(size_t n_tracks)
+{
+	if (n_tracks == 0)
+		return 0u;
+	if (n_tracks >= 32)
+		return 0xffffffffu;
+	return (1u << n_tracks) - 1u;
+}
+
+unsigned master_mix_track_solo_mask(unsigned solo_mask, size_t n_tracks)
+{
+	return solo_mask & track_low_bits(n_tracks);
+}
+
+bool master_mix_track_solo_active(unsigned solo_mask, size_t n_tracks)
+{
+	return master_mix_track_solo_mask(solo_mask, n_tracks) != 0;
+}
+
+unsigned master_mix_track_effective_mutes(unsigned solo_mask, unsigned mute_mask,
+					  size_t n_tracks)
+{
+	const unsigned all = track_low_bits(n_tracks);
+	const unsigned solos = solo_mask & all;
+	if (solos != 0)
+		return (~solos) & all;
+	return mute_mask & all;
+}
+
 void master_mix_track_apply_ramp(float *tracks[], size_t n_tracks,
 				 const float *gains, const unsigned char *muted,
 				 struct master_mix_ramp *ramps, int channels,

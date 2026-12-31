@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #include "master-mix-dsp.h"
@@ -59,6 +60,31 @@ void master_mix_track_apply_ramp(float *tracks[], size_t n_tracks,
 				 const float *gains, const unsigned char *muted,
 				 struct master_mix_ramp *ramps, int channels,
 				 size_t frames, float *peaks_out);
+
+/* Solo logic for the plugin's track stage (no OBS dependency).
+ *
+ * A solo mask uses bit t for track t (bit 0 = track 1). Bits beyond
+ * @p n_tracks are ignored, and n_tracks >= 32 uses all 32 bits.
+ */
+
+/** Returns the solo bits that belong to the first @p n_tracks tracks. */
+unsigned master_mix_track_solo_mask(unsigned solo_mask, size_t n_tracks);
+
+/** True while at least one valid track is soloed. */
+bool master_mix_track_solo_active(unsigned solo_mask, size_t n_tracks);
+
+/**
+ * Computes the mute bits the plugin bus must apply for this block.
+ *
+ * With no active solo the stored @p mute_mask is returned unchanged. With
+ * at least one solo the stored mutes are ignored: every non-soloed track is
+ * muted and every soloed track is audible (solo overrides its own mute), so
+ * multiple soloed tracks sum. Clearing the solo returns exactly the stored
+ * mute bits again because this function never changes them.
+ */
+unsigned master_mix_track_effective_mutes(unsigned solo_mask,
+					  unsigned mute_mask,
+					  size_t n_tracks);
 
 #ifdef __cplusplus
 }
