@@ -28,7 +28,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 | `src/plugin-main.c` | module load: registers the source, initialises the bus, hooks the frontend events, starts the device timer, registers the hotkeys |
 | `src/master-mix.c` | the bus itself: raw mix callbacks, gain and mute, limiter, meters, monitoring source, recorder glue (start/stop/status/error polling), per-profile settings, trim journal, status line, device retry, monitoring loop check |
 | `src/master-mix-source.c` | the private `master_audio_mix_source` that carries the bus into OBS' monitoring |
-| `src/master-mix-dsp.c` | mixdown, gain and clamp, peak hold, the limiter - no OBS types |
+| `src/master-mix-dsp.c` | mixdown, gain and clamp, gain ramps (10 ms de-zippering for master, monitor and track gains), peak hold, the limiter - no OBS types |
 | `src/master-mix-track.c` | per-track fader and mute on the captured track buffers, post-gain peaks |
 | `src/master-mix-compress.c` | stereo-linked feed-forward master compressor (threshold, ratio, attack, release) |
 | `src/master-mix-eq.c` | stereo-linked five-band parametric EQ (low shelf, three bells, high shelf) before the compressor: RBJ biquads, per-band bypass; flat or disabled bands are skipped so 0 dB is bit-transparent; no OBS types |
@@ -53,10 +53,10 @@ Each file has one job, and the ones without OBS in them are unit-tested.
 ```
 6 raw mix callbacks (tracks 1-6, 48 kHz float)
   -> per-track capture buffers
-  -> track faders/mute                  -> track meters (post fader, target post duck)
+  -> track faders/mute (10 ms ramp)     -> track meters (post fader, target post duck)
   -> auto-ducking (trigger track -> target track)
   -> sum                                -> pre-fader peak (reference)
-  -> master gain / mute
+  -> master gain / mute (10 ms ramp)
   -> equalizer (optional, before the compressor)
   -> compressor (optional, before the limiter)
   -> limiter (optional, adjustable threshold/release, default -1 dBFS)
@@ -65,7 +65,7 @@ Each file has one job, and the ones without OBS in them are unit-tested.
   -> bus recorder ring (WAV writer thread; post clamp, pre monitor volume)
   -> post-fader peak / RMS / LUFS / true peak -> meter, loudness warning, peak hold
   -> per-track monitor outputs (own device, own level, post track fader)
-  -> monitor volume (playback only)
+  -> monitor volume (playback only, 10 ms ramp)
        -> device output (resample, backend write)
        -> private source -> OBS monitoring
 ```

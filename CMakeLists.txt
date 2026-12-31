@@ -179,6 +179,7 @@ if(MASTER_MIX_BUILD_TESTS)
   # Per-track faders and mute (plugin bus stage).
   master_mix_add_test(master-mix-track-tests
     src/master-mix-track.c
+    src/master-mix-dsp.c
     tests/test_master_mix_track.c
   )
 

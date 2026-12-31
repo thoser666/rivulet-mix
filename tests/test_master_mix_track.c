@@ -179,6 +179,99 @@ static void test_zero_gain_and_nan_gain(void)
 	CHECK(peaks[0] == 0.0f);
 }
 
+static void test_ramp_mute_and_unmute(void)
+{
+	/* One track, 480 frames (10 ms at 48 kHz), ramp starts at the gain. */
+	float track[480];
+	for (int i = 0; i < 480; i++)
+		track[i] = 1.0f;
+	float *tracks[1] = {track};
+	const float gains[1] = {0.8f};
+	const unsigned char on[1] = {0};
+	const unsigned char muted[1] = {1};
+	float peaks[1] = {0.0f};
+	struct master_mix_ramp ramps[1];
+	master_mix_ramp_init(&ramps[0], 48000, 0.8f);
+
+	/* Steady state: no fade. */
+	master_mix_track_apply_ramp(tracks, 1, gains, on, ramps, 1, 480,
+				    peaks);
+	CHECK_NEAR(peaks[0], 0.8f, 1e-6);
+
+	/* Mute: after 240 frames it is half way, not silent yet. */
+	for (int i = 0; i < 480; i++)
+		track[i] = 1.0f;
+	master_mix_track_apply_ramp(tracks, 1, gains, muted, ramps, 1, 240,
+				    peaks);
+	CHECK(peaks[0] > 0.0f);
+	CHECK(peaks[0] < 0.8f);
+	CHECK_NEAR(track[239], 0.4f, 1e-4);
+
+	/* The rest of the ramp reaches exact silence. */
+	master_mix_track_apply_ramp(tracks, 1, gains, muted, ramps, 1, 240,
+				    peaks);
+	CHECK(ramps[0].current == 0.0f);
+	CHECK(track[239] == 0.0f);
+	for (int i = 0; i < 480; i++)
+		track[i] = 1.0f;
+	master_mix_track_apply_ramp(tracks, 1, gains, muted, ramps, 1, 480,
+				    peaks);
+	CHECK(peaks[0] == 0.0f);
+	CHECK(track[0] == 0.0f && track[479] == 0.0f);
+
+	/* Unmute fades back to exactly the stored fader value. */
+	for (int i = 0; i < 480; i++)
+		track[i] = 1.0f;
+	master_mix_track_apply_ramp(tracks, 1, gains, on, ramps, 1, 480,
+				    peaks);
+	CHECK(ramps[0].current == 0.8f);
+	CHECK(peaks[0] == 0.8f);
+	CHECK(track[479] == 0.8f);
+}
+
+static void test_ramp_retarget_mid_fade(void)
+{
+	float track[480];
+	for (int i = 0; i < 240; i++)
+		track[i] = 1.0f;
+	for (int i = 240; i < 480; i++)
+		track[i] = 1.0f;
+	float *tracks[1] = {track};
+	const float gains[1] = {1.0f};
+	const unsigned char muted[1] = {1};
+	const unsigned char on[1] = {0};
+	float peaks[1] = {0.0f};
+	struct master_mix_ramp ramps[1];
+	master_mix_ramp_init(&ramps[0], 48000, 1.0f);
+
+	/* Mute halfway, then unmute: continues from 0.5 without a jump. */
+	master_mix_track_apply_ramp(tracks, 1, gains, muted, ramps, 1, 240,
+				    peaks);
+	CHECK_NEAR(ramps[0].current, 0.5f, 1e-5);
+	for (int i = 0; i < 480; i++)
+		track[i] = 1.0f;
+	master_mix_track_apply_ramp(tracks, 1, gains, on, ramps, 1, 1, peaks);
+	CHECK_NEAR(track[0], 0.5f + 0.5f / 480.0f, 1e-4);
+	CHECK(peaks[0] < 0.51f);
+	master_mix_track_apply_ramp(tracks, 1, gains, on, ramps, 1, 479,
+				    peaks);
+	CHECK(ramps[0].current == 1.0f);
+}
+
+static void test_ramp_null_falls_back_to_instant(void)
+{
+	float track[2] = {0.8f, -0.8f};
+	float *tracks[1] = {track};
+	const float gains[1] = {0.5f};
+	const unsigned char muted[1] = {1};
+	float peaks[1] = {1.0f};
+
+	master_mix_track_apply_ramp(tracks, 1, gains, muted, NULL, 1, 2,
+				    peaks);
+	CHECK(track[0] == 0.0f && track[1] == 0.0f);
+	CHECK(peaks[0] == 0.0f);
+}
+
 int main(void)
 {
 	test_gain_clamp();
@@ -188,6 +281,9 @@ int main(void)
 	test_null_gains_and_muted_fallbacks();
 	test_null_and_empty_safety();
 	test_zero_gain_and_nan_gain();
+	test_ramp_mute_and_unmute();
+	test_ramp_retarget_mid_fade();
+	test_ramp_null_falls_back_to_instant();
 
 	if (g_failures) {
 		fprintf(stderr, "%d of %d checks failed\n", g_failures,

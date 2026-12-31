@@ -135,6 +135,15 @@ struct master_mix {
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
 
+	/* Audio-thread gain ramps (de-zippering): master gain/mute, monitor
+	 * volume and the six track faders/mutes. */
+	struct master_mix_ramp master_ramp;
+	struct master_mix_ramp monitor_ramp;
+	struct master_mix_ramp track_ramps[MASTER_MIX_MAX_TRACKS];
+	/* The next block snaps the ramps to the restored controls instead of
+	 * fading (first block after init or profile load). ctrl_mutex. */
+	bool ramp_snap;
+
 	/* Loudness/peak meter (audio-thread state) and the dock's readout
 	 * mode (0 peak, 1 RMS, 2 short LUFS). */
 	struct master_mix_loudness_meter loudness;
@@ -388,6 +397,7 @@ static void finalise_master(struct master_mix *mix)
 	float eq_band_q[MASTER_MIX_EQ_BANDS];
 	float track_gain[MASTER_MIX_MAX_TRACKS];
 	bool track_muted[MASTER_MIX_MAX_TRACKS];
+	bool ramp_snap;
 	struct master_mix_output *output;
 	struct master_mix_recorder *recorder;
 	struct master_mix_output *send_output[MASTER_MIX_MAX_MONITOR_OUTPUTS];
@@ -420,6 +430,8 @@ static void finalise_master(struct master_mix *mix)
 		track_gain[i] = mix->track_gain[i];
 		track_muted[i] = mix->track_muted[i];
 	}
+	ramp_snap = mix->ramp_snap;
+	mix->ramp_snap = false;
 	for (size_t i = 0; i < MASTER_MIX_MAX_MONITOR_OUTPUTS; i++) {
 		send_output[i] = mix->send_slots[i].output;
 		send_track[i] = mix->send_slots[i].track;
@@ -435,10 +447,28 @@ static void finalise_master(struct master_mix *mix)
 	unsigned char muted_bytes[MASTER_MIX_MAX_TRACKS];
 	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
 		muted_bytes[i] = track_muted[i] ? 1 : 0;
+
+	/* First block after init or profile load: start at the restored gains
+	 * so nothing fades in at startup. Every other change ramps. */
+	if (ramp_snap) {
+		master_mix_ramp_reset(&mix->master_ramp, gain);
+		master_mix_ramp_reset(&mix->monitor_ramp, monitor_gain);
+		for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++) {
+			const float tg = track_muted[i]
+				? 0.0f
+				: master_mix_track_gain_clamp(track_gain[i]);
+			master_mix_ramp_reset(&mix->track_ramps[i], tg);
+		}
+	} else {
+		master_mix_ramp_set_target(&mix->master_ramp, gain);
+		master_mix_ramp_set_target(&mix->monitor_ramp, monitor_gain);
+	}
+
 	float track_peaks[MASTER_MIX_MAX_TRACKS] = {0};
-	master_mix_track_apply(mix->mix_buffers, MASTER_MIX_MAX_TRACKS,
-			       track_gain, muted_bytes, channels, frames,
-			       track_peaks);
+	master_mix_track_apply_ramp(mix->mix_buffers, MASTER_MIX_MAX_TRACKS,
+				    track_gain, muted_bytes,
+				    mix->track_ramps, channels, frames,
+				    track_peaks);
 
 	/* Auto-ducking: envelope from the trigger track's post-fader peak,
 	 * applied to the target track's buffer before the sum. */
@@ -473,9 +503,22 @@ static void finalise_master(struct master_mix *mix)
 
 	float pre_peak = 0.0f;
 	float post_peak = 0.0f;
-	master_mix_dsp_sum(mix->bus, (const float *const *)mix->mix_buffers,
-			   MASTER_MIX_MAX_TRACKS, channels, frames, gain,
-			   &pre_peak, &post_peak);
+	if (master_mix_ramp_active(&mix->master_ramp)) {
+		/* Ramping: sum dry, then apply the smoothed gain per frame
+		 * before the EQ, compressor and limiter see the bus. */
+		float sum_post = 0.0f;
+		master_mix_dsp_sum(mix->bus,
+				   (const float *const *)mix->mix_buffers,
+				   MASTER_MIX_MAX_TRACKS, channels, frames, 1.0f,
+				   &pre_peak, &sum_post);
+		(void)master_mix_ramp_apply(&mix->master_ramp, mix->bus,
+					    channels, frames);
+	} else {
+		master_mix_dsp_sum(mix->bus,
+				   (const float *const *)mix->mix_buffers,
+				   MASTER_MIX_MAX_TRACKS, channels, frames,
+				   mix->master_ramp.current, &pre_peak, &post_peak);
+	}
 
 	/* Optional parametric EQ, before the compressor and limiter. The
 	 * coefficients are recomputed when a control or the sample rate changed;
@@ -652,9 +695,10 @@ static void finalise_master(struct master_mix *mix)
 	 * of its range is 1.0, so it can never push the bus past full scale,
 	 * and the next sum overwrites the bus anyway - scaling it in place
 	 * costs no buffer and no copy in the audio thread. */
-	if (monitor_gain != 1.0f)
-		master_mix_dsp_apply_gain(mix->bus, channels, frames,
-					  monitor_gain);
+	if (master_mix_ramp_active(&mix->monitor_ramp) ||
+	    mix->monitor_ramp.current != 1.0f)
+		(void)master_mix_ramp_apply(&mix->monitor_ramp, mix->bus,
+					    channels, frames);
 
 	/* Play the mastered bus back on the selected device (if any). The
 	 * resampling happens inside the output; the gain above is already
@@ -1446,6 +1490,12 @@ bool master_mix_init(void)
 		mix->track_gain[i] = MASTER_MIX_TRACK_GAIN_DEFAULT;
 		mix->track_muted[i] = false;
 	}
+	master_mix_ramp_init(&mix->master_ramp, mix->sample_rate, 1.0f);
+	master_mix_ramp_init(&mix->monitor_ramp, mix->sample_rate, 1.0f);
+	for (int i = 0; i < MASTER_MIX_MAX_TRACKS; i++)
+		master_mix_ramp_init(&mix->track_ramps[i], mix->sample_rate,
+				     MASTER_MIX_TRACK_GAIN_DEFAULT);
+	mix->ramp_snap = true;
 	mix->meter_mode = 0;
 	mix->record_format = MASTER_MIX_RECORD_FORMAT_FLOAT32;
 	master_mix_presets_init(&mix->presets);
@@ -2029,7 +2079,7 @@ static void state_from_mix_locked(const struct master_mix *mix,
 
 /* Applies @p state to the controls. Caller holds ctrl_mutex. */
 static void state_to_mix_locked(struct master_mix *mix,
-				const struct master_mix_state *state)
+				const struct master_mix_state *state, bool snap)
 {
 	struct master_mix_state clean = *state;
 	master_mix_state_sanitize(&clean);
@@ -2061,6 +2111,8 @@ static void state_to_mix_locked(struct master_mix *mix,
 		mix->track_gain[i] = clean.track_gain[i];
 		mix->track_muted[i] = clean.track_muted[i];
 	}
+	if (snap)
+		mix->ramp_snap = true;
 	mix->revision++;
 }
 
@@ -2144,7 +2196,7 @@ bool master_mix_apply_preset(size_t index)
 		pthread_mutex_unlock(&mix->ctrl_mutex);
 		return false;
 	}
-	state_to_mix_locked(mix, &mix->presets.items[index].state);
+	state_to_mix_locked(mix, &mix->presets.items[index].state, false);
 	mix->preset_cursor = (int)index;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 	if (mix->trim_mode) {
@@ -2177,7 +2229,8 @@ void master_mix_hotkey_step_preset(int direction)
 			index = (index <= 0 ? (int)mix->presets.count : index) - 1;
 		else
 			index = (index + 1) % (int)mix->presets.count;
-		state_to_mix_locked(mix, &mix->presets.items[index].state);
+		state_to_mix_locked(mix, &mix->presets.items[index].state,
+				    false);
 		mix->preset_cursor = index;
 	}
 	pthread_mutex_unlock(&mix->ctrl_mutex);
@@ -3590,7 +3643,7 @@ void master_mix_load_settings(void)
 	 * thread never sees half of a profile (e.g. a new limiter threshold
 	 * with the old ratio or track gains). */
 	pthread_mutex_lock(&mix->ctrl_mutex);
-	state_to_mix_locked(mix, &state);
+	state_to_mix_locked(mix, &state, true);
 	mix->meter_mode = meter_mode;
 	pthread_mutex_unlock(&mix->ctrl_mutex);
 

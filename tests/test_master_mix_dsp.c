@@ -456,6 +456,167 @@ static void test_monitor_gain_from_percent_end_to_end(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* master_mix_ramp_* (de-zippering)                                        */
+/* ---------------------------------------------------------------------- */
+
+static void test_ramp_length_and_step_size(void)
+{
+	struct master_mix_ramp ramp;
+	master_mix_ramp_init(&ramp, 48000, 1.0f);
+	CHECK(ramp.ramp_samples == 480); /* 10 ms at 48 kHz */
+	CHECK_NEAR(ramp.current, 1.0f, 1e-6);
+	CHECK(!master_mix_ramp_active(&ramp));
+
+	float bus[480];
+	for (int i = 0; i < 480; i++)
+		bus[i] = 1.0f;
+
+	master_mix_ramp_set_target(&ramp, 0.5f);
+	CHECK(master_mix_ramp_active(&ramp));
+	CHECK(ramp.remaining == 480);
+	master_mix_ramp_apply(&ramp, bus, 1, 480);
+
+	/* One linear ramp over the full 480 samples, target reached exactly. */
+	CHECK(!master_mix_ramp_active(&ramp));
+	CHECK(ramp.current == 0.5f);
+	CHECK(bus[479] == 0.5f);
+	CHECK_NEAR(bus[0], 1.0f - 0.5f / 480.0f, 1e-6);
+	for (int i = 1; i < 480; i++) {
+		const float delta = fabsf(bus[i] - bus[i - 1]);
+		CHECK(delta <= 0.5f / 480.0f + 1e-5f);
+	}
+}
+
+static void test_ramp_retarget_mid_fade(void)
+{
+	struct master_mix_ramp ramp;
+	master_mix_ramp_init(&ramp, 48000, 1.0f);
+	float bus[480];
+	for (int i = 0; i < 480; i++)
+		bus[i] = 1.0f;
+
+	master_mix_ramp_set_target(&ramp, 0.0f);
+	master_mix_ramp_apply(&ramp, bus, 1, 240);
+	CHECK_NEAR(ramp.current, 0.5f, 1e-5);
+	CHECK(master_mix_ramp_active(&ramp));
+
+	/* Reverse mid-fade: continues from the current gain, a full new ramp. */
+	master_mix_ramp_set_target(&ramp, 1.0f);
+	CHECK(ramp.remaining == 480);
+	float first = 1.0f;
+	master_mix_ramp_apply(&ramp, &first, 1, 1);
+	CHECK_NEAR(first, 0.5f + 0.5f / 480.0f, 1e-5);
+	for (int i = 0; i < 479; i++)
+		bus[i] = 1.0f;
+	master_mix_ramp_apply(&ramp, bus, 1, 479);
+	CHECK(!master_mix_ramp_active(&ramp));
+	CHECK(ramp.current == 1.0f);
+	CHECK(bus[478] == 1.0f);
+}
+
+static void test_ramp_exact_mute_and_unmute_endpoints(void)
+{
+	struct master_mix_ramp ramp;
+	master_mix_ramp_init(&ramp, 48000, 0.8f);
+	float bus[480];
+	for (int i = 0; i < 480; i++)
+		bus[i] = 1.0f;
+
+	/* Mute reaches exact silence. */
+	master_mix_ramp_set_target(&ramp, 0.0f);
+	master_mix_ramp_apply(&ramp, bus, 1, 480);
+	CHECK(ramp.current == 0.0f);
+	CHECK(bus[479] == 0.0f);
+	for (int i = 0; i < 480; i++)
+		bus[i] = 1.0f;
+	master_mix_ramp_apply(&ramp, bus, 1, 480);
+	for (int i = 0; i < 480; i++)
+		CHECK(bus[i] == 0.0f);
+
+	/* Unmute returns exactly to the stored fader value. */
+	for (int i = 0; i < 480; i++)
+		bus[i] = 1.0f;
+	master_mix_ramp_set_target(&ramp, 0.8f);
+	master_mix_ramp_apply(&ramp, bus, 1, 480);
+	CHECK(ramp.current == 0.8f);
+	CHECK(bus[479] == 0.8f);
+}
+
+static void test_ramp_unity_pass_through_and_reset(void)
+{
+	struct master_mix_ramp ramp;
+	master_mix_ramp_init(&ramp, 48000, 1.0f);
+
+	float bus[4] = {0.75f, -0.5f, 0.25f, -0.125f};
+	const float original[4] = {0.75f, -0.5f, 0.25f, -0.125f};
+	master_mix_ramp_set_target(&ramp, 1.0f);
+	master_mix_ramp_apply(&ramp, bus, 1, 4);
+	CHECK(memcmp(bus, original, sizeof(bus)) == 0);
+
+	/* Snap (first block after init or profile load) applies the target from
+	 * the first sample, with no fade-in. */
+	master_mix_ramp_set_target(&ramp, 0.25f);
+	master_mix_ramp_reset(&ramp, 0.25f);
+	for (int i = 0; i < 4; i++)
+		bus[i] = 1.0f;
+	master_mix_ramp_apply(&ramp, bus, 1, 4);
+	for (int i = 0; i < 4; i++)
+		CHECK(bus[i] == 0.25f);
+
+	/* A steady non-unity gain is applied without a ramp. */
+	for (int i = 0; i < 4; i++)
+		bus[i] = 1.0f;
+	master_mix_ramp_apply(&ramp, bus, 1, 4);
+	for (int i = 0; i < 4; i++)
+		CHECK(bus[i] == 0.25f);
+}
+
+static void test_ramp_sanitises_targets_and_survives_bad_arguments(void)
+{
+	struct master_mix_ramp ramp;
+	master_mix_ramp_init(&ramp, 0, 1.0f);
+	CHECK(ramp.ramp_samples == 480); /* sample rate 0 falls back to 48 kHz */
+
+	master_mix_ramp_set_target(&ramp, NAN);
+	CHECK(ramp.target == 0.0f);
+	master_mix_ramp_set_target(&ramp, -2.0f);
+	CHECK(ramp.target == 0.0f);
+	master_mix_ramp_set_target(&ramp, 99.0f);
+	CHECK(ramp.target == MASTER_MIX_RAMP_GAIN_MAX);
+	master_mix_ramp_set_target(&ramp, INFINITY);
+	CHECK(ramp.target == MASTER_MIX_RAMP_GAIN_MAX);
+
+	master_mix_ramp_init(&ramp, 48000, NAN);
+	CHECK(ramp.current == 0.0f);
+
+	master_mix_ramp_init(NULL, 48000, 1.0f);
+	master_mix_ramp_reset(NULL, 0.5f);
+	master_mix_ramp_set_target(NULL, 0.5f);
+	CHECK(!master_mix_ramp_active(NULL));
+	float bus[2] = {0.5f, -0.5f};
+	CHECK(master_mix_ramp_apply(NULL, bus, 1, 2) == 0.0f);
+	CHECK(master_mix_ramp_apply(&ramp, NULL, 1, 2) == 0.0f);
+	CHECK(master_mix_ramp_apply(&ramp, bus, 0, 2) == 0.0f);
+	CHECK(master_mix_ramp_apply(&ramp, bus, 1, 0) == 0.0f);
+	CHECK(bus[0] == 0.5f && bus[1] == -0.5f);
+}
+
+static void test_ramp_is_stereo_linked(void)
+{
+	struct master_mix_ramp ramp;
+	master_mix_ramp_init(&ramp, 48000, 1.0f);
+	master_mix_ramp_set_target(&ramp, 0.0f);
+	/* Planar stereo: 4 frames, channel 0 then channel 1. */
+	float bus[8] = {1.0f, 1.0f, 1.0f, 1.0f, 0.5f, 0.5f, 0.5f, 0.5f};
+	master_mix_ramp_apply(&ramp, bus, 2, 4);
+	for (int f = 0; f < 4; f++) {
+		const float left = 1.0f - (float)(f + 1) / 480.0f;
+		CHECK_NEAR(bus[f], left, 1e-5);
+		CHECK_NEAR(bus[4 + f], left * 0.5f, 1e-5);
+	}
+}
+
+/* ---------------------------------------------------------------------- */
 
 int main(void)
 {
@@ -482,6 +643,12 @@ int main(void)
 	test_monitor_gain_from_percent();
 	test_monitor_gain_from_percent_is_monotonic();
 	test_monitor_gain_from_percent_end_to_end();
+	test_ramp_length_and_step_size();
+	test_ramp_retarget_mid_fade();
+	test_ramp_exact_mute_and_unmute_endpoints();
+	test_ramp_unity_pass_through_and_reset();
+	test_ramp_sanitises_targets_and_survives_bad_arguments();
+	test_ramp_is_stereo_linked();
 
 	printf("%d checks, %d failures\n", g_checks, g_failures);
 	return g_failures ? EXIT_FAILURE : EXIT_SUCCESS;
